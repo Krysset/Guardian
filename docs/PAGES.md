@@ -429,8 +429,11 @@ appear from that release; until then the page is drawn without them.
 - **Setup:** client id, discovery URL and issuer, each with copy; the redirect URIs.
 - **Settings:**
   - name (read-only), display name, description, logo, homepage;
-  - redirect URIs and sign-out redirect URIs (list editors);
-  - back-channel logout URI;
+  - redirect URIs and sign-out redirect URIs (list editors; for an app without a secret the hint names the
+    native forms: `http://127.0.0.1/…` on any port, or `com.example.app:/callback`);
+  - back-channel logout URIs (a list editor, up to 10; read-only for app admins);
+  - for an app without a secret, "Staying signed in": refresh tokens (recommended, replaced at every use) or
+    none;
   - skip consent;
   - token lifetime, with guidance (60 seconds or more; how stale the app's view may get);
   - token signing: RS256 (works with every app) or ES256 (only if the app supports it);

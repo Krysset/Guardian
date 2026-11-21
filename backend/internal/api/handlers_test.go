@@ -87,7 +87,7 @@ func TestAddAppValidation(t *testing.T) {
 		"http redirect off-localhost": with("redirect_uris", []string{"http://billing.test/cb"}),
 		"redirect with fragment":      with("redirect_uris", []string{"https://billing.test/cb#x"}),
 		"bad post-logout uri":         with("post_logout_redirect_uris", []string{"ftp://x/y"}),
-		"bad back-channel uri":        with("backchannel_logout_uri", "http://billing.test/bcl"),
+		"bad back-channel uri":        with("backchannel_logout_uris", []string{"http://billing.test/bcl"}),
 		"ttl too small":               with("access_token_ttl_seconds", 14),
 		"unknown access rule":         with("access_rule", "everyone"),
 		"group id is not an id":       with("group_ids", []string{"nope"}),
@@ -95,6 +95,11 @@ func TestAddAppValidation(t *testing.T) {
 		"scopes without openid":       with("scopes", []string{"profile"}),
 		"logo over http":              with("logo_url", "http://billing.test/logo.png"),
 		"unknown field":               with("secret", "x"),
+		"private-use scheme, secret":  with("redirect_uris", []string{"com.example.app:/cb"}),
+		"refresh mode with a secret":  with("refresh_mode", "rotating"),
+		"eleven back-channel uris": with("backchannel_logout_uris", []string{"https://a.test/1", "https://a.test/2",
+			"https://a.test/3", "https://a.test/4", "https://a.test/5", "https://a.test/6", "https://a.test/7",
+			"https://a.test/8", "https://a.test/9", "https://a.test/10", "https://a.test/11"}),
 	}
 	for name, body := range cases {
 		if rec := call(createApp, jsonReq("POST", "/apps", body)); rec.Code != http.StatusBadRequest {
@@ -130,7 +135,7 @@ func TestAdminEndpointsValidateInputBeforeTouchingTheDatabase(t *testing.T) {
 		{"app update: no redirect uris", updateApp, `{"redirect_uris":[]}`},
 		{"app update: ttl too small", updateApp, `{"access_token_ttl_seconds":14}`},
 		{"app update: scopes without openid", updateApp, `{"scopes":["email"]}`},
-		{"app update: bad back-channel uri", updateApp, `{"backchannel_logout_uri":"ftp://x/y"}`},
+		{"app update: bad back-channel uri", updateApp, `{"backchannel_logout_uris":["ftp://x/y"]}`},
 		{"app update: name cannot change", updateApp, `{"name":"other"}`},
 		{"app secret: grace too long", rotateAppSecret, `{"grace_seconds":604801}`},
 		{"app secret: negative grace", rotateAppSecret, `{"grace_seconds":-1}`},

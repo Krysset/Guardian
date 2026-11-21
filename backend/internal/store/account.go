@@ -194,7 +194,8 @@ type queryer interface {
 	Query(query string, args ...any) (*sql.Rows, error)
 }
 
-// logoutNotices runs a query that returns client_id, backchannel_logout_uri, signing_alg, account_id, session_id.
+// logoutNotices runs a query that returns client_id, one back-channel logout URI, signing_alg, account_id,
+// session_id: one row per URI.
 func logoutNotices(q queryer, query string, args ...any) ([]LogoutNotice, error) {
 	rows, err := q.Query(query, args...)
 	if err != nil {

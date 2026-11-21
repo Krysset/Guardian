@@ -95,6 +95,10 @@ config:
   # How long audit entries are kept, as a Go duration (at least 24h). Single-app groups whose app was deleted
   # are removed after this too. Empty keeps Guardian's default (4392h, about 6 months).
   auditRetention: ""
+  # Apps without a secret get a new refresh token at every refresh. For this long (a Go duration, 0s to 5m)
+  # the replaced one still gives back the same new one, so a retry after a lost answer works; used later, it
+  # ends that sign-in's tokens. 0s is strict. Empty keeps Guardian's default (30s).
+  refreshReuseGrace: ""
   # Failed sign-ins allowed within the window, for one account from one address and from one address in
   # total. Accounts are never locked; only the address is refused. Empty keeps the defaults (15m, 5, 50).
   loginLimits:

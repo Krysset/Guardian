@@ -1025,7 +1025,7 @@ export interface paths {
         head?: never;
         /**
          * Change an app's settings
-         * @description Only fields present change. The name, client id and client type never change; access has its own route. A disabled app cannot sign users in or refresh. For Guardian admins and the app's admins; only Guardian admins may change owner_group_id, is_first_party, scopes and backchannel_logout_uri (an app admin may send their current values).
+         * @description Only fields present change. The name, client id and client type never change; access has its own route. A disabled app cannot sign users in or refresh. For Guardian admins and the app's admins; only Guardian admins may change owner_group_id, is_first_party, scopes and backchannel_logout_uris (an app admin may send their current values). refresh_mode is for apps without a secret.
          */
         patch: operations["updateApp"];
         trace?: never;
@@ -1212,6 +1212,15 @@ export interface components {
         GroupKey: string;
         /** @description An https URL (http only for localhost), without a fragment. */
         URL: string;
+        /** @description An https URL (http only for localhost), without a fragment. A loopback IP address (127.0.0.1, [::1]) matches on any port. Apps without a secret may also use a private-use scheme in reverse domain form, such as com.example.app:/callback (RFC 8252). */
+        RedirectURI: string;
+        /** @description Every address gets each back-channel logout, for several servers sharing one app. Guardian admins only. */
+        BackchannelURIs: components["schemas"]["URL"][];
+        /**
+         * @description Apps without a secret only. rotating (the default) or none.
+         * @enum {string}
+         */
+        PublicRefreshMode: "rotating" | "none";
         /**
          * @description Lifetime of the app's access and ID tokens, and so how stale its view of a user can get.
          * @default 300
@@ -1513,12 +1522,15 @@ export interface components {
             grant_types: string[];
             redirect_uris: string[];
             post_logout_redirect_uris: string[];
-            backchannel_logout_uri?: string;
+            backchannel_logout_uris?: string[];
             require_pkce: boolean;
             is_first_party: boolean;
             access_token_ttl_seconds: number;
-            /** @enum {string} */
-            refresh_mode: "stable" | "none";
+            /**
+             * @description stable: apps with a secret keep one refresh token per sign-in. rotating: apps without a secret get a new one at every refresh; a replaced one used again after REFRESH_REUSE_GRACE ends the sign-in's tokens. none: no refresh tokens.
+             * @enum {string}
+             */
+            refresh_mode: "stable" | "rotating" | "none";
             enabled: boolean;
             access_rule: components["schemas"]["AccessRule"];
             group_ids: string[];
@@ -3579,9 +3591,10 @@ export interface operations {
                      * @enum {string}
                      */
                     client_type?: "confidential" | "public";
-                    redirect_uris: components["schemas"]["URL"][];
-                    post_logout_redirect_uris?: components["schemas"]["URL"][];
-                    backchannel_logout_uri?: components["schemas"]["URL"];
+                    redirect_uris: components["schemas"]["RedirectURI"][];
+                    post_logout_redirect_uris?: components["schemas"]["RedirectURI"][];
+                    backchannel_logout_uris?: components["schemas"]["BackchannelURIs"];
+                    refresh_mode?: components["schemas"]["PublicRefreshMode"];
                     /** @description Skips the consent screen. */
                     is_first_party?: boolean;
                     access_token_ttl_seconds?: components["schemas"]["TokenTTL"];
@@ -3696,10 +3709,10 @@ export interface operations {
                     logo_url?: string;
                     /** @description An https URL, or "" to remove it. */
                     homepage_url?: string;
-                    redirect_uris?: components["schemas"]["URL"][];
-                    post_logout_redirect_uris?: components["schemas"]["URL"][];
-                    /** @description An https URL, or "" to remove it. */
-                    backchannel_logout_uri?: string;
+                    redirect_uris?: components["schemas"]["RedirectURI"][];
+                    post_logout_redirect_uris?: components["schemas"]["RedirectURI"][];
+                    backchannel_logout_uris?: components["schemas"]["BackchannelURIs"];
+                    refresh_mode?: components["schemas"]["PublicRefreshMode"];
                     is_first_party?: boolean;
                     access_token_ttl_seconds?: components["schemas"]["TokenTTL"];
                     /** @description Replaces the allowed scopes; must include openid. */

@@ -38,6 +38,9 @@ data:
   {{- with .Values.config.auditRetention }}
   AUDIT_RETENTION: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.refreshReuseGrace }}
+  REFRESH_REUSE_GRACE: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.loginLimits.window }}
   LOGIN_FAILURE_WINDOW: {{ . | quote }}
   {{- end }}

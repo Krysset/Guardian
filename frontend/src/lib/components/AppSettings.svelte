@@ -5,7 +5,8 @@
 		logo_url: string;
 		homepage_url: string;
 		post_logout_redirect_uris: string[];
-		backchannel_logout_uri: string;
+		backchannel_logout_uris: string[];
+		refresh_mode?: 'rotating' | 'none'; // apps without a secret only
 		is_first_party: boolean;
 		access_token_ttl_seconds: number;
 		scopes: string[];
@@ -28,8 +29,9 @@
 		value = $bindable(),
 		scopes,
 		appName = 'the app',
-		locked = false
-	}: { value: AppSettingsValue; scopes: { name: string; description: string }[]; appName?: string; locked?: boolean } = $props();
+		locked = false,
+		publicApp = false
+	}: { value: AppSettingsValue; scopes: { name: string; description: string }[]; appName?: string; locked?: boolean; publicApp?: boolean } = $props();
 
 	const choices = $derived(ttlChoices.some(([s]) => s === value.access_token_ttl_seconds) ? ttlChoices : [...ttlChoices, [value.access_token_ttl_seconds, `${value.access_token_ttl_seconds} seconds`] as [number, string]]);
 
@@ -58,7 +60,26 @@
 		<p class="hint">Choose ES256 only if {appName} supports it. A change applies to the next sign-in or refresh.</p>
 	</div>
 	<div class="wide"><UriList id="as-logout" label="Sign-out redirect URIs" bind:uris={value.post_logout_redirect_uris} hint="Where {appName} may send people after signing out. Optional." /></div>
-	<div class="wide"><label class="lbl" for="as-bc">Back-channel logout URI</label><input class="in" id="as-bc" type="url" bind:value={value.backchannel_logout_uri} placeholder="Not set" readonly={locked} /><p class="hint">Lets Guardian sign users out of {appName} at once.{locked ? ' Only a Guardian administrator can change it.' : ''}</p></div>
+	{#if publicApp}
+		<div>
+			<label class="lbl" for="as-refresh">Staying signed in</label>
+			<select class="in" id="as-refresh" bind:value={value.refresh_mode}>
+				<option value="rotating">Refresh tokens (recommended)</option>
+				<option value="none">No refresh tokens</option>
+			</select>
+			<p class="hint">A new refresh token at every use. Without them, {appName} sends people through sign-in again whenever its token runs out.</p>
+		</div>
+	{/if}
+	<div class="wide">
+		<UriList
+			id="as-bc"
+			label="Back-channel logout URIs"
+			bind:uris={value.backchannel_logout_uris}
+			readonly={locked}
+			max={10}
+			hint="Let Guardian sign people out of {appName} at once. Several servers sharing {appName} can each have one (up to 10).{locked ? ' Only a Guardian administrator can change them.' : ''}"
+		/>
+	</div>
 </div>
 
 <div class="switches">

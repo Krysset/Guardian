@@ -17,10 +17,10 @@ func revokeAccountSessions(tx *sql.Tx, accountID, keepSessionID string) ([]Logou
 		keep = "00000000-0000-0000-0000-000000000000"
 	}
 	notices, err := logoutNotices(tx,
-		`SELECT a.client_id, a.backchannel_logout_uri, a.signing_alg, s.account_id, s.id
+		`SELECT a.client_id, bc.uri, a.signing_alg, s.account_id, s.id
 		 FROM session s JOIN session_app sa ON sa.session_id = s.id JOIN app a ON a.id = sa.app_id
-		 WHERE s.account_id = $1 AND s.id <> $2 AND s.revoked_at IS NULL AND s.expires_at > now()
-		   AND a.backchannel_logout_uri IS NOT NULL`, accountID, keep)
+		 CROSS JOIN LATERAL unnest(a.backchannel_logout_uris) AS bc(uri)
+		 WHERE s.account_id = $1 AND s.id <> $2 AND s.revoked_at IS NULL AND s.expires_at > now()`, accountID, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -286,10 +286,10 @@ func AccountGroups(accountID string) ([]Membership, error) {
 // AppUpdate lists the app settings to change; nil fields are left alone. The name, client id and client
 // type never change, and access (rule, groups, machine API) has its own call.
 type AppUpdate struct {
-	PrettyName, Description, LogoURL, HomepageURL, BackchannelLogoutURI, SigningAlg, OwnerGroupID *string
-	RedirectURIs, PostLogoutRedirectURIs, Scopes                                                  *[]string
-	IsFirstParty, Enabled, RequireMFA                                                             *bool
-	AccessTokenTTL                                                                                *int
+	PrettyName, Description, LogoURL, HomepageURL, SigningAlg, OwnerGroupID, RefreshMode *string
+	RedirectURIs, PostLogoutRedirectURIs, BackchannelLogoutURIs, Scopes                  *[]string
+	IsFirstParty, Enabled, RequireMFA                                                    *bool
+	AccessTokenTTL                                                                       *int
 }
 
 // UpdateApp applies u in one transaction. A missing app is sql.ErrNoRows.
@@ -325,8 +325,14 @@ func UpdateApp(id string, u AppUpdate) (App, error) {
 	if u.HomepageURL != nil {
 		add("homepage_url", *u.HomepageURL, "NULLIF(%s, '')")
 	}
-	if u.BackchannelLogoutURI != nil {
-		add("backchannel_logout_uri", *u.BackchannelLogoutURI, "NULLIF(%s, '')")
+	if u.BackchannelLogoutURIs != nil {
+		add("backchannel_logout_uris", strArray(*u.BackchannelLogoutURIs), "")
+	}
+	if u.RefreshMode != nil {
+		// Only apps without a secret choose (rotating or none); the grant follows the mode.
+		add("refresh_mode", *u.RefreshMode, "")
+		sets = append(sets, "grant_types = CASE WHEN $"+strconv.Itoa(len(args))+
+			"::text = 'none' THEN ARRAY['authorization_code'] ELSE ARRAY['authorization_code', 'refresh_token'] END")
 	}
 	if u.RedirectURIs != nil {
 		add("redirect_uris", strArray(*u.RedirectURIs), "")

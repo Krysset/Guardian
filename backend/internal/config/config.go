@@ -38,6 +38,10 @@ type Config struct {
 	// DeletionGrace is how long a deleted account waits before it is erased; an administrator can restore
 	// it until then.
 	DeletionGrace time.Duration
+	// RefreshReuseGrace is how long a replaced rotating refresh token (apps without a secret) still gives back
+	// its successor, so a retry after a lost answer works; used later, it ends its sign-in's tokens. 0 is
+	// strict. At most 5 minutes.
+	RefreshReuseGrace time.Duration
 	// AuditRetention is how long audit entries are kept. A single-app group whose app was deleted is removed
 	// once this has passed too, since its history is gone by then.
 	AuditRetention time.Duration
@@ -133,6 +137,9 @@ type LoginLimits struct {
 // DefaultLoginLimits: 5 failures for one account from one address, or 50 from one address, in 15 minutes.
 var DefaultLoginLimits = LoginLimits{Window: 15 * time.Minute, PerAccountAndIP: 5, PerIP: 50}
 
+// DefaultRefreshReuseGrace covers retries over a poor mobile connection and two refreshes at once.
+const DefaultRefreshReuseGrace = 30 * time.Second
+
 // DefaultAuditRetention is about six months (183 days).
 const DefaultAuditRetention = 183 * 24 * time.Hour
 
@@ -150,6 +157,7 @@ func Load() (Config, error) {
 		SessionMaxLifetime:   30 * 24 * time.Hour,
 		DeletionGrace:        30 * 24 * time.Hour,
 		AuditRetention:       DefaultAuditRetention,
+		RefreshReuseGrace:    DefaultRefreshReuseGrace,
 		SigningKeyLifetime:   90 * 24 * time.Hour,
 		LoginLimits:          DefaultLoginLimits,
 	}
@@ -210,6 +218,13 @@ func Load() (Config, error) {
 	duration("AUDIT_RETENTION", &cfg.AuditRetention)
 	if cfg.AuditRetention < 24*time.Hour {
 		fail("AUDIT_RETENTION must be at least 24h, got %s", cfg.AuditRetention)
+	}
+	if v := os.Getenv("REFRESH_REUSE_GRACE"); v != "" {
+		if d, err := time.ParseDuration(v); err != nil || d < 0 || d > 5*time.Minute {
+			fail("REFRESH_REUSE_GRACE must be a Go duration from 0s to 5m, such as 30s, got %q", v)
+		} else {
+			cfg.RefreshReuseGrace = d
+		}
 	}
 	duration("SIGNING_KEY_LIFETIME", &cfg.SigningKeyLifetime)
 	duration("LOGIN_FAILURE_WINDOW", &cfg.LoginLimits.Window)

@@ -89,8 +89,9 @@ func RevokeSession(sessionID string) ([]LogoutTarget, error) {
 	}
 
 	rows, err := tx.Query(
-		`SELECT a.client_id, a.backchannel_logout_uri, a.signing_alg FROM session_app sa JOIN app a ON a.id = sa.app_id
-		 WHERE sa.session_id = $1 AND a.backchannel_logout_uri IS NOT NULL`, sessionID)
+		`SELECT a.client_id, bc.uri, a.signing_alg FROM session_app sa JOIN app a ON a.id = sa.app_id
+		 CROSS JOIN LATERAL unnest(a.backchannel_logout_uris) AS bc(uri)
+		 WHERE sa.session_id = $1`, sessionID)
 	if err != nil {
 		return nil, err
 	}

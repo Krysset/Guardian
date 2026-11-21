@@ -14,7 +14,7 @@ POST /api/v1/apps                (administrator session, JSON; see docs/openapi.
   "description": "Invoices",
   "redirect_uris": ["https://billing.example.com/auth/callback"],
   "post_logout_redirect_uris": ["https://billing.example.com/"],
-  "backchannel_logout_uri": "https://billing.example.com/auth/backchannel-logout",   // optional, recommended
+  "backchannel_logout_uris": ["https://billing.example.com/auth/backchannel-logout"], // optional, recommended
   "access_token_ttl_seconds": 300,                                                    // optional, see below
   "scopes": ["openid", "profile", "email", "groups"],
   "access_rule": "groups",                                                            // or "anyone"
@@ -38,6 +38,24 @@ The answer contains `client_id` and, once, `client_secret`. Keep both in a Kuber
   any other, so it can never grant access elsewhere.
 - The secret can be rotated with `POST /api/v1/apps/{id}/secret`. Pass `{"grace_seconds": 3600}` to keep the
   old secret working for an hour while you roll out the new one.
+- **`backchannel_logout_uris`:** up to 10 addresses, all told of every logout, for several servers that share
+  one app. Only Guardian admins set them.
+
+### Apps without a secret (native and browser apps)
+
+An app that cannot keep a secret (a phone or desktop app, or a browser app without a server of its own)
+registers with `"client_type": "public"`. It has no `client_secret`; it identifies itself with `client_id`
+alone (`token_endpoint_auth_method: none`), and PKCE with `S256` is required.
+
+- **Redirect URIs (RFC 8252):** a loopback IP address over http, `http://127.0.0.1/callback` or
+  `http://[::1]/callback`, matches **on any port**, so a desktop app can listen on whichever port is free.
+  `localhost` matches only exactly. A private-use scheme in reverse domain form, such as
+  `com.example.app:/callback`, works for apps on a phone; a scheme without a dot (`app://callback`) is
+  refused, since two apps could claim it. Claimed `https` links (universal links) work as usual.
+- **Refresh tokens:** `"refresh_mode": "rotating"` (the default) or `"none"`; see section 4.
+- **Browser apps** call discovery, `/jwks.json`, `/token`, `/userinfo` and `/revoke` directly: Guardian answers
+  them with CORS for any origin that is the origin of one of the app's redirect URIs (any origin for
+  discovery and the JWKS). Cookies are never sent or allowed. Keep tokens in memory, not in `localStorage`.
 
 ## 2. Sign users in
 
@@ -53,9 +71,9 @@ The token response holds:
 |---|---|---|
 | `id_token` | Who the user is: `sub`, profile claims, `groups`, `sid`, `amr`, `acr`. For your login code. | `access_token_ttl_seconds` |
 | `access_token` | A signed JWT (`typ: at+jwt`, RFC 9068) with `sub`, `aud`, `client_id`, `scope`, `sid`, `amr`, `acr` and `groups`. No profile data. Send it to your own APIs. | `access_token_ttl_seconds` |
-| `refresh_token` | Gets new tokens. Only for apps with a client secret. It stays the same until the user's Guardian session ends. | the session |
+| `refresh_token` | Gets new tokens. With a client secret it stays the same until the user's Guardian session ends; without one it is replaced at every refresh (section 4). | the session |
 
-Keep tokens on your server, never in the browser.
+An app with a server keeps tokens on its server, never in the browser.
 
 ### A fresh sign-in
 
@@ -105,8 +123,20 @@ How to react to a failed refresh:
 - **A network error or a 5xx:** Guardian is unreachable. Keep the user signed in and retry for about one
   more token lifetime, so a Guardian restart does not sign everyone out of every app.
 
-The refresh token does not change. Several replicas of your app, or a retry after a lost answer, can use it
-at the same time.
+**With a client secret,** the refresh token does not change. Several replicas of your app, or a retry after a
+lost answer, can use it at the same time.
+
+**Without one** (`refresh_mode: rotating`), every refresh answers with a new `refresh_token`, and the one you
+sent is replaced:
+
+- Save the new one before you use the new access token, in the platform's secure storage (the Keychain on
+  iOS, for example).
+- If the answer is lost, **retry at once with the old one**: for `REFRESH_REUSE_GRACE` (30 seconds by default)
+  it gives back the same new token. Two refreshes at once, say an app and its widget, get the same one too.
+- An old one used after that means someone else has a copy: Guardian ends every token of that sign-in, yours
+  included, and answers `400 invalid_grant`. Sign the user in again. They notice, which is the point.
+- The chain never outlives the user's Guardian session, and logout, disabling and group changes end it at the
+  next refresh as above.
 
 `GET /userinfo` with an access token also checks live data and returns the current claims and groups. It is
 useful when you want to know "right now", but it is a call to Guardian, so do not use it on every request.
@@ -115,13 +145,14 @@ useful when you want to know "right now", but it is a call to Guardian, so do no
 
 - Users sign out at Guardian (`/logout`), or your app sends them to `end_session_endpoint` with
   `id_token_hint`.
-- **Back-channel logout (recommended):** register `backchannel_logout_uri`. Guardian POSTs a signed
+- **Back-channel logout (recommended):** register `backchannel_logout_uris`. Guardian POSTs a signed
   `logout_token` (`typ: logout+jwt`) with the user's `sub` and `sid` when the session ends, when the account
   is deleted, and when the user leaves a group linked to your app. Verify it with your OIDC library and drop
   your session for that `sid`. This makes those changes immediate for your app instead of waiting for the
   next refresh.
 - To end only your own refresh token, for example when the user signs out of your app alone, call
-  `POST /revoke` (RFC 7009) with `token=<refresh token>` and your client credentials.
+  `POST /revoke` (RFC 7009) with `token=<refresh token>` and your client credentials, or `client_id` alone
+  for an app without a secret. A rotating token ends its whole chain.
 
 ## Reading groups and users without a signed-in user (machine API)
 

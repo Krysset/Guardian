@@ -193,3 +193,40 @@ func TestLimitAddressGroupsIPv6PerBlock(t *testing.T) {
 		}
 	}
 }
+
+// Covers: M4
+func TestRedirectURIsFollowRFC8252(t *testing.T) {
+	for raw, want := range map[string][2]bool{ // {for a web app, for a native app}
+		"https://app.example/cb":        {true, true},
+		"http://127.0.0.1/cb":           {true, true},
+		"http://[::1]:8080/cb":          {true, true},
+		"com.example.mastro:/callback":  {false, true},
+		"com.example.mastro://callback": {false, true},
+		"mastro://callback":             {false, false}, // no dot: could clash with another app's scheme
+		"Com.Example.Mastro:/callback":  {false, false},
+		"com.example.mastro:/cb#frag":   {false, false},
+		"com.example.mastro:callback":   {false, false},
+		"javascript:alert(1)":           {false, false},
+		"http://app.example/cb":         {false, false},
+	} {
+		if got := [2]bool{ValidAppRedirectURI(raw, false), ValidAppRedirectURI(raw, true)}; got != want {
+			t.Errorf("%s: web, native = %v, want %v", raw, got, want)
+		}
+	}
+	registered := []string{"http://127.0.0.1/callback", "http://[::1]:9000/callback", "http://localhost:3000/cb", "com.example.mastro:/callback"}
+	for given, want := range map[string]bool{
+		"http://127.0.0.1:53111/callback":   true, // any port on a loopback IP
+		"http://127.0.0.1/callback":         true,
+		"http://[::1]:1234/callback":        true,
+		"http://127.0.0.1:53111/other":      false,
+		"http://127.0.0.1:53111/callback?x": false,
+		"http://localhost:3001/cb":          false, // localhost matches exactly, port too
+		"http://localhost:3000/cb":          true,
+		"com.example.mastro:/callback":      true,
+		"https://127.0.0.1:53111/callback":  false,
+	} {
+		if got := RedirectURIMatches(registered, given); got != want {
+			t.Errorf("RedirectURIMatches(%s) = %v, want %v", given, got, want)
+		}
+	}
+}

@@ -100,13 +100,15 @@ CREATE TABLE IF NOT EXISTS app (
 	-- 'client_credentials' here gives the app its own tokens for Guardian's read-only machine API.
 	grant_types                 TEXT[] NOT NULL DEFAULT ARRAY['authorization_code', 'refresh_token'],
 	-- How the app gets refresh tokens. 'stable': one refresh token per sign-in, valid as long as the
-	-- session is (for apps with a secret). 'none': no refresh tokens (for apps without a secret).
-	-- Rotating refresh tokens for apps without a secret are planned; add 'rotating' here then.
+	-- session is (apps with a secret). 'rotating': a new refresh token with every refresh, and reuse of an
+	-- old one ends the sign-in's chain (apps without a secret, the default). 'none': no refresh tokens.
 	refresh_mode                TEXT NOT NULL DEFAULT 'stable'
-	                            CHECK (refresh_mode IN ('stable', 'none')),
-	redirect_uris               TEXT[] NOT NULL DEFAULT '{}',   -- exact match only
+	                            CHECK (refresh_mode IN ('stable', 'rotating', 'none')),
+	-- Exact match, except that loopback IP addresses (127.0.0.1, [::1]) match any port (RFC 8252).
+	redirect_uris               TEXT[] NOT NULL DEFAULT '{}',
 	post_logout_redirect_uris   TEXT[] NOT NULL DEFAULT '{}',
-	backchannel_logout_uri      TEXT,
+	-- Every address gets each back-channel logout: several servers can share one app.
+	backchannel_logout_uris     TEXT[] NOT NULL DEFAULT '{}',
 	jwks                        JSONB,                          -- for private_key_jwt auth
 
 	require_pkce                BOOLEAN NOT NULL DEFAULT TRUE,
@@ -129,7 +131,9 @@ CREATE TABLE IF NOT EXISTS app (
 	-- App admins: the active members of this group may edit the app, rotate its secret, disable it, read its
 	-- audit entries, and link to it only groups they own. Set by Guardian admins.
 	owner_group_id              UUID,
-	created_at                  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+	created_at                  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	-- Apps with a secret keep stable refresh tokens; apps without one rotate them or get none.
+	CHECK ((client_type = 'confidential') = (refresh_mode = 'stable'))
 );
 
 -- Multiple active secrets per app => zero-downtime rotation. "Regenerate" = add new, revoke old later.
@@ -316,15 +320,19 @@ CREATE TABLE IF NOT EXISTS authorization_code (
 	used_at                TIMESTAMPTZ
 );
 
--- Refresh tokens. An app gets one per sign-in and keeps using it: it is not replaced at each refresh.
--- It is only usable with the app's secret, and only while its session is alive, so it ends with logout,
--- disabling and the session timeouts. Only the hash is stored.
--- family_id is unused for now: it is kept for rotating refresh tokens (apps without a secret), where
--- every token that descends from one sign-in shares a family.
+-- Refresh tokens, usable only while their session is alive, so they end with logout, disabling and the
+-- session timeouts. Only the hash is stored.
+-- 'stable' (apps with a secret): one per sign-in, kept and reused; only usable with the app's secret.
+-- 'rotating' (apps without one): every refresh replaces the token with a new one in the same family (one
+-- family per sign-in). The replaced token keeps replaced_at, and for REFRESH_REUSE_GRACE it gives back the
+-- same successor (successor_sealed, encrypted with the keyring and cleared within minutes) so a retry after
+-- a lost answer works. Used after that, it revokes the whole family: someone else has a copy.
 CREATE TABLE IF NOT EXISTS refresh_token (
 	id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	token_hash  TEXT NOT NULL UNIQUE,
 	family_id   UUID NOT NULL DEFAULT gen_random_uuid(),
+	replaced_at      TIMESTAMPTZ,
+	successor_sealed TEXT,
 	app_id      UUID NOT NULL REFERENCES app(id)     ON DELETE CASCADE,
 	account_id  UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
 	session_id  UUID NOT NULL REFERENCES session(id) ON DELETE CASCADE,
@@ -334,6 +342,8 @@ CREATE TABLE IF NOT EXISTS refresh_token (
 );
 CREATE INDEX IF NOT EXISTS ix_refresh_session ON refresh_token (session_id);
 CREATE INDEX IF NOT EXISTS ix_refresh_account ON refresh_token (account_id);
+CREATE INDEX IF NOT EXISTS ix_refresh_family ON refresh_token (family_id);
+CREATE INDEX IF NOT EXISTS ix_refresh_successor ON refresh_token (replaced_at) WHERE successor_sealed IS NOT NULL;
 
 -- Access tokens are signed JWTs and are not stored anywhere.
 

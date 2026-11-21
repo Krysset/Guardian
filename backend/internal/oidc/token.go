@@ -98,6 +98,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		refuse(w, label, grant, reason, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
 		return
 	}
+	corsForApp(w, r, app)
 	if !slices.Contains(app.GrantTypes, grant) {
 		refuse(w, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "Grant type not allowed for this client")
 		return
@@ -114,7 +115,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			refuse(w, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 			return
 		}
-		if issueTokens(w, grant, app, ac.AccountID, ac.SessionID, ac.Scopes, ac.Nonce, app.RefreshMode == "stable") {
+		if issueTokens(w, grant, app, ac.AccountID, ac.SessionID, ac.Scopes, ac.Nonce, app.RefreshMode != "none", "") {
 			// Remember that this account has used the app, so the app may look it up later.
 			if err := db.RecordAppUser(app.ID, ac.AccountID); err != nil {
 				slog.Error("failed to record an app user", "error", err)
@@ -122,7 +123,11 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "refresh_token":
-		// The refresh token itself never changes. What it returns is decided now, from live data.
+		if app.RefreshMode == "rotating" {
+			refreshRotating(w, r, app)
+			return
+		}
+		// A stable refresh token never changes. What it returns is decided now, from live data.
 		rt, err := db.GetRefreshToken(auth.HashToken(r.PostFormValue("refresh_token")), app.ID)
 		if errors.Is(err, db.ErrInvalidGrant) {
 			refuse(w, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
@@ -132,7 +137,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
 			return
 		}
-		issueTokens(w, grant, app, rt.AccountID, rt.SessionID, rt.Scopes, "", false)
+		issueTokens(w, grant, app, rt.AccountID, rt.SessionID, rt.Scopes, "", false, "")
 
 	case "client_credentials":
 		issueClientToken(w, app)
@@ -140,6 +145,47 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	default:
 		refuse(w, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "")
 	}
+}
+
+// RefreshReuseGrace is how long a replaced rotating refresh token still gives back its successor
+// (REFRESH_REUSE_GRACE).
+var RefreshReuseGrace = 30 * time.Second
+
+// refreshRotating answers a refresh by an app without a secret: the refresh token is replaced with a new
+// one at every refresh (store.RotateRefreshToken), and one used again after the grace period ends its whole
+// sign-in's chain, since someone else has a copy. Within the grace period a retry gets the same new token.
+func refreshRotating(w http.ResponseWriter, r *http.Request, app db.App) {
+	const grant = "refresh_token"
+	next, err := auth.RandomToken(32)
+	if err != nil {
+		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		return
+	}
+	rot, err := db.RotateRefreshToken(auth.HashToken(r.PostFormValue("refresh_token")), app.ID, next, auth.HashToken(next),
+		RefreshReuseGrace, sealRefresh, openRefresh)
+	switch {
+	case errors.Is(err, db.ErrRefreshTokenReused):
+		db.Audit("token.reuse_detected", rot.Token.AccountID, app.ID, httpx.ClientIP(r),
+			map[string]any{"session": rot.Token.SessionID})
+		slog.Warn("a replaced refresh token was used again; its sign-in's tokens were revoked", "app", app.Name)
+		refuse(w, app.Name, grant, "refresh_token_reused", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
+		return
+	case errors.Is(err, db.ErrInvalidGrant):
+		refuse(w, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
+		return
+	case err != nil:
+		slog.Error("failed to rotate a refresh token", "error", err)
+		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		return
+	}
+	issueTokens(w, grant, app, rot.Token.AccountID, rot.Token.SessionID, rot.Token.Scopes, "", false, rot.Plain)
+}
+
+func sealRefresh(plain string) (string, error) { return auth.Seal("refresh-successor", []byte(plain)) }
+
+func openRefresh(sealed string) (string, error) {
+	b, err := auth.Open("refresh-successor", sealed)
+	return string(b), err
 }
 
 // issueTokens answers a token request. It is the one place that decides whether a user may (still) have
@@ -151,9 +197,10 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 // Guardian per request. It is deliberately lean: who, for which app, which scopes and groups. Profile
 // data goes into the ID token, which is issued again at every refresh, and into /userinfo.
 //
-// It reports whether tokens were issued.
+// newRefreshToken makes a refresh token for a new sign-in; refreshToken is one already made (a rotation)
+// to hand out with the answer. It reports whether tokens were issued.
 func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, sessionID string, scopes []string,
-	nonce string, newRefreshToken bool) bool {
+	nonce string, newRefreshToken bool, refreshToken string) bool {
 
 	sess, err := db.GetLiveSession(sessionID, httpx.SessionIdleTimeout)
 	if err != nil || sess.AccountID != accountID {
@@ -234,6 +281,8 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 			return false
 		}
 		resp["refresh_token"] = refresh
+	} else if refreshToken != "" {
+		resp["refresh_token"] = refreshToken
 	}
 	db.TrackSessionApp(sess.ID, app.ID) // so back-channel logout knows to notify this app
 
@@ -280,7 +329,9 @@ func BuildClaims(a db.Account, allowed []string) map[string]any {
 }
 
 // revokeEndpoint implements RFC 7009 for refresh tokens: an app ends its own refresh token, for example
-// when the user signs out of the app only. Access tokens are not stored and cannot be revoked one by one;
+// when the user signs out of the app only. Apps without a secret identify themselves by client_id alone:
+// the token itself is the secret, and only the app it was given to can end it. A rotating token ends its
+// whole chain. Access tokens are not stored and cannot be revoked one by one;
 // they expire within the app's token lifetime. As the RFC asks, the answer is 200 whether or not the token
 // was known, so the endpoint cannot be used to test tokens.
 func revokeEndpoint(w http.ResponseWriter, r *http.Request) {
@@ -291,10 +342,11 @@ func revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app, ok, _, _ := authenticateClient(r)
-	if !ok || app.ClientType != "confidential" {
+	if !ok {
 		oauthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
 		return
 	}
+	corsForApp(w, r, app)
 	token := r.PostFormValue("token")
 	if token == "" {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "token is required")

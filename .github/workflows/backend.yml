@@ -1,11 +1,22 @@
 name: backend
+# Pushes to main, and pull requests. A push to a branch with an open pull request runs once, as the pull
+# request; a branch without one runs nothing until a pull request is opened (or run it by hand).
 on:
   push:
+    branches: [main]
     paths: ["backend/**", ".github/workflows/backend.yml"]
   pull_request:
     paths: ["backend/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
   # The release workflow runs these same checks before publishing.
   workflow_call:
+
+# A newer push to the same pull request cancels the run it replaces. The group starts with this workflow's
+# own name (github.workflow would be "release" when the release workflow calls it), and runs on main and
+# tags are never cancelled.
+concurrency:
+  group: backend-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

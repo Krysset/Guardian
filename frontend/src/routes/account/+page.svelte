@@ -1,10 +1,11 @@
 <!-- AC1 Profile: picture, names, username, language and time zone, and the email address (masked until
      shown). The username and the email address are protected changes (AC8). -->
 <script lang="ts">
+	import Avatar from '#lib/components/Avatar.svelte';
 	import { refreshAll } from '$app/navigation';
 	import { api, ApiError, type Schema } from '#lib/api/client.ts';
 	import Icon from '#lib/components/Icon.svelte';
-	import { initial, maskEmail, messageOf, formatWhen } from '#lib/format.ts';
+	import { maskEmail, messageOf, formatWhen } from '#lib/format.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import { browserZone, localeOptions, zoneOptions } from '#lib/locales.ts';
 	import type { PageProps } from './$types';
@@ -162,11 +163,7 @@
 	<section class="card">
 		<h2 class="sec-h">About you</h2>
 		<div class="about">
-			{#if saved.picture_url}
-				<img class="avatar" src={saved.picture_url} alt="" referrerpolicy="no-referrer" />
-			{:else}
-				<div class="avatar" aria-hidden="true">{initial(form.display_name || form.username)}</div>
-			{/if}
+			<Avatar name={form.display_name || form.username} picture={saved.picture_url} size={88} />
 			<div class="fields">
 				<div class="wide">
 					<label class="lbl" for="pic">Picture address</label>
@@ -310,17 +307,6 @@
 		flex-wrap: wrap;
 		align-items: flex-start;
 		margin-top: 18px;
-	}
-	.avatar {
-		width: 88px;
-		height: 88px;
-		border-radius: 50%;
-		background: var(--tile);
-		display: grid;
-		place-items: center;
-		font: 600 32px Figtree, system-ui, sans-serif;
-		color: var(--accent);
-		object-fit: cover;
 	}
 	.fields {
 		flex: 1 1 320px;

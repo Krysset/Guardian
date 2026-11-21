@@ -22,7 +22,7 @@ people sign in to.
 | Notification choices and the daily summary's hour; notifications waiting for the summary (one line: who asks to join which group, and a link) | So people get the emails they chose, when they chose | `notification_setting`, `notification_schedule`, `notification_pending` |
 | Sessions: when signed in, last active, IP address, browser (user agent), how they signed in | To keep people signed in, to show them where they are signed in, and to sign them out | `session` |
 | Apps a person has used, consents given | To skip asking again, and for "Connected apps" | `app_user`, `account_consent` |
-| Refresh tokens and authorization codes | Sign-in to apps. Only hashes are kept. | `refresh_token`, `authorization_code` |
+| Refresh tokens and authorization codes | Sign-in to apps. Only hashes are kept; for apps without a secret, a replaced token keeps its successor encrypted with the keyring for `REFRESH_REUSE_GRACE` (30 seconds), so a retry gets it again. | `refresh_token`, `authorization_code` |
 | One-time links (password reset, email confirmation) | Only hashes, until used or expired | `account_token` |
 | Audit log: what happened, when, by which account, about which account, app or group, and the IP address | Security and accountability | `audit_log` |
 | Rate-limit counters per account and address | Abuse protection | `rate_limit` |
@@ -59,6 +59,7 @@ and the email's text. It is your processor.
 | A sign-up waiting for its email confirmation | 48 hours, then removed with its username |
 | Sessions (with IP address and browser) | Until they end (at most 30 days, `SESSION_MAX_LIFETIME`; 7 days idle, `SESSION_IDLE_TIMEOUT`), then 30 more days |
 | Revoked refresh tokens | 7 days |
+| Replaced refresh tokens (apps without a secret) | 1 day |
 | Expired one-time links and codes | 1 to 7 days |
 | Decided requests to join a group | 30 days |
 | Notifications waiting for a daily summary | Until the summary goes out (about a day), or the kind is no longer summarised |

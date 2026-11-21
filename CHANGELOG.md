@@ -21,7 +21,10 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 
 ### OpenID Connect
 - Authorization code flow with PKCE, discovery, JWKS, userinfo, revocation, RP-initiated logout and
-  back-channel logout.
+  back-channel logout (up to 10 addresses per app, for servers that share one).
+- Native and browser apps without a secret: rotating refresh tokens with reuse detection and a short grace
+  period for retries (`REFRESH_REUSE_GRACE`), RFC 8252 redirect URIs (loopback on any port, private-use
+  schemes), revocation by `client_id`, and CORS on the OIDC endpoints for the apps' own origins.
 - Lean signed access tokens (RFC 9068) that apps check on their own; stable refresh tokens for apps with a
   secret, each refresh re-checking the session, the account and the app's groups.
 - RS256 or ES256 per app, each with its own key and automatic rotation.

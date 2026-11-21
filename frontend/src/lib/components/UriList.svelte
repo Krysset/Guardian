@@ -1,12 +1,16 @@
-<!-- A list of URIs (redirect URIs, sign-out redirect URIs) with Remove on each and a field to add one. -->
+<!-- A list of URIs (redirect URIs, sign-out redirect URIs, back-channel logout URIs) with Remove on each and a
+     field to add one; readonly shows the list only. max limits how many there may be. -->
 <script lang="ts">
 	let {
 		id,
 		label,
 		uris = $bindable([]),
 		hint = '',
-		required = false
-	}: { id: string; label: string; uris?: string[]; hint?: string; required?: boolean } = $props();
+		required = false,
+		readonly = false,
+		max = 0,
+		placeholder = 'https://…'
+	}: { id: string; label: string; uris?: string[]; hint?: string; required?: boolean; readonly?: boolean; max?: number; placeholder?: string } = $props();
 
 	let draft = $state('');
 	let error = $state('');
@@ -28,6 +32,10 @@
 			error = 'Enter a full address, such as https://app.example.com/callback.';
 			return;
 		}
+		if (max && uris.length >= max) {
+			error = `There can be up to ${max}.`;
+			return;
+		}
 		if (uris.includes(uri)) {
 			error = 'That address is already in the list.';
 			return;
@@ -43,17 +51,20 @@
 		{#each uris as uri (uri)}
 			<li class="uri">
 				<code>{uri}</code>
-				<button class="btn alt sm" type="button" aria-label="Remove {uri}" disabled={required && uris.length === 1} onclick={() => (uris = uris.filter((u) => u !== uri))}>Remove</button>
+				{#if !readonly}<button class="btn alt sm" type="button" aria-label="Remove {uri}" disabled={required && uris.length === 1} onclick={() => (uris = uris.filter((u) => u !== uri))}>Remove</button>{/if}
 			</li>
 		{/each}
 	</ul>
+	{#if readonly}
+		{#if !uris.length}<p class="none">None.</p>{/if}
+	{:else}
 	<div class="add">
 		<input
 			class="in"
 			id="{id}-new"
 			aria-label="New {label.toLowerCase().replace(/s$/, '')}"
 			bind:value={draft}
-			placeholder="https://…"
+			{placeholder}
 			autocomplete="off"
 			spellcheck="false"
 			aria-invalid={error ? 'true' : undefined}
@@ -66,10 +77,15 @@
 		/>
 		<button class="btn alt" type="button" onclick={add}>Add</button>
 	</div>
+	{/if}
 	{#if error}<p class="err-t" role="alert">{error}</p>{:else if hint}<p class="hint">{hint}</p>{/if}
 </div>
 
 <style>
+	.none {
+		margin: 0;
+		color: var(--mute);
+	}
 	.uris {
 		list-style: none;
 		margin: 0;

@@ -208,9 +208,16 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 |---|---|---|---|
 | M1 | Sign users in through OIDC and receive their groups (only those linked to the app). | 0.1 | done |
 | M2 | Read its own linked groups, their members and its users through the machine API, with its own credentials. | 0.1 | done |
+| M3 | An app without a secret (native or browser) stays signed in with rotating refresh tokens: each refresh gives a new one, a retry within `REFRESH_REUSE_GRACE` (30 s) gets the same one, and an old one used later ends the sign-in's tokens. It can choose no refresh tokens instead. | 1.0 | done |
+| M4 | A native app registers redirect URIs as RFC 8252 asks: a loopback IP address, which matches on any port, or a private-use scheme in reverse domain form (`com.example.app:/callback`). | 1.0 | done |
+| M5 | An app without a secret revokes its own refresh token with its `client_id` alone. | 1.0 | done |
+| M6 | A browser app without a server calls discovery, the JWKS, `/token`, `/userinfo` and `/revoke` directly (CORS), from an origin among its redirect URIs. | 1.0 | done |
+| M7 | Several servers that share one app each get its back-channel logouts: up to 10 addresses per app, set by Guardian admins. | 1.0 | done |
 
 ## Change log
 
+- 2026-11-21: M3 to M7, what the Mastro music app needs from Guardian (`D:/Projekt/Mastro/docs/oidc-integration.md`,
+  G1, G2, G4, G5, G9).
 - 2026-11-15: first version, from `docs/ROADMAP.md` and the owner's answers: the admin area stays on the web
   (with the CLI only for cluster operations); app admins stay in 1.x but are documented now; users see their
   groups (U18); owners see linked apps (O5); admins can sign an account out everywhere but not see its

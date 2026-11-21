@@ -41,7 +41,7 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 		return nil, &authError{"invalid_client", "Unknown application.", false}
 	}
 	redirectURI := q.Get("redirect_uri")
-	if !slices.Contains(app.RedirectURIs, redirectURI) { // exact match only
+	if !httpx.RedirectURIMatches(app.RedirectURIs, redirectURI) { // exact, or a loopback IP on any port
 		return nil, &authError{"invalid_request", "The redirect_uri is not registered for this application.", false}
 	}
 	req := &authRequest{

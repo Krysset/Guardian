@@ -22,7 +22,7 @@ func setValid(t *testing.T) {
 		"KEY_ENCRYPTION_KEYS_FILE": "", "KEY_ENCRYPTION_KEY": "", "SIGNING_KEY_LIFETIME": "",
 		"PUBLIC_ADDR": "", "INTERNAL_ADDR": "", "ALLOWED_ORIGINS": "",
 		"SESSION_IDLE_TIMEOUT": "", "SESSION_MAX_LIFETIME": "", "DELETION_GRACE_PERIOD": "", "AUDIT_RETENTION": "",
-		"TRUSTED_PROXY_HOPS": "", "ADMIN_INITIAL_PASSWORD": "",
+		"REFRESH_REUSE_GRACE": "", "TRUSTED_PROXY_HOPS": "", "ADMIN_INITIAL_PASSWORD": "",
 		"LOGIN_FAILURE_WINDOW": "", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "", "LOGIN_MAX_FAILURES_PER_IP": "",
 		"LOG_FORMAT": "", "LOG_LEVEL": "",
 		"SMTP_HOST": "", "SMTP_PORT": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": "", "SMTP_SECURITY": "",
@@ -53,8 +53,8 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.LoginLimits != DefaultLoginLimits || cfg.LoginLimits.PerAccountAndIP != 5 || cfg.LoginLimits.PerIP != 50 {
 		t.Errorf("login limits = %+v", cfg.LoginLimits)
 	}
-	if cfg.AuditRetention != 183*24*time.Hour {
-		t.Errorf("audit retention = %s", cfg.AuditRetention)
+	if cfg.AuditRetention != 183*24*time.Hour || cfg.RefreshReuseGrace != 30*time.Second {
+		t.Errorf("audit retention = %s, refresh reuse grace = %s", cfg.AuditRetention, cfg.RefreshReuseGrace)
 	}
 	if cfg.Keyring != "k1:"+validKey || cfg.KeyringFile != "" || cfg.SigningKeyLifetime != 90*24*time.Hour {
 		t.Errorf("keyring = %q, file %q, signing key lifetime %s", cfg.Keyring, cfg.KeyringFile, cfg.SigningKeyLifetime)
@@ -70,7 +70,7 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		"DB_PORT": "6543", "DB_SSLMODE": "require", "DB_MAX_CONNS": "5", "DB_PASSWORD": "secret", "DB_MIGRATE": "wait",
 		"LOG_FORMAT": "TEXT", "LOG_LEVEL": "Debug", "DELETION_GRACE_PERIOD": "168h", "AUDIT_RETENTION": "8760h",
 		"LOGIN_FAILURE_WINDOW": "1h", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "10", "LOGIN_MAX_FAILURES_PER_IP": "200",
-		"HELP_URL": "https://example.com/help", "PRIVACY_URL": " https://example.com/privacy ",
+		"REFRESH_REUSE_GRACE": "0s", "HELP_URL": "https://example.com/help", "PRIVACY_URL": " https://example.com/privacy ",
 	} {
 		t.Setenv(k, v)
 	}
@@ -80,6 +80,9 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 	}
 	if cfg.LoginLimits != (LoginLimits{Window: time.Hour, PerAccountAndIP: 10, PerIP: 200}) {
 		t.Errorf("login limits = %+v", cfg.LoginLimits)
+	}
+	if cfg.RefreshReuseGrace != 0 {
+		t.Errorf("refresh reuse grace = %s, want 0 (strict)", cfg.RefreshReuseGrace)
 	}
 	if cfg.DeletionGrace != 7*24*time.Hour || cfg.AuditRetention != 365*24*time.Hour {
 		t.Errorf("deletion grace = %s, audit retention = %s", cfg.DeletionGrace, cfg.AuditRetention)
@@ -113,7 +116,7 @@ func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 		"TRUSTED_PROXY_HOPS": "-1", "LOG_FORMAT": "xml", "LOG_LEVEL": "loud",
 		"HELP_URL": "javascript:alert(1)", "PRIVACY_URL": "/privacy",
 		"LOGIN_FAILURE_WINDOW": "0s", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "0", "LOGIN_MAX_FAILURES_PER_IP": "many",
-		"AUDIT_RETENTION": "12h",
+		"AUDIT_RETENTION": "12h", "REFRESH_REUSE_GRACE": "10m",
 	} {
 		t.Setenv(k, v)
 	}
@@ -124,7 +127,7 @@ func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 	for _, name := range []string{"DB_HOST", "DB_PORT", "DB_SSLMODE", "DB_MAX_CONNS", "DB_MIGRATE", "ISSUER_URL",
 		"KEY_ENCRYPTION_KEYS", "SESSION_IDLE_TIMEOUT", "SESSION_MAX_LIFETIME",
 		"TRUSTED_PROXY_HOPS", "LOG_FORMAT", "LOG_LEVEL", "HELP_URL", "PRIVACY_URL",
-		"LOGIN_FAILURE_WINDOW", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP", "LOGIN_MAX_FAILURES_PER_IP", "AUDIT_RETENTION"} {
+		"LOGIN_FAILURE_WINDOW", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP", "LOGIN_MAX_FAILURES_PER_IP", "AUDIT_RETENTION", "REFRESH_REUSE_GRACE"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("the error does not mention %s:\n%v", name, err)
 		}

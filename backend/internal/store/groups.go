@@ -441,10 +441,11 @@ func RemoveGroupMember(groupID, accountID string) error {
 // refused by the app's access rule. Apps that are not linked to the group are not disturbed.
 func GroupChangeLogoutNotices(accountID, groupID string) ([]LogoutNotice, error) {
 	return logoutNotices(GetDatabaseConnection(),
-		`SELECT a.client_id, a.backchannel_logout_uri, a.signing_alg, s.account_id, s.id
+		`SELECT a.client_id, bc.uri, a.signing_alg, s.account_id, s.id
 		 FROM session s
 		 JOIN session_app sa ON sa.session_id = s.id
-		 JOIN app a ON a.id = sa.app_id AND a.backchannel_logout_uri IS NOT NULL
+		 JOIN app a ON a.id = sa.app_id
+		 CROSS JOIN LATERAL unnest(a.backchannel_logout_uris) AS bc(uri)
 		 JOIN app_group ag ON ag.app_id = a.id AND ag.group_id = $2
 		 WHERE s.account_id = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`, accountID, groupID)
 }

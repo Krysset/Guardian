@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -63,6 +65,50 @@ func SafeReturnTo(p string) string {
 	}
 	return ""
 }
+
+// ValidAppRedirectURI checks a redirect or post-logout URI an app registers: what ValidRedirectURI allows,
+// and for apps without a secret (native apps) also a private-use scheme (RFC 8252 section 7.1).
+func ValidAppRedirectURI(raw string, native bool) bool {
+	return ValidRedirectURI(raw) || (native && PrivateUseURI(raw))
+}
+
+// privateUseScheme is a URI scheme in reverse domain name form, such as com.example.app: lowercase, and
+// with at least one dot, as RFC 8252 asks so that apps' schemes do not clash.
+var privateUseScheme = regexp.MustCompile(`^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+$`)
+
+// PrivateUseURI reports whether raw is a native app's redirect URI with a private-use scheme, such as
+// com.example.app:/callback, without a fragment or user info.
+func PrivateUseURI(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Fragment != "" || u.User != nil || u.Opaque != "" {
+		return false
+	}
+	scheme := raw[:max(strings.IndexByte(raw, ':'), 0)]
+	return privateUseScheme.MatchString(scheme) && (u.Path != "" || u.Host != "")
+}
+
+// RedirectURIMatches reports whether given is one of the registered URIs. The match is exact, except that a
+// loopback IP address (127.0.0.1 or [::1]) over http matches with any port: a native app listens on whichever
+// port is free (RFC 8252 section 7.3). "localhost" still matches exactly, as the RFC advises against it.
+func RedirectURIMatches(registered []string, given string) bool {
+	if slices.Contains(registered, given) {
+		return true
+	}
+	g, err := url.Parse(given)
+	if err != nil || g.Scheme != "http" || !loopbackIP(g.Hostname()) || g.Fragment != "" || g.User != nil {
+		return false
+	}
+	for _, r := range registered {
+		u, err := url.Parse(r)
+		if err == nil && u.Scheme == "http" && u.Hostname() == g.Hostname() && u.EscapedPath() == g.EscapedPath() &&
+			u.RawQuery == g.RawQuery && u.User == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func loopbackIP(host string) bool { return host == "127.0.0.1" || host == "::1" }
 
 // ValidRedirectURI: absolute, no fragment, https (http only for localhost development).
 func ValidRedirectURI(raw string) bool {

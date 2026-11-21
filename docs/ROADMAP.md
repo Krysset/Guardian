@@ -34,11 +34,12 @@ Status: agreed plan, consolidated 2026-11-13 after a full design review and revi
   - It ends with the session: logout, "sign out everywhere", disabling, or the idle and absolute timeouts.
   - A refresh writes nothing to the database, apart from the occasional session activity stamp.
   - The trade-off is that automatic theft detection is gone. A stolen refresh token is useless without the client secret.
-- **Apps without a client secret get no refresh tokens in 1.0.** They can sign users in, and should use a small backend to hold tokens.
-- **Rotation returns in 1.x for public clients,** because the owner plans a mobile app. The 1.0 code is built for it:
-  - each app has a refresh mode setting, with `stable` and `none` in 1.0 and `rotating` reserved;
-  - issuing the next refresh token goes through one function, so a second mode is a local change;
-  - the refresh token table keeps a family id column, unused in 1.0.
+- **Apps without a client secret rotate their refresh tokens (built for 1.0, 2026-11-21, for the Mastro music
+  app):** each refresh replaces the token within its family (one sign-in). A replaced token gives back the same
+  successor for `REFRESH_REUSE_GRACE` (30 s, configurable 0 to 5 minutes, installation-wide; owner) so lost
+  answers and parallel refreshes work; used later it ends the family (`token.reuse_detected`,
+  `refresh_token_reused`). The successor is kept encrypted with the keyring only for that window. New apps
+  without a secret default to rotating; `none` stays selectable.
 - **Session lifetime:** an idle timeout of 7 days, extended by activity including refreshes, and an absolute maximum of 30 days. Both are configurable.
 - **Membership removal and disabling send a back-channel logout** to the apps that user is signed in to.
 - **Apps that neither refresh nor implement back-channel logout** are as stale as their own session. `INTEGRATION.md` says so.
@@ -379,7 +380,6 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 ## 6. After 1.0 (1.x candidates)
 
 - **Passkey-only accounts:** an account with no password, signing in only with passkeys (owner, 2026-11-20). Needs a "remove password" action, and password reset must not quietly add one back.
-- **Rotating refresh tokens for public clients** (mobile apps and backend-less SPAs), with reuse detection.
 - **A metric for group memberships about to expire** (owner held it back from the 1.0 metrics, 2026-11-21).
 - **Email aliases for groups** (owner, 2026-11-21): an address in the installation's domain that reaches a
   group's members, so someone can write to `grafana-admins@example.com` without knowing who they are.
@@ -419,4 +419,8 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - 2026-11-20: SonarQube paused (owner). The full chart built locally (0.5 part 4); the cluster install waits for the cluster, with a kind install in CI meanwhile. The migration Job needs an external Postgres.
 - 2026-11-21: ES256 per app, and the log and image checks of the release checklist.
 - 2026-11-21: metrics expanded (see 0.6); refresh-token reuse is not a signal while refresh tokens are stable, so token refusals carry a reason instead.
+- 2026-11-21: what Mastro needs (its `docs/oidc-integration.md`, G1 G2 G4 G5 G9; M3 to M7): rotating refresh
+  tokens for apps without a secret, RFC 8252 redirect URIs (loopback on any port, private-use schemes with a
+  dot), revocation by `client_id` alone, CORS on the OIDC endpoints for registered redirect origins, and up to
+  10 back-channel logout URIs per app. Moved from 1.x into 1.0 so the schema needs no migration.
 - 2026-11-21: 0.6 built: requirement coverage enforced by a test, the gaps filled, the suite four times faster. UI browser tests stay out of the repository (owner).

@@ -131,6 +131,11 @@ or when a test names an id that is not a requirement, and generates this table. 
 | P7 | done | `TestTheRunbookRecoversALockedOutAdministrator` |
 | M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginIssuesSignedAccessAndIDTokens` |
 | M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
+| M3 | done | `TestE2ERotatingRefreshTokens` |
+| M4 | done | `TestE2ENativeAppRedirectURIs`, `TestRedirectURIsFollowRFC8252` |
+| M5 | done | `TestE2EAppsWithoutASecretRevokeTheirOwnTokens` |
+| M6 | done | `TestE2EBrowserAppsCallGuardianDirectly` |
+| M7 | done | `TestE2EBackChannelLogoutReachesEveryAddress` |
 
 <!-- requirements:end -->
 

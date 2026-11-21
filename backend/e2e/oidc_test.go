@@ -297,27 +297,27 @@ func TestE2ETokenEndpointResponsesAreNotCacheable(t *testing.T) {
 func TestE2EPublicClientsUsePKCEWithoutASecret(t *testing.T) {
 	testutil.Reset(t)
 	testutil.CreateAccount(t, "alice")
-	spa, _ := testutil.CreateApp(t, "spa", testutil.AppOptions{Public: true, FirstParty: true})
+	spa, _ := testutil.CreateApp(t, "spa", testutil.AppOptions{Public: true, FirstParty: true, RefreshMode: "none"})
 	b := newBrowser(t)
 
 	tok := b.signIn(spa, "", "alice", "openid profile offline_access")
 	verifyAccessToken(t, spa, tok.Access)
 	if tok.Raw["refresh_token"] != nil {
-		t.Errorf("an app without a secret must get no refresh token, even when it asks: %v", tok.Raw)
+		t.Errorf("an app without a secret set to no refresh tokens got one: %v", tok.Raw)
 	}
 	// without a code_challenge a public client is refused at /authorize
 	cb := b.authorizeCallback(authParams{app: spa, state: "s"}.values(), "alice")
 	if cb.Query().Get("error") != "invalid_request" {
 		t.Errorf("missing PKCE: %s", cb)
 	}
-	// it cannot use the refresh grant or the revocation endpoint
+	// without refresh tokens it cannot use the refresh grant; revocation answers 200 as for any token
 	if status, body := refreshRequest(t, spa, "", "anything"); status != http.StatusBadRequest || body["error"] != "unsupported_grant_type" {
 		t.Errorf("public client refresh = %d %v", status, body)
 	}
 	resp, err := http.Post(pubSrv.URL+"/revoke", "application/x-www-form-urlencoded",
 		strings.NewReader(url.Values{"client_id": {spa.ClientID}, "token": {"x"}}.Encode()))
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("public client revoke must be 401")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Errorf("public client revoke must be 200 (RFC 7009)")
 	}
 	if resp != nil {
 		drain(resp)

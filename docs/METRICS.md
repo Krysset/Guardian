@@ -48,6 +48,9 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
   - `unknown_client`: a client id that is not registered;
   - `app_disabled`: the app is disabled;
   - `unknown_refresh_token`: a refresh token that never existed or was revoked;
+  - `refresh_token_reused`: an app without a secret sent a refresh token that was replaced longer ago than
+    `REFRESH_REUSE_GRACE`, so two parties held it and its sign-in's tokens were ended (audited as
+    `token.reuse_detected`);
   - `bad_code`: an authorization code that is wrong, expired or already used;
   - `pkce_failed`: the code verifier did not match;
   - `grant_not_allowed`: a grant the app may not use;
@@ -55,8 +58,9 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
   - `malformed`: the request body could not be read.
 - Guardian's fault: `server_error`.
 
-Refresh tokens are stable (one per sign-in, never replaced; see ARCHITECTURE.md), so using one twice is normal
-and nothing counts it. A stolen refresh token is useless without the app's secret, so `wrong_secret` is the one
+Refresh tokens of apps with a secret are stable (one per sign-in, never replaced; see ARCHITECTURE.md), so
+using one twice is normal and nothing counts it. Apps without a secret rotate theirs, and a late reuse is
+`refresh_token_reused`: a stolen token, or an app that does not save the new one (check the app first). A stolen refresh token is useless without the app's secret, so `wrong_secret` is the one
 to watch.
 - **If it rises for one app:** check the app's own deployment first. The usual cause is a secret rotation that
   did not reach every instance.

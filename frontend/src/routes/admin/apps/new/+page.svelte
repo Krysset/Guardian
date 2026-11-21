@@ -23,7 +23,8 @@
 		logo_url: '',
 		homepage_url: '',
 		post_logout_redirect_uris: [],
-		backchannel_logout_uri: '',
+		backchannel_logout_uris: [],
+		refresh_mode: 'rotating',
 		is_first_party: false,
 		access_token_ttl_seconds: 300,
 		scopes: ['openid', 'profile', 'email', 'groups'],
@@ -62,7 +63,8 @@
 					logo_url: optional(settings.logo_url),
 					homepage_url: optional(settings.homepage_url),
 					post_logout_redirect_uris: settings.post_logout_redirect_uris,
-					backchannel_logout_uri: optional(settings.backchannel_logout_uri),
+					backchannel_logout_uris: settings.backchannel_logout_uris,
+					...(type === 'public' ? { refresh_mode: settings.refresh_mode } : {}),
 					is_first_party: settings.is_first_party,
 					access_token_ttl_seconds: settings.access_token_ttl_seconds,
 					scopes: settings.scopes,
@@ -109,7 +111,7 @@
 			</div>
 		</fieldset>
 		<div class="redirects">
-			<UriList id="ru" label="Redirect URIs" bind:uris={redirects} hint="Where {shownName} receives people after they sign in." />
+			<UriList id="ru" label="Redirect URIs" bind:uris={redirects} hint={type === 'public' ? `Where ${shownName} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.` : `Where ${shownName} receives people after they sign in.`} />
 			{#if errors.redirects}<p class="err-t" role="alert">{errors.redirects}</p>{/if}
 		</div>
 	</section>
@@ -121,7 +123,7 @@
 
 	<details class="card">
 		<summary><span class="sec-h inline">More settings</span> <span class="hint">· homepage, logo, sign-out redirects, back-channel logout, consent, two-factor, token lifetime, scopes</span></summary>
-		<div class="fields"><AppSettings bind:value={settings} scopes={data.scopes} appName={shownName} /></div>
+		<div class="fields"><AppSettings bind:value={settings} scopes={data.scopes} appName={shownName} publicApp={type === 'public'} /></div>
 	</details>
 
 	{#if errors.form}<p class="err-msg" role="alert">{errors.form}</p>{/if}

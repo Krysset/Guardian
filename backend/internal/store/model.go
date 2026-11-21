@@ -34,11 +34,11 @@ type App struct {
 	GrantTypes              []string `json:"grant_types"`
 	RedirectURIs            []string `json:"redirect_uris"`
 	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris"`
-	BackchannelLogoutURI    string   `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutURIs   []string `json:"backchannel_logout_uris"` // every one gets each back-channel logout
 	RequirePKCE             bool     `json:"require_pkce"`
 	IsFirstParty            bool     `json:"is_first_party"`
 	AccessTokenTTL          int      `json:"access_token_ttl_seconds"` // lifetime of access and ID tokens; also how stale the app's view of a user can get
-	RefreshMode             string   `json:"refresh_mode"`             // "stable" (apps with a secret) or "none"
+	RefreshMode             string   `json:"refresh_mode"`             // "stable" (apps with a secret); "rotating" or "none" (apps without)
 	Enabled                 bool     `json:"enabled"`
 	AccessRule              string   `json:"access_rule"`              // "groups" (only members of linked groups may sign in) or "anyone"
 	RequireMFA              bool     `json:"require_mfa"`              // signing in to the app needs two-factor

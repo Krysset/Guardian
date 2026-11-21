@@ -31,7 +31,8 @@
 		homepage_url: a.homepage_url ?? '',
 		redirect_uris: [...a.redirect_uris],
 		post_logout_redirect_uris: [...a.post_logout_redirect_uris],
-		backchannel_logout_uri: a.backchannel_logout_uri ?? '',
+		backchannel_logout_uris: [...(a.backchannel_logout_uris ?? [])],
+		...(a.client_type === 'public' ? { refresh_mode: a.refresh_mode === 'none' ? 'none' : 'rotating' } : {}),
 		is_first_party: a.is_first_party,
 		access_token_ttl_seconds: a.access_token_ttl_seconds,
 		scopes: [...(a.scopes ?? ['openid'])],
@@ -182,9 +183,9 @@
 	<div class="grid2">
 		<div><label class="lbl" for="pn">Display name</label><input class="in" id="pn" maxlength="128" bind:value={form.pretty_name} /></div>
 		<div></div>
-		<div class="wide"><UriList id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required hint="Where {name} receives people after they sign in." /></div>
+		<div class="wide"><UriList id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required hint={confidential ? `Where ${name} receives people after they sign in.` : `Where ${name} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.`} /></div>
 	</div>
-	<div class="more"><AppSettings bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} /></div>
+	<div class="more"><AppSettings bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} publicApp={!confidential} /></div>
 	<div class="owner">
 		{#if isAdmin}
 			<label class="lbl" for="og">App admins</label>

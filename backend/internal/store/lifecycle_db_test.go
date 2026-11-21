@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -541,9 +542,17 @@ func TestAppRegistrationDefaults(t *testing.T) {
 	if pubSecret != "" || pub.ClientType != "public" || pub.TokenEndpointAuthMethod != "none" {
 		t.Errorf("public app: %+v", pub)
 	}
-	// an app without a secret gets no refresh tokens (for now)
-	if pub.RefreshMode != "none" || len(pub.GrantTypes) != 1 || pub.GrantTypes[0] != "authorization_code" {
+	// an app without a secret rotates its refresh tokens, unless it asks for none
+	if pub.RefreshMode != "rotating" || !slices.Equal(pub.GrantTypes, []string{"authorization_code", "refresh_token"}) {
 		t.Errorf("public app refresh: mode %q, grants %v", pub.RefreshMode, pub.GrantTypes)
+	}
+	bare, _ := testutil.CreateApp(t, "kiosk", testutil.AppOptions{Public: true, RefreshMode: "none"})
+	if bare.RefreshMode != "none" || !slices.Equal(bare.GrantTypes, []string{"authorization_code"}) {
+		t.Errorf("public app without refresh: mode %q, grants %v", bare.RefreshMode, bare.GrantTypes)
+	}
+	// an app with a secret always keeps stable tokens, whatever writes the row
+	if _, err := db.GetDatabaseConnection().Exec(`UPDATE app SET refresh_mode = 'rotating' WHERE id = $1`, app.ID); err == nil {
+		t.Error("the database let an app with a secret rotate its refresh tokens")
 	}
 	// the token lifetime cannot go below 15 seconds, whatever writes the row
 	if _, err := db.GetDatabaseConnection().Exec(`UPDATE app SET access_token_ttl_seconds = 14 WHERE id = $1`, app.ID); err == nil {
@@ -573,7 +582,7 @@ func TestAppRegistrationDefaults(t *testing.T) {
 		t.Errorf("unknown client id: %v", err)
 	}
 	apps, err := db.GetApps()
-	if err != nil || len(apps) != 3 { // the three created above; Guardian seeds no app of its own
+	if err != nil || len(apps) != 4 { // the four created above; Guardian seeds no app of its own
 		t.Fatalf("GetApps = %d apps, %v", len(apps), err)
 	}
 }

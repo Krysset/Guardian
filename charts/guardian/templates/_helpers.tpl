@@ -66,7 +66,6 @@ app.kubernetes.io/component: frontend
 {{/* Pods of this release that run the guardian binary and so may reach the database: the backend, the
      migration Job and the backup CronJob. */}}
 {{- define "guardian.databaseClient" -}}
-app.kubernetes.io/instance: {{ .Release.Name }}
 guardian.dev/database-client: "true"
 {{- end -}}
 

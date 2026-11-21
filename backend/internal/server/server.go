@@ -152,6 +152,7 @@ func Configure(cfg config.Config, keys *auth.Keys) {
 	db.DeletionGrace = cfg.DeletionGrace
 	db.AuditRetention = cfg.AuditRetention
 	oidc.SetKeys(keys)
+	oidc.RefreshReuseGrace = cfg.RefreshReuseGrace
 	web.SendLogoutNotices = oidc.SendLogoutNotices
 }
 

@@ -27,7 +27,8 @@ type createAppRequest struct {
 	ClientType             string   `json:"client_type"` // "confidential" (default) or "public"
 	RedirectURIs           []string `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
-	BackchannelLogoutURI   string   `json:"backchannel_logout_uri"`
+	BackchannelLogoutURIs  []string `json:"backchannel_logout_uris"` // up to maxBackchannelURIs
+	RefreshMode            string   `json:"refresh_mode"`            // apps without a secret: "rotating" (default) or "none"
 	IsFirstParty           bool     `json:"is_first_party"`
 	AccessTokenTTLSeconds  int      `json:"access_token_ttl_seconds"` // optional, 15-86400, default 300
 	Scopes                 []string `json:"scopes"`                   // defaults to openid, profile, email, groups
@@ -64,7 +65,11 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "At least one redirect URI is required")
 		return
 	}
-	if msg := checkURIs(req.RedirectURIs, req.PostLogoutRedirectURIs, req.BackchannelLogoutURI, req.LogoURL, req.HomepageURL); msg != "" {
+	if req.RefreshMode != "" && (req.ClientType != "public" || !validPublicRefreshMode(req.RefreshMode)) {
+		httpx.Error(w, http.StatusBadRequest, refreshModeRule)
+		return
+	}
+	if msg := checkURIs(req.ClientType == "public", req.RedirectURIs, req.PostLogoutRedirectURIs, req.BackchannelLogoutURIs, req.LogoURL, req.HomepageURL); msg != "" {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -115,7 +120,7 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		Name: req.Name, PrettyName: req.PrettyName, Description: req.Description,
 		LogoURL: req.LogoURL, HomepageURL: req.HomepageURL, ClientType: req.ClientType,
 		RedirectURIs: req.RedirectURIs, PostLogoutRedirectURIs: req.PostLogoutRedirectURIs,
-		BackchannelLogoutURI: req.BackchannelLogoutURI, IsFirstParty: req.IsFirstParty,
+		BackchannelLogoutURIs: req.BackchannelLogoutURIs, RefreshMode: req.RefreshMode, IsFirstParty: req.IsFirstParty,
 		AccessTokenTTL: req.AccessTokenTTLSeconds, AccessRule: req.AccessRule, GroupIDs: req.GroupIDs, RequireMFA: req.RequireMFA,
 		SigningAlg: req.SigningAlg, OwnerGroupID: req.OwnerGroupID,
 	}, req.Scopes, secretHash)
@@ -341,7 +346,8 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 		HomepageURL            *string   `json:"homepage_url"`
 		RedirectURIs           *[]string `json:"redirect_uris"`
 		PostLogoutRedirectURIs *[]string `json:"post_logout_redirect_uris"`
-		BackchannelLogoutURI   *string   `json:"backchannel_logout_uri"`
+		BackchannelLogoutURIs  *[]string `json:"backchannel_logout_uris"`
+		RefreshMode            *string   `json:"refresh_mode"`
 		IsFirstParty           *bool     `json:"is_first_party"`
 		AccessTokenTTLSeconds  *int      `json:"access_token_ttl_seconds"`
 		Scopes                 *[]string `json:"scopes"`
@@ -384,8 +390,12 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	case req.SigningAlg != nil && !validSigningAlg(*req.SigningAlg):
 		httpx.Error(w, http.StatusBadRequest, signingAlgRule)
 		return
+	case req.RefreshMode != nil && !validPublicRefreshMode(*req.RefreshMode):
+		httpx.Error(w, http.StatusBadRequest, refreshModeRule)
+		return
 	}
-	if msg := checkURIs(vals(req.RedirectURIs), vals(req.PostLogoutRedirectURIs), val(req.BackchannelLogoutURI),
+	// Private-use schemes are checked again once the app's type is known.
+	if msg := checkURIs(true, vals(req.RedirectURIs), vals(req.PostLogoutRedirectURIs), vals(req.BackchannelLogoutURIs),
 		val(req.LogoURL), val(req.HomepageURL)); msg != "" {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return
@@ -394,13 +404,23 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if current.ClientType != "public" {
+		if req.RefreshMode != nil && *req.RefreshMode != current.RefreshMode {
+			httpx.Error(w, http.StatusBadRequest, refreshModeRule)
+			return
+		}
+		if msg := checkURIs(false, vals(req.RedirectURIs), vals(req.PostLogoutRedirectURIs), nil, "", ""); msg != "" {
+			httpx.Error(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
 	// Being first-party skips the consent screen, and scopes decide which claims an app may read: both are a
 	// promise to the people signing in, so only Guardian admins change them. The back-channel logout URI is
 	// an address Guardian's own server sends requests to, from inside the cluster, so it is theirs too.
 	// Sending the current value is fine.
 	if via != "admin" {
-		if req.BackchannelLogoutURI != nil && *req.BackchannelLogoutURI != current.BackchannelLogoutURI {
-			httpx.Error(w, http.StatusForbidden, "Only administrators change an app's back-channel logout URI")
+		if req.BackchannelLogoutURIs != nil && !sameSet(*req.BackchannelLogoutURIs, current.BackchannelLogoutURIs) {
+			httpx.Error(w, http.StatusForbidden, "Only administrators change an app's back-channel logout URIs")
 			return
 		}
 		if req.IsFirstParty != nil && *req.IsFirstParty != current.IsFirstParty {
@@ -423,7 +443,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	app, err := db.UpdateApp(current.ID, db.AppUpdate{
 		PrettyName: req.PrettyName, Description: req.Description, LogoURL: req.LogoURL, HomepageURL: req.HomepageURL,
-		BackchannelLogoutURI: req.BackchannelLogoutURI, RedirectURIs: req.RedirectURIs,
+		BackchannelLogoutURIs: req.BackchannelLogoutURIs, RefreshMode: req.RefreshMode, RedirectURIs: req.RedirectURIs,
 		PostLogoutRedirectURIs: req.PostLogoutRedirectURIs, Scopes: req.Scopes,
 		IsFirstParty: req.IsFirstParty, Enabled: req.Enabled, AccessTokenTTL: req.AccessTokenTTLSeconds,
 		RequireMFA: req.RequireMFA, SigningAlg: req.SigningAlg, OwnerGroupID: req.OwnerGroupID,
@@ -506,16 +526,29 @@ const ttlRule = "access_token_ttl_seconds must be between 15 and 86400"
 // do little else than refresh; 60 seconds or more is recommended, because clocks differ.
 func validTTL(n int) bool { return n >= 15 && n <= 86400 }
 
-// checkURIs returns what is wrong with an app's URIs, or "". Empty optional URIs are fine.
-func checkURIs(redirect, postLogout []string, backchannel, logo, homepage string) string {
-	uris := append(append([]string{}, redirect...), postLogout...)
-	for _, u := range []string{backchannel, logo, homepage} {
-		if u != "" {
-			uris = append(uris, u)
+// maxBackchannelURIs is how many back-channel logout URIs an app may have: one per server sharing it.
+const maxBackchannelURIs = 10
+
+const refreshModeRule = "refresh_mode is for apps without a secret: 'rotating' or 'none'"
+
+func validPublicRefreshMode(m string) bool { return m == "rotating" || m == "none" }
+
+// checkURIs returns what is wrong with an app's URIs, or "". Empty optional URIs are fine. native allows
+// redirect and post-logout URIs with a private-use scheme (RFC 8252), for apps without a secret.
+func checkURIs(native bool, redirect, postLogout, backchannel []string, logo, homepage string) string {
+	if len(backchannel) > maxBackchannelURIs {
+		return "An app may have up to 10 back-channel logout URIs"
+	}
+	for _, u := range append(append([]string{}, redirect...), postLogout...) {
+		if len(u) > 2048 || !httpx.ValidAppRedirectURI(u, native) {
+			if native {
+				return "Invalid URI (must be https, http on localhost, or a private-use scheme such as com.example.app:/callback, without a fragment): " + u
+			}
+			return "Invalid URI (must be https, or http on localhost, without a fragment; private-use schemes are for apps without a secret): " + u
 		}
 	}
-	for _, u := range uris {
-		if len(u) > 2048 || !httpx.ValidRedirectURI(u) {
+	for _, u := range append(append([]string{}, backchannel...), logo, homepage) {
+		if u != "" && (len(u) > 2048 || !httpx.ValidRedirectURI(u)) {
 			return "Invalid URI (must be https, or http on localhost, without a fragment): " + u
 		}
 	}

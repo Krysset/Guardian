@@ -50,6 +50,7 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 		unauthorized()
 		return
 	}
+	corsForApp(w, r, app)
 	scopes := strings.Fields(scope)
 	names, _ := db.GetScopeClaims(scopes)
 	out := BuildClaims(acct, names)

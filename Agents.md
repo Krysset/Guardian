@@ -115,6 +115,20 @@ current: they are the hand-off between sessions.
   `notification_pending` (not). API `GET/PUT /me/notifications`; page `/account/notifications` (AC9). E9 and E10
   are new emails; E7 takes the settings link. Group requests for groups without owners, or owned by
   guardian-admins, are kind `group_request_unowned`.
+- **CI triggers:** backend/frontend/chart run on push to `main`, on pull requests, by hand and from release
+  (`workflow_call`); a push to a branch with a PR runs once. Concurrency groups are named per workflow
+  (`backend-…`), never `github.workflow` (that is "release" when called). Chart helpers: pod labels from
+  `guardian.labels` already hold `app.kubernetes.io/instance`, so `guardian.databaseClient` must not repeat it
+  (kubeconform refuses duplicate keys); the scratch `minihelm/check.py` now refuses them too.
+- **Apps without a secret (M3 to M7, 2026-11-21, for Mastro):** `refresh_mode` stable (confidential, enforced
+  by a CHECK) / rotating (public default) / none. `store.RotateRefreshToken` (row lock; `replaced_at`,
+  `successor_sealed` sealed as kind "refresh-successor"; grace by the DB clock; late reuse revokes the family,
+  `token.reuse_detected`, reason `refresh_token_reused`); `oidc.RefreshReuseGrace` from `REFRESH_REUSE_GRACE`
+  (0 to 5m, chart `config.refreshReuseGrace`). Revoke by family. `httpx.ValidAppRedirectURI(raw, native)` and
+  `httpx.RedirectURIMatches` (loopback IP any port). `oidc/cors.go`: discovery/JWKS `*`, token/userinfo/revoke
+  for redirect origins (`corsApps`, narrowed per app by `corsForApp`), never credentials.
+  `backchannel_logout_uris TEXT[]` (max 10, admin-only), notices unnest it. Tests: `e2e/publicapps_test.go`.
+  Mastro's requirements: `D:/Projekt/Mastro/docs/oidc-integration.md`.
 - **Logs:** `e2e/logs_test.go` fails the e2e run when the server logs an email or IP address. Keep logs to
   ids and fixed words.
 - **Metrics rule:** labels only from fixed sets (outcome, method, reason, route pattern, app *name*; unknown

@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -54,7 +53,7 @@ func resolvePostLogoutRedirect(hint, clientID, uri string) string {
 		return ""
 	}
 	app, err := db.GetAppByClientID(cid)
-	if err != nil || !slices.Contains(app.PostLogoutRedirectURIs, uri) {
+	if err != nil || !httpx.RedirectURIMatches(app.PostLogoutRedirectURIs, uri) {
 		return ""
 	}
 	return uri

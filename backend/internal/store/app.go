@@ -15,7 +15,7 @@ func IsUUID(s string) bool { return uuidRe.MatchString(s) }
 // appColumns includes the allowed scopes, so one query loads a complete App.
 const appColumns = `id, name, pretty_name, description, COALESCE(logo_url, ''), COALESCE(homepage_url, ''),
 	client_id, client_type, token_endpoint_auth_method, grant_types, redirect_uris, post_logout_redirect_uris,
-	COALESCE(backchannel_logout_uri, ''), require_pkce, is_first_party, access_token_ttl_seconds, refresh_mode, enabled,
+	backchannel_logout_uris, require_pkce, is_first_party, access_token_ttl_seconds, refresh_mode, enabled,
 	ARRAY(SELECT scope_name FROM app_scope WHERE app_scope.app_id = app.id ORDER BY scope_name),
 	access_rule, ARRAY(SELECT group_id::text FROM app_group WHERE app_group.app_id = app.id ORDER BY 1), require_mfa,
 	signing_alg, COALESCE(owner_group_id::text, '')`
@@ -25,7 +25,7 @@ func appFields(a *App) []any {
 	return []any{&a.ID, &a.Name, &a.PrettyName, &a.Description, &a.LogoURL, &a.HomepageURL,
 		&a.ClientID, &a.ClientType, &a.TokenEndpointAuthMethod,
 		scanArray(&a.GrantTypes), scanArray(&a.RedirectURIs), scanArray(&a.PostLogoutRedirectURIs),
-		&a.BackchannelLogoutURI, &a.RequirePKCE, &a.IsFirstParty, &a.AccessTokenTTL, &a.RefreshMode, &a.Enabled,
+		scanArray(&a.BackchannelLogoutURIs), &a.RequirePKCE, &a.IsFirstParty, &a.AccessTokenTTL, &a.RefreshMode, &a.Enabled,
 		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID}
 }
 
@@ -48,18 +48,22 @@ func AddApp(a App, scopes []string, secretHash string) (App, error) {
 	// without one (a browser-only or mobile app) gets no refresh tokens for now.
 	authMethod, grants, refreshMode := "client_secret_basic", []string{"authorization_code", "refresh_token"}, "stable"
 	if a.ClientType == "public" {
-		authMethod, grants, refreshMode = "none", []string{"authorization_code"}, "none"
+		// Apps without a secret get rotating refresh tokens unless they asked for none.
+		authMethod, grants, refreshMode = "none", []string{"authorization_code", "refresh_token"}, "rotating"
+		if a.RefreshMode == "none" {
+			grants, refreshMode = []string{"authorization_code"}, "none"
+		}
 	}
 	var id string
 	err = tx.QueryRow(
 		`INSERT INTO app (name, pretty_name, description, logo_url, homepage_url, client_type, token_endpoint_auth_method,
-			redirect_uris, post_logout_redirect_uris, backchannel_logout_uri, is_first_party, access_token_ttl_seconds, access_rule,
+			redirect_uris, post_logout_redirect_uris, backchannel_logout_uris, is_first_party, access_token_ttl_seconds, access_rule,
 			grant_types, refresh_mode, require_mfa, signing_alg, owner_group_id)
-		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8, $9, NULLIF($10, ''), $11, COALESCE(NULLIF($12, 0), 300),
+		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8, $9, $10, $11, COALESCE(NULLIF($12, 0), 300),
 		         COALESCE(NULLIF($13, ''), 'groups'), $14, $15, $16, COALESCE(NULLIF($17, ''), 'RS256'), NULLIF($18, '')::uuid)
 		 RETURNING id`,
 		a.Name, a.PrettyName, a.Description, a.LogoURL, a.HomepageURL, a.ClientType, authMethod,
-		strArray(a.RedirectURIs), strArray(a.PostLogoutRedirectURIs), a.BackchannelLogoutURI, a.IsFirstParty,
+		strArray(a.RedirectURIs), strArray(a.PostLogoutRedirectURIs), strArray(a.BackchannelLogoutURIs), a.IsFirstParty,
 		a.AccessTokenTTL, a.AccessRule, grants, refreshMode, a.RequireMFA, a.SigningAlg, a.OwnerGroupID).Scan(&id)
 	if err != nil {
 		slog.Error("failed to create an app", "app", a.Name, "error", err)
@@ -272,4 +276,13 @@ func AppsAdministeredBy(accountID string) ([]App, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// EnabledAppRedirectURIs returns the redirect URIs of every enabled app, for CORS: the browser origins that
+// may call the token, userinfo and revocation endpoints.
+func EnabledAppRedirectURIs() ([]string, error) {
+	var uris []string
+	err := GetDatabaseConnection().QueryRow(
+		`SELECT COALESCE(array_agg(DISTINCT u), '{}') FROM app, unnest(redirect_uris) AS u WHERE enabled`).Scan(scanArray(&uris))
+	return uris, err
 }

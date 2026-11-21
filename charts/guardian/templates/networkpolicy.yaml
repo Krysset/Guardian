@@ -68,6 +68,7 @@ spec:
       from:
         - podSelector:
             matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
               {{- include "guardian.databaseClient" . | nindent 14 }}
 {{- end }}
 {{- end }}

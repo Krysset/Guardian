@@ -2,6 +2,7 @@
      (sign out everywhere, a temporary password, two-factor reset with a reason, disable or enable), groups
      with expiry, recent activity, and delete or erase. -->
 <script lang="ts">
+	import Avatar from '#lib/components/Avatar.svelte';
 	import { goto, refreshAll } from '$app/navigation';
 	import { api, ApiError, type Schema } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
@@ -9,7 +10,7 @@
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import { copyText, generatePassword } from '#lib/password.ts';
 	import { eventWords } from '#lib/events.ts';
-	import { dateInput, endOfDay, formatDate, formatWhen, initial, maskEmail, messageOf } from '#lib/format.ts';
+	import { dateInput, endOfDay, formatDate, formatWhen, maskEmail, messageOf } from '#lib/format.ts';
 	import { localeOptions, zoneOptions } from '#lib/locales.ts';
 	import type { PageProps } from './$types';
 
@@ -234,7 +235,7 @@
 <div class="ph">
 	<p class="crumb"><a href="/admin/accounts">Accounts</a> / {name}</p>
 	<div class="title">
-		<span class="av big" aria-hidden="true">{initial(account.display_name || name)}</span>
+		<Avatar name={saved.display_name || name} picture={saved.picture_url} size={52} />
 		<div>
 			<h1>{name}</h1>
 			<div class="badges">
@@ -430,20 +431,6 @@
 		align-items: center;
 		gap: 16px;
 		flex-wrap: wrap;
-	}
-	.av {
-		border-radius: 50%;
-		background: var(--tile);
-		display: grid;
-		place-items: center;
-		font-weight: 600;
-		color: var(--accent);
-		flex: none;
-	}
-	.av.big {
-		width: 52px;
-		height: 52px;
-		font-size: 22px;
 	}
 	.badges {
 		display: flex;

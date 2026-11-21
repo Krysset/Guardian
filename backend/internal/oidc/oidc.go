@@ -34,7 +34,7 @@ var (
 		Namespace: "guardian", Name: "token_refusals_total",
 		Help: "Token requests not answered with tokens, by app, grant and reason. Expected: session_ended, " +
 			"account_unavailable, access_lost. Worth a look: wrong_secret, unknown_client, unknown_refresh_token, " +
-			"bad_code, pkce_failed. Guardian's fault: server_error.",
+			"refresh_token_reused, bad_code, pkce_failed. Guardian's fault: server_error.",
 	}, []string{"app", "grant", "reason"})
 	appSignins = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "guardian", Name: "app_signins_total",
@@ -49,14 +49,20 @@ var (
 
 // Mount registers the OIDC endpoints at the root of the router.
 func Mount(r chi.Router) {
-	r.Get("/.well-known/openid-configuration", discovery)
-	r.Get("/jwks.json", jwks)
+	// CORS (cors.go): browser apps call these directly.
+	for path, h := range map[string]http.HandlerFunc{"/.well-known/openid-configuration": discovery, "/jwks.json": jwks} {
+		r.Get(path, corsPublic(h))
+		r.Options(path, corsPublic(h))
+	}
+	r.Post("/token", corsApps("POST", tokenEndpoint))
+	r.Options("/token", corsApps("POST", tokenEndpoint))
+	r.Post("/revoke", corsApps("POST", revokeEndpoint))
+	r.Options("/revoke", corsApps("POST", revokeEndpoint))
+	r.Get("/userinfo", corsApps("GET, POST", userinfo))
+	r.Post("/userinfo", corsApps("GET, POST", userinfo))
+	r.Options("/userinfo", corsApps("GET, POST", userinfo))
 	r.Get("/authorize", authorize)
 	r.Post("/consent", consentSubmit)
-	r.Post("/token", tokenEndpoint)
-	r.Post("/revoke", revokeEndpoint)
-	r.Get("/userinfo", userinfo)
-	r.Post("/userinfo", userinfo)
 	r.Get("/logout", logoutPage)
 	r.Post("/logout", logoutSubmit)
 }
@@ -92,7 +98,7 @@ func discovery(w http.ResponseWriter, r *http.Request) {
 		"id_token_signing_alg_values_supported":      auth.Algorithms,
 		"scopes_supported":                           []string{"openid", "profile", "email", "groups", "offline_access"},
 		"token_endpoint_auth_methods_supported":      []string{"client_secret_basic", "client_secret_post", "none"},
-		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
+		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported":           []string{"S256"},
 		"claims_supported": []string{"sub", "name", "given_name", "family_name", "preferred_username", "picture",
 			"locale", "zoneinfo", "updated_at", "email", "email_verified", "groups", "sid", "auth_time", "amr", "acr"},

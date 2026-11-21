@@ -64,10 +64,118 @@ func GetRefreshToken(tokenHash, appID string) (RefreshToken, error) {
 	return rt, err
 }
 
+// ErrRefreshTokenReused: a rotating refresh token was used again after its grace period, so its family
+// was revoked.
+var ErrRefreshTokenReused = errors.New("refresh token reused")
+
+// Rotation is what RotateRefreshToken did.
+type Rotation struct {
+	Token RefreshToken // the token the app holds now (its account, session and scopes)
+	// Plain is the refresh token to give the app: the new one, or within the grace period the one an
+	// earlier use of the same old token was already given.
+	Plain string
+	// Repeat is true when Plain was given before (a retry within the grace period).
+	Repeat bool
+}
+
+// RotateRefreshToken replaces a rotating refresh token (apps without a secret) with newPlain, in one
+// transaction, and returns the token to give the app.
+//   - A live token is replaced: newPlain joins its family, and the old one remembers newPlain, sealed, so a
+//     retry within grace gets the same one.
+//   - A token replaced less than grace ago gives back that same successor (if its family is still alive).
+//   - An unknown or revoked token is ErrInvalidGrant (a family that ended, or a session that did).
+//   - A token replaced longer ago revokes its whole family and returns ErrRefreshTokenReused.
+//
+// seal and open encrypt the successor (the keyring); a successor that cannot be opened is ErrInvalidGrant.
+func RotateRefreshToken(oldHash, appID, newPlain, newHash string, grace time.Duration,
+	seal func(string) (string, error), open func(string) (string, error)) (Rotation, error) {
+	tx, err := GetDatabaseConnection().Begin()
+	if err != nil {
+		return Rotation{}, err
+	}
+	defer tx.Rollback()
+
+	var rt RefreshToken
+	var family string
+	var replaced, revoked sql.NullTime
+	var successor sql.NullString
+	var withinGrace bool // by the database's clock, like replaced_at
+	err = tx.QueryRow(
+		`SELECT id, app_id, account_id, session_id, scopes, family_id, replaced_at, revoked_at, successor_sealed,
+		        COALESCE(replaced_at >= now() - make_interval(secs => $3), FALSE)
+		 FROM refresh_token WHERE token_hash = $1 AND app_id = $2 FOR UPDATE`, oldHash, appID, grace.Seconds()).
+		Scan(&rt.ID, &rt.AppID, &rt.AccountID, &rt.SessionID, scanArray(&rt.Scopes), &family, &replaced, &revoked, &successor, &withinGrace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Rotation{}, ErrInvalidGrant
+	}
+	if err != nil {
+		return Rotation{}, err
+	}
+
+	switch {
+	case withinGrace && successor.Valid:
+		// A retry: give back the same successor, while its family lives.
+		plain, err := open(successor.String)
+		if err != nil {
+			return Rotation{}, ErrInvalidGrant
+		}
+		var alive bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM refresh_token WHERE family_id = $1 AND revoked_at IS NULL)`,
+			family).Scan(&alive); err != nil {
+			return Rotation{}, err
+		}
+		if !alive {
+			return Rotation{}, ErrInvalidGrant
+		}
+		return Rotation{Token: rt, Plain: plain, Repeat: true}, nil
+
+	case revoked.Valid:
+		return Rotation{}, ErrInvalidGrant
+
+	case replaced.Valid:
+		// Used again after its grace period: two parties hold this sign-in's tokens. End all of them.
+		if _, err := tx.Exec(`UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
+			WHERE family_id = $1 AND revoked_at IS NULL`, family); err != nil {
+			return Rotation{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Rotation{}, err
+		}
+		return Rotation{Token: rt}, ErrRefreshTokenReused
+
+	}
+
+	sealed, err := seal(newPlain)
+	if err != nil {
+		return Rotation{}, err
+	}
+	if _, err := tx.Exec(`UPDATE refresh_token SET replaced_at = now(), successor_sealed = $2 WHERE id = $1`, rt.ID, sealed); err != nil {
+		return Rotation{}, err
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO refresh_token (token_hash, family_id, app_id, account_id, session_id, scopes)
+		 VALUES ($1, $2, $3, $4, $5, $6)`, newHash, family, rt.AppID, rt.AccountID, rt.SessionID, strArray(rt.Scopes)); err != nil {
+		return Rotation{}, err
+	}
+	// Successors only matter within the grace period; clear the ones past it now rather than at the hourly
+	// clean-up.
+	if _, err := tx.Exec(`UPDATE refresh_token SET successor_sealed = NULL
+		WHERE successor_sealed IS NOT NULL AND replaced_at < now() - make_interval(secs => $1)`, grace.Seconds()); err != nil {
+		return Rotation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Rotation{}, err
+	}
+	return Rotation{Token: rt, Plain: newPlain}, nil
+}
+
 // RevokeRefreshToken ends one refresh token of the app (RFC 7009). It reports whether a token was revoked.
 func RevokeRefreshToken(tokenHash, appID string) (bool, error) {
+	// A rotating token ends its whole family (the sign-in), whichever of its tokens was sent.
 	res, err := GetDatabaseConnection().Exec(
-		`UPDATE refresh_token SET revoked_at = now() WHERE token_hash = $1 AND app_id = $2 AND revoked_at IS NULL`,
+		`UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
+		 WHERE family_id = (SELECT family_id FROM refresh_token WHERE token_hash = $1 AND app_id = $2)
+		   AND revoked_at IS NULL`,
 		tokenHash, appID)
 	if err != nil {
 		return false, err
