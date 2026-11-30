@@ -164,3 +164,12 @@ func Reauthenticate(sessionID string) (time.Time, error) {
 		`UPDATE session SET auth_time = now() WHERE id = $1 AND revoked_at IS NULL RETURNING auth_time`, sessionID).Scan(&t)
 	return t, err
 }
+
+// RenewSessionSignIn records a fresh sign-in on an existing session of the same account: its sign-in time,
+// the methods used now (which replace the old ones), and a new token, so the cookie changes with the sign-in.
+func RenewSessionSignIn(sessionID, tokenHash string, amr []string) error {
+	_, err := GetDatabaseConnection().Exec(
+		`UPDATE session SET auth_time = now(), amr = $2, session_hash = $3 WHERE id = $1 AND revoked_at IS NULL`,
+		sessionID, strArray(amr), tokenHash)
+	return err
+}

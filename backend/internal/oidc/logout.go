@@ -53,7 +53,7 @@ func resolvePostLogoutRedirect(hint, clientID, uri string) string {
 		return ""
 	}
 	app, err := db.GetAppByClientID(cid)
-	if err != nil || !httpx.RedirectURIMatches(app.PostLogoutRedirectURIs, uri) {
+	if err != nil || !httpx.RedirectURIMatches(app.PostLogoutRedirectURIs, uri, app.ClientType == "public") {
 		return ""
 	}
 	return uri
@@ -95,9 +95,11 @@ func logoutPage(w http.ResponseWriter, r *http.Request) {
 		finishLogout(w, r, redirectURI, state)
 		return
 	}
-	// A valid ID token for THIS user proves the request comes from an app they use: skip the confirmation.
+	// An ID token from this very session proves the request comes from an app signed in with it: skip the
+	// confirmation. Any other (an old one, or one another app holds from an earlier sign-in) only fills in
+	// the page, so a page elsewhere cannot sign the person out silently.
 	if claims, ok := parseIDTokenHint(hint); ok {
-		if sub, _ := claims["sub"].(string); sub == sess.AccountID {
+		if sub, _ := claims["sub"].(string); sub == sess.AccountID && claims["sid"] == sess.ID {
 			performLogout(w, r, sess)
 			finishLogout(w, r, redirectURI, state)
 			return

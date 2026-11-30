@@ -136,6 +136,12 @@ current: they are the hand-off between sessions.
   rotation, group delete, group owner change, username rename; `ErrOwnerJoinsByDefault`
   (`owner_joins_by_default`) in CreateGroup/CopyGroup/UpdateGroup and `validOwnerGroup`; machine API claims
   limited to consent for non-first-party apps, active accounts only. Tests: `e2e/rights_test.go`.
+  Batch 2 done: `httpx.NativeRedirect`, `RedirectURIMatches(..., anyPort)`; authorize `confirmParam`
+  (sealed "native-confirm", single use via `UseChallenge`), `Page.Confirm`/`RedirectTarget` in consent.html;
+  `login_after` sealed ("login-after"); `finishSignIn` renews a same-account session (`httpx.RenewSession`,
+  `store.RenewSessionSignIn`) or ends another's (`endSession`); logout hint needs `sid` = session; email
+  `confirmPage` (GET, button, template confirm.html) and `confirmSubmit` (POST), `/confirm?token=` allowed in
+  `SafeReturnTo`. e2e helpers `b.confirm(link)` and `b.continueNative(v)` (authorizeCallback presses Continue).
 - **Logs:** `e2e/logs_test.go` fails the e2e run when the server logs an email or IP address. Keep logs to
   ids and fixed words.
 - **Metrics rule:** labels only from fixed sets (outcome, method, reason, route pattern, app *name*; unknown

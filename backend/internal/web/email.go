@@ -171,8 +171,45 @@ func emailProblem(address string) string {
 
 // ---- S12: email confirmation ----------------------------------------------------
 
+// confirmPage is the link in the confirmation email. Opening it confirms nothing: mail filters open links
+// by themselves, and would otherwise confirm an address someone else typed into their account. It shows a
+// Confirm button (confirmSubmit). A change of address must also be confirmed while signed in to the account
+// that asked for it, so the owner of the address cannot be made to confirm someone else's change.
 func confirmPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
+	t, err := db.PeekAccountToken(auth.HashToken(token), db.TokenEmailVerify)
+	if err != nil {
+		confirmFailed(w, t, err)
+		return
+	}
+	if !t.Metadata.Signup && !signedInAs(r, t.AccountID) {
+		result(w, "warn", "Sign in to confirm", "Sign in to the account that asked for this address, then open the link again.",
+			&Link{"Sign in", "/login?return_to=" + url.QueryEscape("/confirm?token="+token)})
+		return
+	}
+	heading, msg := "Confirm your email address", "Confirm that "+t.Metadata.Email+" is your address."
+	Render(w, http.StatusOK, "confirm", Page{Title: heading, Heading: heading, Message: msg, Token: token, CSRF: httpx.CSRFToken(w, r)})
+}
+
+// signedInAs reports whether the request's session belongs to the account.
+func signedInAs(r *http.Request, accountID string) bool {
+	sess, ok := httpx.SessionFromRequest(r)
+	return ok && sess.AccountID == accountID
+}
+
+// confirmSubmit is the Confirm button of the email confirmation.
+func confirmSubmit(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
+	token := r.PostFormValue("token")
+	if !httpx.CSRFValid(r) {
+		http.Redirect(w, r, "/confirm?token="+url.QueryEscape(token), http.StatusSeeOther)
+		return
+	}
+	if p, err := db.PeekAccountToken(auth.HashToken(token), db.TokenEmailVerify); err == nil && !p.Metadata.Signup &&
+		!signedInAs(r, p.AccountID) {
+		http.Redirect(w, r, "/confirm?token="+url.QueryEscape(token), http.StatusSeeOther)
+		return
+	}
 	t, err := db.ConfirmEmail(auth.HashToken(token))
 	ip := httpx.ClientIP(r)
 	switch {
@@ -204,6 +241,14 @@ func confirmPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result(w, "warn", "This address can't be used", "Another account started using it first. Choose a different address.", &Link{"Continue", "/"})
+	default:
+		confirmFailed(w, t, err)
+	}
+}
+
+// confirmFailed shows why a confirmation link does not work.
+func confirmFailed(w http.ResponseWriter, t db.AccountToken, err error) {
+	switch {
 	case t.Metadata.Signup && errors.Is(err, db.ErrTokenExpired):
 		result(w, "warn", "This link has expired", "Ask for a new one.", &Link{"Send a new link", "/signup/inbox"})
 	case errors.Is(err, db.ErrTokenUsed):

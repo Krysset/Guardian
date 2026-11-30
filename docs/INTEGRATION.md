@@ -51,7 +51,13 @@ alone (`token_endpoint_auth_method: none`), and PKCE with `S256` is required.
   `http://[::1]/callback`, matches **on any port**, so a desktop app can listen on whichever port is free.
   `localhost` matches only exactly. A private-use scheme in reverse domain form, such as
   `com.example.app:/callback`, works for apps on a phone; a scheme without a dot (`app://callback`) is
-  refused, since two apps could claim it. Claimed `https` links (universal links) work as usual.
+  refused, since two apps could claim it. Claimed `https` links (universal links) work as usual. (Apps with a
+  secret match loopback addresses exactly, port included.)
+- **A click on every native sign-in:** any program on the device can listen on a loopback port, and any app
+  can claim a scheme, so Guardian cannot tell which app gets the code (RFC 8252 §8.6). With a loopback or
+  custom-scheme redirect, the sign-in page asks "Continue to <app>?" and shows where the sign-in continues,
+  even when the user is signed in and the app skips consent. `prompt=none` answers `interaction_required`.
+  A claimed `https` link is tied to the app's domain, so it is not asked: use one where the platform allows.
 - **Refresh tokens:** `"refresh_mode": "rotating"` (the default) or `"none"`; see section 4.
 - **Browser apps** call discovery, `/jwks.json`, `/token`, `/userinfo` and `/revoke` directly: Guardian answers
   them with CORS for any origin that is the origin of one of the app's redirect URIs (any origin for

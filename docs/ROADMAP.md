@@ -375,9 +375,12 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
     sensitive settings, a group's owner and renaming accounts need a recent sign-in. A group that new
     accounts join cannot own groups or apps, on every path. The machine API gives an app that is not
     first-party only the claims each person consented to, and lists only active accounts.
-  - **Batch 2, sign-in flows:** email confirmation by button, a confirmation page for native apps
-    (loopback and custom schemes), `login_after` sealed, the old session ended by a new sign-in, silent
-    logout only for the same session.
+  - **Batch 2, sign-in flows (done 2026-11-30):** email links show a Confirm button, and an address change is
+    confirmed only in the account's own session; native-app sign-ins (loopback or custom scheme) always show
+    "Continue to <app>?" with where the sign-in goes, carried back sealed, once, for 2 minutes, and
+    `prompt=none` answers `interaction_required`; loopback any-port only for apps without a secret;
+    `login_after` sealed; signing in again as the same account renews the session (new token, its apps stay
+    signed in), as another account ends the old one; silent logout only with an ID token of the same session.
   - **Batch 3, load and network:** trusted proxy addresses, bounded password hashing, a back-channel worker
     pool, size limits, a CORS cache, a mail queue a slow server cannot block.
   - **Batch 4, tokens:** replaced refresh tokens kept until their session ends, refresh re-checks scopes and

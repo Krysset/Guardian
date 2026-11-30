@@ -46,6 +46,10 @@ func SafeReturnTo(p string) string {
 	if strings.HasPrefix(p, "/authorize?") {
 		return p
 	}
+	// An email confirmation link, opened again after signing in.
+	if rest, ok := strings.CutPrefix(p, "/confirm?token="); ok && rest != "" && !strings.ContainsAny(rest, "/\\#&?") {
+		return p
+	}
 	for _, area := range []string{"/account", "/admin"} {
 		rest, ok := strings.CutPrefix(p, area)
 		if !ok || (rest != "" && rest[0] != '/' && rest[0] != '?') {
@@ -87,12 +91,16 @@ func PrivateUseURI(raw string) bool {
 	return privateUseScheme.MatchString(scheme) && (u.Path != "" || u.Host != "")
 }
 
-// RedirectURIMatches reports whether given is one of the registered URIs. The match is exact, except that a
-// loopback IP address (127.0.0.1 or [::1]) over http matches with any port: a native app listens on whichever
-// port is free (RFC 8252 section 7.3). "localhost" still matches exactly, as the RFC advises against it.
-func RedirectURIMatches(registered []string, given string) bool {
+// RedirectURIMatches reports whether given is one of the registered URIs. The match is exact, except that
+// for a native app (anyPort: an app without a secret) a loopback IP address (127.0.0.1 or [::1]) over http
+// matches with any port: it listens on whichever port is free (RFC 8252 section 7.3). "localhost" still
+// matches exactly, as the RFC advises against it.
+func RedirectURIMatches(registered []string, given string, anyPort bool) bool {
 	if slices.Contains(registered, given) {
 		return true
+	}
+	if !anyPort {
+		return false
 	}
 	g, err := url.Parse(given)
 	if err != nil || g.Scheme != "http" || !loopbackIP(g.Hostname()) || g.Fragment != "" || g.User != nil {
@@ -109,6 +117,17 @@ func RedirectURIMatches(registered []string, given string) bool {
 }
 
 func loopbackIP(host string) bool { return host == "127.0.0.1" || host == "::1" }
+
+// NativeRedirect reports whether a redirect URI reaches a native app on the person's device: a loopback
+// address or a private-use scheme. Any program on the device can listen on a loopback port, and any app can
+// claim a scheme, so Guardian cannot know which app receives the code (RFC 8252 section 8.6).
+func NativeRedirect(raw string) bool {
+	if PrivateUseURI(raw) {
+		return true
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "http" && (loopbackIP(u.Hostname()) || u.Hostname() == "localhost")
+}
 
 // ValidRedirectURI: absolute, no fragment, https (http only for localhost development).
 func ValidRedirectURI(raw string) bool {

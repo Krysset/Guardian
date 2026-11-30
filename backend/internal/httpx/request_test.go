@@ -225,8 +225,18 @@ func TestRedirectURIsFollowRFC8252(t *testing.T) {
 		"com.example.mastro:/callback":      true,
 		"https://127.0.0.1:53111/callback":  false,
 	} {
-		if got := RedirectURIMatches(registered, given); got != want {
+		if got := RedirectURIMatches(registered, given, true); got != want {
 			t.Errorf("RedirectURIMatches(%s) = %v, want %v", given, got, want)
+		}
+	}
+	// An app with a secret matches exactly, loopback included.
+	if RedirectURIMatches(registered, "http://127.0.0.1:53111/callback", false) || !RedirectURIMatches(registered, "http://127.0.0.1/callback", false) {
+		t.Error("an app with a secret must match loopback addresses exactly")
+	}
+	for raw, want := range map[string]bool{"http://127.0.0.1:5/cb": true, "http://localhost/cb": true, "com.example.app:/cb": true,
+		"https://app.example/cb": false, "http://[::1]/cb": true} {
+		if NativeRedirect(raw) != want {
+			t.Errorf("NativeRedirect(%s) = %v", raw, !want)
 		}
 	}
 }

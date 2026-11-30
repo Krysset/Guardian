@@ -35,6 +35,7 @@ func Mount(r chi.Router) {
 	r.Get("/signup/inbox", inboxPage)
 	r.Post("/signup/inbox", inboxSubmit)
 	r.Get("/confirm", confirmPage)
+	r.Post("/confirm", confirmSubmit)
 	r.Get("/forgot", forgotPage)
 	r.Post("/forgot", forgotSubmit)
 	r.Get("/reset", resetPage)

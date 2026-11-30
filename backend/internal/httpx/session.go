@@ -72,6 +72,24 @@ func StartSession(w http.ResponseWriter, r *http.Request, accountID string, amr 
 	return sess, nil
 }
 
+// RenewSession records a fresh sign-in of the same account on the browser's session: it keeps the session
+// (and so the apps signed in with it), with a new sign-in time and methods, and a new token in the cookie.
+func RenewSession(w http.ResponseWriter, sess db.Session, amr ...string) error {
+	token, err := auth.RandomToken(32)
+	if err != nil {
+		return err
+	}
+	if err := db.RenewSessionSignIn(sess.ID, auth.HashToken(token), amr); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookieName, Value: token, Path: "/",
+		Expires: sess.ExpiresAt, MaxAge: int(time.Until(sess.ExpiresAt).Seconds()),
+		HttpOnly: true, Secure: secureCookies, SameSite: http.SameSiteLaxMode,
+	})
+	return nil
+}
+
 // ClearSessionCookie removes the session cookie from the browser.
 func ClearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{

@@ -126,11 +126,21 @@ func TestE2ESessionCookieIsHardenedAndStoredHashed(t *testing.T) {
 		t.Error("hashed session not stored")
 	}
 
-	// logging in again never reuses the session id (no session fixation)
+	// signing in again never keeps the session token (no session fixation): the same account renews its
+	// session with a new token, and another account gets a new session while the old one ends
 	first := b.cookie("guardian_session")
 	b.mustLogin("alice")
 	if second := b.cookie("guardian_session"); second == first || second == "" {
 		t.Error("a new login must issue a fresh session cookie")
+	}
+	if testutil.Count(t, `SELECT count(*) FROM session WHERE revoked_at IS NULL`) != 1 {
+		t.Error("signing in again as the same account must renew the session, not add one")
+	}
+	testutil.CreateAccount(t, "bob")
+	b.mustLogin("bob")
+	if n := testutil.Count(t, `SELECT count(*) FROM session s JOIN account a ON a.id = s.account_id
+		WHERE s.revoked_at IS NULL AND a.username = 'alice'`); n != 0 {
+		t.Error("signing in as another account left the first one's session alive")
 	}
 }
 
@@ -770,5 +780,32 @@ func TestE2EDiscoveryAndJWKS(t *testing.T) {
 	}
 	if _, err := jwt.Parse(tok.ID, func(*jwt.Token) (any, error) { return pub, nil }, jwt.WithValidMethods([]string{"RS256"})); err != nil {
 		t.Errorf("ID token does not verify against the published JWKS: %v", err)
+	}
+}
+
+// GET /logout signs out without asking only for an ID token of the very session it ends: an old token, or
+// one an app holds from an earlier sign-in, only fills in the confirmation page.
+//
+// Covers: M1
+func TestE2ESilentLogoutNeedsATokenOfThisSession(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	app, secret := testutil.CreateApp(t, "wiki", testutil.AppOptions{FirstParty: true})
+	earlier := newBrowser(t)
+	old := earlier.signIn(app, secret, "alice", "openid")
+
+	b := newBrowser(t)
+	current := b.signIn(app, secret, "alice", "openid")
+	resp := b.get("/logout?id_token_hint=" + url.QueryEscape(old.ID))
+	if body := readBody(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(body, "Sign out?") {
+		t.Fatalf("a token from another session signed out silently: %d", resp.StatusCode)
+	}
+	if b.cookie("guardian_session") == "" {
+		t.Fatal("the session ended")
+	}
+	resp = b.get("/logout?id_token_hint=" + url.QueryEscape(current.ID))
+	drain(resp)
+	if testutil.Count(t, `SELECT count(*) FROM session WHERE revoked_at IS NULL`) != 1 {
+		t.Error("a token of this session did not sign it out (only the earlier browser's session should be left)")
 	}
 }

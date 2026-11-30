@@ -602,6 +602,27 @@ func completeMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow, amr stri
 // finishSignIn starts the session and continues: to the new-password page first if the account has a
 // temporary password, else back into the app's sign-in, or Home. method is the label of guardian_logins_total.
 func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, method string, detail map[string]any, returnTo string, amr ...string) {
+	// The browser already has a session. The same account signing in again ("Sign in again" for an app)
+	// renews it: the fresh sign-in time and methods, and its apps stay signed in. A different account
+	// replaces it: the old one ends, with its apps told, instead of living on unseen with its refresh tokens.
+	if old, ok := httpx.SessionFromRequest(r); ok {
+		if old.AccountID == acct.ID {
+			if err := httpx.RenewSession(w, old, amr...); err != nil {
+				slog.Error("failed to renew a session", "error", err)
+				Error(w, ServerError)
+				return
+			}
+			loginsTotal.WithLabelValues(method).Inc()
+			db.TouchLogin(acct.ID)
+			db.Audit("login.success", acct.ID, "", httpx.ClientIP(r), detail)
+			if acct.MustChangePassword {
+				returnTo = MustChangePasswordURL(returnTo)
+			}
+			http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
+			return
+		}
+		endSession(r, old, "replaced")
+	}
 	if _, err := httpx.StartSession(w, r, acct.ID, amr...); err != nil {
 		slog.Error("failed to start a session", "error", err)
 		Error(w, ServerError)
@@ -626,14 +647,7 @@ func mfaCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.ClearFlowCookie(w, mfaCookie)
 	if sess, ok := httpx.SessionFromRequest(r); ok {
-		if targets, err := db.RevokeSession(sess.ID); err == nil {
-			notices := make([]db.LogoutNotice, len(targets))
-			for i, t := range targets {
-				notices[i] = db.LogoutNotice{LogoutTarget: t, AccountID: sess.AccountID, SessionID: sess.ID}
-			}
-			SendLogoutNotices(notices)
-		}
-		db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"from": "two-factor"})
+		endSession(r, sess, "two-factor")
 		httpx.ClearSessionCookie(w)
 	}
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -800,4 +814,19 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Redirect(w, r, "/mfa/setup", http.StatusSeeOther)
 	}
+}
+
+// endSession ends a session and tells its apps (back-channel logout). from says why, for the audit log.
+func endSession(r *http.Request, sess db.Session, from string) {
+	targets, err := db.RevokeSession(sess.ID)
+	if err != nil {
+		slog.Error("failed to end a session", "error", err)
+		return
+	}
+	notices := make([]db.LogoutNotice, len(targets))
+	for i, t := range targets {
+		notices[i] = db.LogoutNotice{LogoutTarget: t, AccountID: sess.AccountID, SessionID: sess.ID}
+	}
+	SendLogoutNotices(notices)
+	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"from": from})
 }

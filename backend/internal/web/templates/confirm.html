@@ -1,0 +1,8 @@
+{{define "content"}}
+      <h1>{{.Heading}}</h1>
+      <p class="sub">{{.Message}}</p>
+      <form method="post" action="/confirm">
+        <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}">
+        <div class="buttons-top"><button class="button" type="submit">Confirm</button></div>
+      </form>
+{{end}}

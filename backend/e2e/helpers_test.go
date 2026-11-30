@@ -398,6 +398,10 @@ func (b *browser) authorizeCallback(v url.Values, username string) *url.URL {
 		loc, status = resp.Header.Get("Location"), resp.StatusCode
 		drain(resp)
 	}
+	if status == http.StatusOK {
+		// A native app's sign-in waits for the person's Continue (RFC 8252 section 8.6): press it.
+		loc, status = b.continueNative(v)
+	}
 	if status != http.StatusFound {
 		b.t.Fatalf("authorize: status %d, location %q", status, loc)
 	}
@@ -546,4 +550,26 @@ func newTestEnv(t *testing.T) {
 	t.Helper()
 	testutil.Reset(t)
 	mailbox.Reset()
+}
+
+var reqFieldRe = regexp.MustCompile(`name="req" value="([^"]*)"`)
+
+// continueNative opens the authorization request again, finds the confirmation page a native app's sign-in
+// shows, presses Continue, and returns where the sign-in then goes.
+func (b *browser) continueNative(v url.Values) (string, int) {
+	b.t.Helper()
+	resp := b.get("/authorize?" + v.Encode())
+	body := readBody(b.t, resp)
+	m := reqFieldRe.FindStringSubmatch(body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Continue to") || m == nil {
+		return resp.Header.Get("Location"), resp.StatusCode
+	}
+	resp = b.postForm("/consent", url.Values{"csrf": {b.csrf()}, "req": {html.UnescapeString(m[1])}, "decision": {"allow"}})
+	drain(resp)
+	if resp.StatusCode != http.StatusSeeOther {
+		return "", resp.StatusCode
+	}
+	resp = b.get(resp.Header.Get("Location"))
+	drain(resp)
+	return resp.Header.Get("Location"), resp.StatusCode
 }

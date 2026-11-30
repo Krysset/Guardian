@@ -167,6 +167,11 @@ appear from that release; until then the page is drawn without them.
   - what the app will get, one line per scope, for example "Your name and username", "Your email address",
     "Your groups that are linked to this app".
 - Actions: Allow, Deny.
+- For a native app (no secret, with a loopback or custom-scheme redirect), where its sign-in continues: "Your
+  sign-in continues in a program on this computer listening at 127.0.0.1:53111" or "in the app on this device
+  that opens com.example.app: links", and "Continue only if you just started signing in there." When the app
+  needs no consent (first-party, or consent given before), the page is only that: "Continue to <app>?" with
+  Continue and Cancel, on every such sign-in (2026-11-30, RFC 8252 §8.6).
 
 **S5 No access**
 - Shows:
@@ -216,7 +221,11 @@ appear from that release; until then the page is drawn without them.
 - Built in 0.3: after saving, every session of the account ends and S1 confirms the change.
 
 **S12 Email confirmation** (0.3)
-- States: confirmed (signs the user in if sign-up was waiting for it, and continues; otherwise continue to
+- Opening the link confirms nothing (mail filters open links): it shows "Confirm your email address" with the
+  address and a Confirm button. A change of address must be confirmed while signed in to that account; signed
+  out or as someone else, the page says "Sign in to confirm" and returns to the link after signing in
+  (2026-11-30).
+- States after Confirm: confirmed (signs the user in if sign-up was waiting for it, and continues; otherwise continue to
   your account); link expired (request a new one from your profile); the address is now used by another
   account.
 - Built in 0.3: until the account area exists (0.4), "your profile" is Home. A link of a waiting sign-up leads

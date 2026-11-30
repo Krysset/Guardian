@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -41,7 +42,8 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 		return nil, &authError{"invalid_client", "Unknown application.", false}
 	}
 	redirectURI := q.Get("redirect_uri")
-	if !httpx.RedirectURIMatches(app.RedirectURIs, redirectURI) { // exact, or a loopback IP on any port
+	// Exact, or for an app without a secret a loopback IP on any port.
+	if !httpx.RedirectURIMatches(app.RedirectURIs, redirectURI, app.ClientType == "public") {
 		return nil, &authError{"invalid_request", "The redirect_uri is not registered for this application.", false}
 	}
 	req := &authRequest{
@@ -117,14 +119,86 @@ func refuseAuthRequest(w http.ResponseWriter, r *http.Request, req *authRequest,
 	web.Error(w, web.BrokenLink)
 }
 
-// loginAfterParam marks a request that Guardian sent to the sign-in page because the app asked for a fresh
-// sign-in (prompt=login, or max_age exceeded). It holds when that was, in Unix milliseconds: a session that signed
-// in since then meets the app's demand when the browser comes back, so the request cannot loop, without a
-// leeway that would let a sign-in from a moment before count as fresh. Only recent values count.
+// loginAfterParam marks a request that Guardian sent to the sign-in page (for a fresh sign-in: prompt=login,
+// or max_age exceeded). It holds when that was, in Unix milliseconds, sealed so that nobody can add it by
+// hand to skip the fresh sign-in: a session that signed in since then meets the app's demand when the browser
+// comes back, so the request cannot loop, without a leeway that would let a sign-in from a moment before
+// count as fresh. Only recent values count.
 const (
 	loginAfterParam = "login_after"
 	loginAfterValid = 30 * time.Minute
 )
+
+type sealedTime struct {
+	T int64 `json:"t"`
+}
+
+func sealLoginAfter(t time.Time) string {
+	b, _ := json.Marshal(sealedTime{t.UnixMilli()})
+	s, err := auth.Seal("login-after", b)
+	if err != nil {
+		return ""
+	}
+	return s
+}
+
+// loginAfter returns the time a sealed login_after holds, and whether it is one Guardian made.
+func loginAfter(sealed string) (time.Time, bool) {
+	var v sealedTime
+	b, err := auth.Open("login-after", sealed)
+	if err != nil || json.Unmarshal(b, &v) != nil {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(v.T), true
+}
+
+// confirmParam carries the person's "Continue" from the confirmation page of a native app back into the
+// authorization request: sealed, for this session, app and redirect URI only, for confirmValid, and once.
+const (
+	confirmParam = "confirmed"
+	confirmValid = 2 * time.Minute
+)
+
+type nativeConfirmation struct {
+	Session  string `json:"s"`
+	ClientID string `json:"c"`
+	Redirect string `json:"r"`
+	Expires  int64  `json:"e"`
+	Nonce    string `json:"n"` // makes each confirmation unique, so it can be used once
+}
+
+func sealConfirmation(sessionID string, req *authRequest) string {
+	nonce, _ := auth.RandomToken(12)
+	b, _ := json.Marshal(nativeConfirmation{sessionID, req.App.ClientID, req.RedirectURI, time.Now().Add(confirmValid).Unix(), nonce})
+	s, err := auth.Seal("native-confirm", b)
+	if err != nil {
+		return ""
+	}
+	return s
+}
+
+// confirmed reports whether the request carries the person's confirmation for this session, app and
+// redirect URI, and uses it up.
+func confirmed(sealed, sessionID string, req *authRequest) bool {
+	var c nativeConfirmation
+	b, err := auth.Open("native-confirm", sealed)
+	if sealed == "" || err != nil || json.Unmarshal(b, &c) != nil || c.Session != sessionID ||
+		c.ClientID != req.App.ClientID || c.Redirect != req.RedirectURI || time.Now().Unix() > c.Expires {
+		return false
+	}
+	fresh, err := db.UseChallenge("native-confirm:"+c.Nonce, time.Unix(c.Expires, 0))
+	return err == nil && fresh
+}
+
+// nativeTarget describes, for the confirmation page, where a native app's redirect URI leads.
+func nativeTarget(redirect string) string {
+	if httpx.PrivateUseURI(redirect) {
+		scheme, _, _ := strings.Cut(redirect, ":")
+		return "the app on this device that opens " + scheme + ": links"
+	}
+	u, _ := url.Parse(redirect)
+	return "a program on this computer listening at " + u.Host
+}
 
 func authorize(w http.ResponseWriter, r *http.Request) {
 	req, aerr := parseAuthRequest(r.URL.Query())
@@ -136,8 +210,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	sess, loggedIn := httpx.SessionFromRequest(r)
 	forceLogin := slices.Contains(req.Prompts, "login") ||
 		(loggedIn && req.MaxAge >= 0 && time.Since(sess.AuthTime) > time.Duration(req.MaxAge)*time.Second)
-	if after, err := strconv.ParseInt(r.URL.Query().Get(loginAfterParam), 10, 64); err == nil && loggedIn && forceLogin {
-		since := time.UnixMilli(after)
+	if since, ok := loginAfter(r.URL.Query().Get(loginAfterParam)); ok && loggedIn && forceLogin {
 		if time.Since(since) < loginAfterValid && !sess.AuthTime.Before(since) {
 			forceLogin = false // signed in after Guardian asked: the fresh sign-in the app wanted
 		}
@@ -149,7 +222,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		// Come back to the same request after signing in, marked with when the sign-in was asked for.
 		q := r.URL.Query()
-		q.Set(loginAfterParam, strconv.FormatInt(time.Now().UnixMilli(), 10))
+		q.Set(loginAfterParam, sealLoginAfter(time.Now()))
 		target := "/login?return_to=" + url.QueryEscape("/authorize?"+q.Encode())
 		if loggedIn {
 			target += "&again=1" // the sign-in page shows its form even though a session exists
@@ -219,17 +292,35 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	needConsent := !req.App.IsFirstParty && (!subset(req.Scopes, granted) || slices.Contains(req.Prompts, "consent"))
-	if needConsent {
+	// A native app's code goes to whichever program on the device listens on the loopback port or claims the
+	// scheme, and a malicious one can start the sign-in itself (PKCE does not help: it made the challenge).
+	// So the person confirms every such sign-in with a click (RFC 8252 section 8.6), and is shown where it
+	// goes. A claimed https link belongs to the app's domain, so it is not asked.
+	native := req.App.ClientType == "public" && httpx.NativeRedirect(req.RedirectURI)
+	needConfirm := native && !confirmed(r.URL.Query().Get(confirmParam), sess.ID, req)
+	if needConsent || needConfirm {
 		if slices.Contains(req.Prompts, "none") {
-			redirectWithError(w, r, req.RedirectURI, req.State, "consent_required", "")
+			code := "consent_required"
+			if !needConsent {
+				code = "interaction_required"
+			}
+			redirectWithError(w, r, req.RedirectURI, req.State, code, "")
 			return
 		}
-		scopes, _ := db.GetScopes(req.Scopes)
-		web.Render(w, http.StatusOK, "consent", web.Page{
+		page := web.Page{
 			Title: "Allow " + req.App.PrettyName + "?", CSRF: httpx.CSRFToken(w, r),
-			App: req.App, Scopes: web.ScopeLines(req.App.PrettyName, scopes), Username: acct.Username,
-			Req: r.URL.RawQuery, ReturnTo: "/authorize?" + r.URL.RawQuery,
-		})
+			App: req.App, Username: acct.Username, Req: r.URL.RawQuery, ReturnTo: "/authorize?" + r.URL.RawQuery,
+		}
+		if needConsent {
+			scopes, _ := db.GetScopes(req.Scopes)
+			page.Scopes = web.ScopeLines(req.App.PrettyName, scopes)
+		} else {
+			page.Title, page.Confirm = "Continue to "+req.App.PrettyName+"?", true
+		}
+		if native {
+			page.RedirectTarget = nativeTarget(req.RedirectURI)
+		}
+		web.Render(w, http.StatusOK, "consent", page)
 		return
 	}
 
@@ -292,11 +383,15 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	db.Audit("consent.granted", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"scopes": req.Scopes})
 
-	// Continue the flow; drop prompt=consent so we don't ask again.
+	// Continue the flow; drop prompt=consent so we don't ask again, and carry the confirmation of a native
+	// app's sign-in.
 	if rest := without(req.Prompts, "consent"); len(rest) > 0 {
 		q.Set("prompt", strings.Join(rest, " "))
 	} else {
 		q.Del("prompt")
+	}
+	if req.App.ClientType == "public" && httpx.NativeRedirect(req.RedirectURI) {
+		q.Set(confirmParam, sealConfirmation(sess.ID, req))
 	}
 	http.Redirect(w, r, "/authorize?"+q.Encode(), http.StatusSeeOther)
 }

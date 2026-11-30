@@ -18,6 +18,18 @@ import (
 var linkRe = regexp.MustCompile(`http://guardian\.test(/[a-z]+\?token=[A-Za-z0-9_%-]+)`)
 
 // linkIn returns the path of the newest email to address whose subject contains subject.
+// confirm opens an email confirmation link and presses its Confirm button, as a person does.
+func (b *browser) confirm(link string) *http.Response {
+	b.t.Helper()
+	resp := b.get(link)
+	body := readBody(b.t, resp)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `action="/confirm"`) {
+		b.t.Fatalf("the link shows no Confirm button: %d %.300s", resp.StatusCode, body)
+	}
+	u, _ := url.Parse(link)
+	return b.postForm("/confirm", url.Values{"csrf": {b.csrf()}, "token": {u.Query().Get("token")}})
+}
+
 func linkIn(t *testing.T, to, subject string) string {
 	t.Helper()
 	m, ok := mailbox.WaitFor(to, subject)
@@ -118,8 +130,8 @@ func TestE2ESignUpWithAnEmailWaitsForItsConfirmation(t *testing.T) {
 		t.Errorf("the replaced link still works: %.300s", body)
 	}
 
-	// Opened in the browser that signed up, the link signs in and continues to the app.
-	resp = br.get(second)
+	// Confirmed in the browser that signed up, the link signs in and continues to the app.
+	resp = br.confirm(second)
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)
 	if loc := resp.Header.Get("Location"); loc != returnTo {
@@ -152,9 +164,14 @@ func TestE2EAConfirmationLinkOpenedElsewhereDoesNotSignIn(t *testing.T) {
 	drain(resp)
 	link := linkIn(t, "malon@ranch.example", "Confirm")
 
-	// A mail scanner, or another device, opens the link: the address is confirmed, nobody is signed in.
+	// A mail scanner opens the link: that confirms nothing, it only shows the Confirm button.
 	scanner := newBrowser(t)
-	resp = scanner.get(link)
+	drain(scanner.get(link))
+	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'malon' AND status = 'pending'`); n != 1 {
+		t.Fatal("opening the link confirmed the address without a click")
+	}
+	// Confirmed on another device: the address is confirmed, nobody is signed in there.
+	resp = scanner.confirm(link)
 	wantStatus(t, resp, http.StatusOK)
 	if body := readBody(t, resp); !strings.Contains(body, "Your account is ready. Sign in to continue.") {
 		t.Errorf("confirming elsewhere: %.300s", body)
@@ -186,10 +203,10 @@ func TestE2ETheFirstAccountToConfirmAnAddressGetsIt(t *testing.T) {
 		links = append(links, linkRe.FindStringSubmatch(m.Text)[1])
 	}
 	// fado (the second sign-up) confirms first and gets the address.
-	resp := b.get(links[1])
+	resp := b.confirm(links[1])
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)
-	resp = a.get(links[0])
+	resp = a.confirm(links[0])
 	wantStatus(t, resp, http.StatusOK)
 	if body := readBody(t, resp); !strings.Contains(body, "This address can&#39;t be used") {
 		t.Errorf("the second confirmation of an address: %.300s", body)
@@ -210,7 +227,7 @@ func TestE2ETheFirstAccountToConfirmAnAddressGetsIt(t *testing.T) {
 	if body := readBody(t, resp); !strings.Contains(body, "s•••@forest.example") {
 		t.Error("the page does not show the new address")
 	}
-	resp = a.get(linkIn(t, "saria@forest.example", "Confirm"))
+	resp = a.confirm(linkIn(t, "saria@forest.example", "Confirm"))
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)
 	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE status = 'active' AND email LIKE '%@forest.example'`); n != 2 {
@@ -329,7 +346,13 @@ func TestE2EChangingTheEmailAddress(t *testing.T) {
 	if me := br.call("GET", "/api/v1/me", nil, 200); me["email"] != "rauru@sky.example" {
 		t.Errorf("the address changed before confirmation: %v", me["email"])
 	}
-	resp := newBrowser(t).get(link)
+	// Covers: V6
+	// Opened anywhere but the account's own session, the link asks to sign in: the owner of the address
+	// cannot be made to confirm someone else's change, and a mail scanner confirms nothing.
+	if body := readBody(t, newBrowser(t).get(link)); !strings.Contains(body, "Sign in to confirm") {
+		t.Errorf("a change link opened without the account's session: %.300s", body)
+	}
+	resp := br.confirm(link)
 	wantStatus(t, resp, http.StatusOK)
 	if body := readBody(t, resp); !strings.Contains(body, "Email address confirmed") {
 		t.Errorf("confirming a change: %.300s", body)

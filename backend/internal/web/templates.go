@@ -44,6 +44,10 @@ type Page struct {
 	App      db.App
 	Scopes   []string // what the app will get, one line per scope
 	Req      string   // the authorization request, carried through the consent form
+	// Confirm makes the consent page a one-click confirmation for a native app that needs no consent.
+	Confirm bool
+	// RedirectTarget says where a native app's sign-in continues (the consent page shows it).
+	RedirectTarget string
 
 	IDTokenHint, ClientID, PostLogoutRedirectURI, State string // the logout request, carried through its form
 

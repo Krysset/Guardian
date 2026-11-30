@@ -3,6 +3,7 @@ package e2e
 // What apps without a secret need, native and in the browser (the Mastro requirements, M3 to M7).
 
 import (
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -277,5 +278,91 @@ func TestE2EBackChannelLogoutReachesEveryAddress(t *testing.T) {
 	drain(resp)
 	if waitToken(t, tokens1) == "" || waitToken(t, tokens2) == "" {
 		t.Error("a server sharing the app was not told")
+	}
+}
+
+// A native app's sign-in always waits for the person's Continue, which shows where it goes, and works once;
+// prompt=none cannot skip it. An app on a claimed https link, and an app with a secret, are not asked; an
+// app with a secret matches loopback addresses exactly.
+//
+// Covers: M4
+func TestE2ENativeSignInsAreConfirmed(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	native, _ := testutil.CreateApp(t, "mastro", testutil.AppOptions{Public: true, FirstParty: true,
+		RedirectURIs: []string{"http://127.0.0.1/callback", "com.example.mastro:/callback", "https://mastro.example/callback"}})
+	web, webSecret := testutil.CreateApp(t, "web", testutil.AppOptions{FirstParty: true, RedirectURIs: []string{"http://127.0.0.1:4000/cb"}})
+	b := newBrowser(t)
+	b.signIn(web, webSecret, "alice", "openid") // signed in, so the native request below would otherwise go straight through
+	_, challenge := newPKCE(t)
+	params := func(redirect, prompt string) url.Values {
+		v := authParams{app: native, state: "s", challenge: challenge, redirect: redirect}.values()
+		if prompt != "" {
+			v.Set("prompt", prompt)
+		}
+		return v
+	}
+
+	resp := b.get("/authorize?" + params("http://127.0.0.1:53111/callback", "").Encode())
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Continue to App mastro?") ||
+		!strings.Contains(body, "listening at 127.0.0.1:53111") {
+		t.Fatalf("a native sign-in did not ask: %d %.400s", resp.StatusCode, body)
+	}
+	resp = b.get("/authorize?" + params("com.example.mastro:/callback", "none").Encode())
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "error=interaction_required") {
+		t.Errorf("prompt=none skipped the confirmation: %s", loc)
+	}
+
+	// Continue gives a code, once: the confirmation cannot be replayed.
+	m := reqFieldRe.FindStringSubmatch(body)
+	resp = b.postForm("/consent", url.Values{"csrf": {b.csrf()}, "req": {html.UnescapeString(m[1])}, "decision": {"allow"}})
+	drain(resp)
+	back := resp.Header.Get("Location")
+	resp = b.get(back)
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "http://127.0.0.1:53111/callback?code=") {
+		t.Fatalf("after Continue: %s", loc)
+	}
+	resp = b.get(back)
+	drain(resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Error("a used confirmation gave another code")
+	}
+
+	// A claimed https link belongs to the app's domain: no question.
+	resp = b.get("/authorize?" + params("https://mastro.example/callback", "").Encode())
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "https://mastro.example/callback?code=") {
+		t.Errorf("an https redirect was asked about: %d %s", resp.StatusCode, loc)
+	}
+
+	// An app with a secret: its loopback address matches only with its own port.
+	_, webChallenge := newPKCE(t)
+	resp = b.get("/authorize?" + authParams{app: web, state: "s", challenge: webChallenge, redirect: "http://127.0.0.1:4001/cb"}.values().Encode())
+	drain(resp)
+	if resp.StatusCode == http.StatusFound {
+		t.Errorf("an app with a secret matched another loopback port: %s", resp.Header.Get("Location"))
+	}
+}
+
+// login_after is sealed: written by hand, it cannot skip the fresh sign-in an app asked for.
+//
+// Covers: M1
+func TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	app, secret := testutil.CreateApp(t, "billing", testutil.AppOptions{FirstParty: true})
+	b := newBrowser(t)
+	b.signIn(app, secret, "alice", "openid")
+	_, challenge := newPKCE(t)
+	v := authParams{app: app, state: "s", challenge: challenge}.values()
+	v.Set("prompt", "login")
+	v.Set("login_after", "1")
+	resp := b.get("/authorize?" + v.Encode())
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/login?") {
+		t.Errorf("a hand-written login_after skipped prompt=login: %s", loc)
 	}
 }
