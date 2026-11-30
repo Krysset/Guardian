@@ -183,7 +183,7 @@
 	<div class="grid2">
 		<div><label class="lbl" for="pn">Display name</label><input class="in" id="pn" maxlength="128" bind:value={form.pretty_name} /></div>
 		<div></div>
-		<div class="wide"><UriList id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required hint={confidential ? `Where ${name} receives people after they sign in.` : `Where ${name} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.`} /></div>
+		<div class="wide"><UriList id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required readonly={!isAdmin} hint={!isAdmin ? `Where ${name} receives people after they sign in. Only a Guardian administrator can change them.` : confidential ? `Where ${name} receives people after they sign in.` : `Where ${name} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.`} /></div>
 	</div>
 	<div class="more"><AppSettings bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} publicApp={!confidential} /></div>
 	<div class="owner">

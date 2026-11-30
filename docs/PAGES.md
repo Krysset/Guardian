@@ -448,7 +448,8 @@ appear from that release; until then the page is drawn without them.
 - **Activity:** recent audit entries about the app.
 - **Danger zone:** disable or enable; delete (Guardian admins; type the name).
 - **For an app admin:** the same page without choosing the app's admins, the machine API, the audit log link
-  and delete. Linked groups they do not own show "not yours" and cannot be unlinked; only groups they own can
+  and delete. Redirect and sign-out redirect URIs, back-channel logout URIs, skipping consent, scopes and
+  "Require two-factor" are shown read-only, with "Only a Guardian administrator can change …" (2026-11-30). Linked groups they do not own show "not yours" and cannot be unlinked; only groups they own can
   be picked.
 
 **AD9 New app**

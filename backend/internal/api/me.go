@@ -234,6 +234,9 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "No user found")
 		return
 	}
+	if !rightsReauth(w, r, group) {
+		return
+	}
 	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt); err != nil {
 		groupFail(w, err)
 		return

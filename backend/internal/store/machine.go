@@ -83,7 +83,8 @@ func ListAppGroupMembers(appID, groupKey string) ([]Account, error) {
 	// accountColumns are unqualified; none of them exists in group_member, so they are unambiguous here.
 	rows, err := GetDatabaseConnection().Query(
 		`SELECT `+accountColumns+` FROM group_member m JOIN account a ON a.id = m.account_id
-		 WHERE m.group_id = $1 AND `+activeMember+` AND a.deleted_at IS NULL ORDER BY lower(a.username)`, groupID)
+		 WHERE m.group_id = $1 AND `+activeMember+` AND a.deleted_at IS NULL AND a.status = 'active'
+		 ORDER BY lower(a.username)`, groupID)
 	if err != nil {
 		return nil, err
 	}

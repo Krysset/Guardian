@@ -365,6 +365,28 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
     and the puzzle bound it in practice; a "busy" answer needs its own design); back-channel logout URIs could
     reach internal addresses, but only Guardian admins set them; request emails
     quote what the asker typed (escaped, and marked as their message).
+- **Second security review, 2026-11-30:** a full review by Claude, checked by a separate agent that had not
+  seen the code written (it confirmed most findings, corrected six, and found 14 more). Fixed in five batches,
+  then reviewed again by a separate agent before tagging:
+  - **Batch 1, who may change what (done 2026-11-30):** app admins may no longer change redirect or
+    sign-out URIs or "Require two-factor" (owner: Guardian admins onboard apps and hand over maintenance;
+    consent is per app, so a moved redirect would carry everyone's consent). Membership of guardian-admins
+    and of groups that own groups or apps, secret rotation, creating and deleting apps and groups, an app's
+    sensitive settings, a group's owner and renaming accounts need a recent sign-in. A group that new
+    accounts join cannot own groups or apps, on every path. The machine API gives an app that is not
+    first-party only the claims each person consented to, and lists only active accounts.
+  - **Batch 2, sign-in flows:** email confirmation by button, a confirmation page for native apps
+    (loopback and custom schemes), `login_after` sealed, the old session ended by a new sign-in, silent
+    logout only for the same session.
+  - **Batch 3, load and network:** trusted proxy addresses, bounded password hashing, a back-channel worker
+    pool, size limits, a CORS cache, a mail queue a slow server cannot block.
+  - **Batch 4, tokens:** replaced refresh tokens kept until their session ends, refresh re-checks scopes and
+    "Require two-factor", code reuse revokes, a separate time for confirming it's you.
+  - **Batch 5, privacy and small items:** the data download, keyed recovery-code hashes, the two existence
+    checks, the two-factor lockout, mail logs, HSTS, database certificates, common passwords, the first
+    admin's password length.
+  - **To 1.x (owner):** hosted app logos, alerts for new devices and new administrators; a sign-up switch is
+    already there as "sign-up approval or closed modes" (open sign-up is a hard requirement).
 - **After tagging,** `00001_init.sql` is frozen and the compatibility rules apply. Until then nothing is deployed, so removed or renamed settings are simply dropped: no warnings or refusals for legacy options.
 
 ### Release checklist for v1.0.0
@@ -393,6 +415,9 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **S3-compatible backup storage.**
 - **A bundled CloudNativePG option.**
 - **Invites,** and sign-up approval or closed modes, only if needed.
+- **Hosted app logos** (the second security review, 2026-11-30): logos and pictures load from any https host,
+  which sees who opens the consent page; an upload kept by Guardian avoids that.
+- **Alerts for a sign-in from a new device, and when someone becomes an administrator** (same review).
 - **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, theming beyond the built-in design, translations (strings are kept in one place so these can be added later).
 
 ## Change log

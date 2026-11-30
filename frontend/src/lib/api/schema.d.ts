@@ -602,7 +602,7 @@ export interface paths {
          * Change an account
          * @description Only fields present change. An email set here counts as verified; "" removes it. Disabling ends all of
          *     the account's sessions and sends back-channel logout; the last administrator cannot be disabled
-         *     (409 last_admin). Changing email or status is a protected change (403 reauth_required).
+         *     (409 last_admin). Changing username, email or status is a protected change (403 reauth_required).
          */
         patch: operations["updateAccount"];
         trace?: never;
@@ -816,14 +816,14 @@ export interface paths {
         post?: never;
         /**
          * Delete a group
-         * @description Removes its memberships and app links. Built-in groups cannot be deleted.
+         * @description Removes its memberships and app links. Built-in groups cannot be deleted. A protected change (403 reauth_required).
          */
         delete: operations["deleteGroup"];
         options?: never;
         head?: never;
         /**
          * Change a group
-         * @description The key never changes, because apps match on it. Built-in groups cannot be changed.
+         * @description The key never changes, because apps match on it. Built-in groups cannot be changed. Changing owner_group_id is a protected change (403 reauth_required). A group that new accounts join cannot own groups or apps, and a group that owns some cannot be made one (400 owner_joins_by_default).
          */
         patch: operations["updateGroup"];
         trace?: never;
@@ -939,7 +939,7 @@ export interface paths {
         put?: never;
         /**
          * Add a member by exact username or email
-         * @description For administrators and the group's owners, who never search accounts: the answer is the member added, or 404 "No user found". An existing member gets the new expiry.
+         * @description For administrators and the group's owners, who never search accounts: the answer is the member added, or 404 "No user found". An existing member gets the new expiry. For guardian-admins and groups that own groups or apps, a protected change (403 reauth_required).
          */
         post: operations["addGroupMemberByLogin"];
         delete?: never;
@@ -961,13 +961,13 @@ export interface paths {
         get?: never;
         /**
          * Add a member, or change when the membership expires
-         * @description The body is optional; without expires_at the membership does not expire. For administrators and the group's owners.
+         * @description The body is optional; without expires_at the membership does not expire. For administrators and the group's owners. For guardian-admins and groups that own groups or apps, a protected change (403 reauth_required).
          */
         put: operations["addGroupMember"];
         post?: never;
         /**
          * Remove a member
-         * @description Apps linked to the group are sent a back-channel logout for the user. For administrators and the group's owners.
+         * @description Apps linked to the group are sent a back-channel logout for the user. For administrators and the group's owners. For guardian-admins and groups that own groups or apps, a protected change (403 reauth_required).
          */
         delete: operations["removeGroupMember"];
         options?: never;
@@ -990,7 +990,7 @@ export interface paths {
         put?: never;
         /**
          * Register an app
-         * @description A confidential app gets its client secret in this answer, once; only its hash is stored. A new app's access rule is "groups" with no linked groups, so nobody can sign in until it is opened on purpose.
+         * @description A confidential app gets its client secret in this answer, once; only its hash is stored. A new app's access rule is "groups" with no linked groups, so nobody can sign in until it is opened on purpose. A protected change (403 reauth_required).
          */
         post: operations["createApp"];
         delete?: never;
@@ -1018,14 +1018,14 @@ export interface paths {
         post?: never;
         /**
          * Remove an app
-         * @description Its secrets, tokens and consents go with it.
+         * @description Its secrets, tokens and consents go with it. A protected change (403 reauth_required).
          */
         delete: operations["deleteApp"];
         options?: never;
         head?: never;
         /**
          * Change an app's settings
-         * @description Only fields present change. The name, client id and client type never change; access has its own route. A disabled app cannot sign users in or refresh. For Guardian admins and the app's admins; only Guardian admins may change owner_group_id, is_first_party, scopes and backchannel_logout_uris (an app admin may send their current values). refresh_mode is for apps without a secret.
+         * @description Only fields present change. The name, client id and client type never change; access has its own route. A disabled app cannot sign users in or refresh. For Guardian admins and the app's admins; only Guardian admins may change owner_group_id, redirect_uris, post_logout_redirect_uris, backchannel_logout_uris, is_first_party, scopes and require_mfa (an app admin may send their current values), and those changes need a recent sign-in (403 reauth_required). An owner group that new accounts join is refused (400 owner_joins_by_default). refresh_mode is for apps without a secret.
          */
         patch: operations["updateApp"];
         trace?: never;
@@ -1072,7 +1072,7 @@ export interface paths {
         put?: never;
         /**
          * Rotate a confidential app's secret
-         * @description Creates a new secret and returns it once. The app's older secrets keep working for grace_seconds (default 0, at most 7 days), so the new one can be rolled out first.
+         * @description Creates a new secret and returns it once. The app's older secrets keep working for grace_seconds (default 0, at most 7 days), so the new one can be rolled out first. A protected change (403 reauth_required).
          */
         post: operations["rotateAppSecret"];
         delete?: never;

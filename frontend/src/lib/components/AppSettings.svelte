@@ -59,7 +59,7 @@
 		</select>
 		<p class="hint">Choose ES256 only if {appName} supports it. A change applies to the next sign-in or refresh.</p>
 	</div>
-	<div class="wide"><UriList id="as-logout" label="Sign-out redirect URIs" bind:uris={value.post_logout_redirect_uris} hint="Where {appName} may send people after signing out. Optional." /></div>
+	<div class="wide"><UriList id="as-logout" label="Sign-out redirect URIs" bind:uris={value.post_logout_redirect_uris} readonly={locked} hint="Where {appName} may send people after signing out. Optional.{locked ? ' Only a Guardian administrator can change them.' : ''}" /></div>
 	{#if publicApp}
 		<div>
 			<label class="lbl" for="as-refresh">Staying signed in</label>
@@ -88,8 +88,8 @@
 		<input type="checkbox" bind:checked={value.is_first_party} disabled={locked} />
 	</label>
 	<label class="switch">
-		<span><strong>Require two-factor</strong><span class="hint block">Signing in to {appName} asks for a code, or sets two-factor up first.</span></span>
-		<input type="checkbox" bind:checked={value.require_mfa} />
+		<span><strong>Require two-factor</strong><span class="hint block">Signing in to {appName} asks for a code, or sets two-factor up first.{locked ? ' Only a Guardian administrator can change this.' : ''}</span></span>
+		<input type="checkbox" bind:checked={value.require_mfa} disabled={locked} />
 	</label>
 </div>
 

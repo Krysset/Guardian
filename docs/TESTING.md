@@ -89,9 +89,9 @@ or when a test names an id that is not a requirement, and generates this table. 
 | O4 | done | `TestE2EAdministratorsAndOwnersMustUseTwoFactor` |
 | O5 | done | `TestE2EMyGroupsAndAddingMembersByLogin` |
 | A15 | done | `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppRegistrationAPI`, `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt` |
-| A17 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EScopesAndAppActivity` |
+| A17 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EScopesAndAppActivity` |
 | A18 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers` |
-| A19 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps` |
+| A19 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn` |
 | A20 | done | `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EDisablingAnAppStopsItsRefreshesAndLogins` |
 | A21 | done | `TestE2EAppRegistrationAPI`, `TestE2EDiscoveryAndJWKS` |
 | A22 | done | `TestAuditEntriesAndOrphanedSingleAppGroupsGoAfterRetention`, `TestAuditLogFiltersAndPages`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAuditLogAPI`, `TestE2EAuditLogNamesAndUsernameFilter`, `TestE2EScopesAndAppActivity`, `TestEveryRouteHasItsPermissionCheck` |
@@ -107,19 +107,19 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A9 | done | `TestE2EAdministratorsResetTwoFactor` |
 | A10 | done | `TestE2EAdminAccountsPagesFiltersAndActivity` |
 | A11 | done | `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt`, `TestE2EGroupAndAppAPIsAreForAdministrators` |
-| A12 | done | `TestBuiltInGroupsAreProtected`, `TestDeletingAGroupRemovesItsMembershipsAndAppLinks`, `TestE2EGroupAndAppAPIsAreForAdministrators`, `TestEveryRouteHasItsPermissionCheck`, `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups` |
-| A13 | done | `TestE2EGroupAndAppAPIsAreForAdministrators`, `TestExpiredMembershipsDoNotCount` |
-| A14 | done | `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
+| A12 | done | `TestBuiltInGroupsAreProtected`, `TestDeletingAGroupRemovesItsMembershipsAndAppLinks`, `TestE2EGroupAndAppAPIsAreForAdministrators`, `TestE2EGroupsEveryoneJoinsCannotHoldRights`, `TestEveryRouteHasItsPermissionCheck`, `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups` |
+| A13 | done | `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EGroupAndAppAPIsAreForAdministrators`, `TestExpiredMembershipsDoNotCount` |
+| A14 | done | `TestE2EGroupsEveryoneJoinsCannotHoldRights`, `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
 | A26 | done | `TestE2EHiddenGroups` |
 | A27 | done | `TestAuditEntriesAndOrphanedSingleAppGroupsGoAfterRetention`, `TestE2ESingleAppGroupsThroughTheAPI`, `TestSingleAppGroupsAreBoundToOneAppForGood` |
 | A29 | done | `TestE2ECopyingAGroup` |
-| A16 | done | `TestE2EAppRegistrationAPI` |
+| A16 | done | `TestE2EAppRegistrationAPI`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn` |
 | A25 | done | `TestE2EDeletingAnAppRemovesEverythingItHeld` |
 | A30 | done | `TestE2EAppsChooseTheirSigningAlgorithm`, `TestEachAlgorithmRotatesOnItsOwn` |
 | A31 | done | `TestE2EAnAppAsksForTwoFactorForOneSignIn` |
 | A32 | done | `TestE2EAppAdminsManageTheirOwnApps` |
 | A33 | done | `TestE2EAskingToJoinAGroup` |
-| A34 | done | `TestE2EDefaultGroups` |
+| A34 | done | `TestE2EDefaultGroups`, `TestE2EGroupsEveryoneJoinsCannotHoldRights` |
 | A23 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone`, `TestE2ETheLastAdministratorIsProtected` |
 | A28 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone` |
 | P1 | done | `TestMigrateSurvivesConcurrentStartups`, `TestMigrationsAreRecordedAndRunOnce` |
@@ -130,7 +130,7 @@ or when a test names an id that is not a requirement, and generates this table. 
 | P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessFollowsTheDatabaseAndShutdown` |
 | P7 | done | `TestTheRunbookRecoversALockedOutAdministrator` |
 | M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginIssuesSignedAccessAndIDTokens` |
-| M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
+| M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIKeepsToConsent`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
 | M3 | done | `TestE2ERotatingRefreshTokens` |
 | M4 | done | `TestE2ENativeAppRedirectURIs`, `TestRedirectURIsFollowRFC8252` |
 | M5 | done | `TestE2EAppsWithoutASecretRevokeTheirOwnTokens` |

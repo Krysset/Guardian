@@ -36,6 +36,9 @@ func groupFail(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusBadRequest, "The app to bind the group to does not exist")
 	case errors.Is(err, db.ErrAlreadyBound):
 		httpx.ErrorCode(w, http.StatusConflict, "already_bound", "The group is already bound to an app; a binding cannot be changed")
+	case errors.Is(err, db.ErrOwnerJoinsByDefault):
+		httpx.ErrorCode(w, http.StatusBadRequest, "owner_joins_by_default",
+			"Every new account joins that group, so it cannot own groups or apps (and a group that does cannot be joined by every new account)")
 	case errors.Is(err, db.ErrHiddenRequestable):
 		httpx.ErrorCode(w, http.StatusBadRequest, "hidden_requestable", "A hidden group cannot be open to requests")
 	case errors.Is(err, db.ErrLinkedElsewhere):
@@ -255,6 +258,10 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "group")
+	// Choosing who owns a group decides who manages its members: a protected change.
+	if req.OwnerGroupID != nil && !httpx.RequireReauth(w, r) {
+		return
+	}
 	err := db.UpdateGroup(id, db.GroupUpdate{DisplayName: req.DisplayName, Description: req.Description, OwnerGroupID: req.OwnerGroupID,
 		Hidden: req.Hidden, Requestable: req.Requestable, JoinByDefault: req.JoinByDefault})
 	if err != nil {
@@ -281,6 +288,9 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 
 func deleteGroup(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "group")
+	if !httpx.RequireReauth(w, r) {
+		return
+	}
 	group, err := db.GetGroup(id)
 	if err == nil {
 		err = db.DeleteGroup(id)
@@ -328,6 +338,9 @@ func addGroupMember(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "Account not found")
 		return
 	}
+	if !rightsReauth(w, r, group) {
+		return
+	}
 	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt); err != nil {
 		groupFail(w, err)
 		return
@@ -345,6 +358,9 @@ func removeGroupMember(w http.ResponseWriter, r *http.Request) {
 	member := chi.URLParam(r, "account")
 	if !db.IsUUID(member) {
 		httpx.Error(w, http.StatusNotFound, "Account not found")
+		return
+	}
+	if !rightsReauth(w, r, group) {
 		return
 	}
 	if err := db.RemoveGroupMember(group.ID, member); err != nil {
@@ -408,4 +424,16 @@ func decideGroupRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, q)
+}
+
+// rightsReauth asks for a recent sign-in before the members of a group that gives rights change (the
+// administrators' group, or one that owns groups or apps): a stolen session must not be enough to make
+// someone an administrator or an owner. It answers and returns false when the change may not go ahead.
+func rightsReauth(w http.ResponseWriter, r *http.Request, g db.Group) bool {
+	rights, err := db.GroupGrantsRights(g)
+	if err != nil {
+		groupFail(w, err)
+		return false
+	}
+	return !rights || httpx.RequireReauth(w, r)
 }

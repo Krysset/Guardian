@@ -64,9 +64,19 @@ func requireMachineToken(next http.Handler) http.Handler {
 }
 
 // machineUserJSON is how an account is shown to an app: the claims the app's allowed scopes permit, and,
-// if the app may use the groups scope, its groups among the app's linked groups.
+// if the app may use the groups scope, its groups among the app's linked groups. An app that is not
+// first-party only learns what the person agreed to give it: the claims of the scopes they consented to
+// (none if they never signed in to it), besides their sub and groups, which are the app's own access data.
 func machineUserJSON(app db.App, acct db.Account) (map[string]any, error) {
-	names, err := db.GetScopeClaims(app.Scopes)
+	scopes := app.Scopes
+	if !app.IsFirstParty {
+		consented, err := db.GetConsent(acct.ID, app.ID)
+		if err != nil {
+			return nil, err
+		}
+		scopes = slices.DeleteFunc(slices.Clone(scopes), func(s string) bool { return !slices.Contains(consented, s) })
+	}
+	names, err := db.GetScopeClaims(scopes)
 	if err != nil {
 		return nil, err
 	}

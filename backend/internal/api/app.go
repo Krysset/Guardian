@@ -105,6 +105,10 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "access_rule must be 'groups' or 'anyone'; group_ids must be group ids")
 		return
 	}
+	// A new app can sign anyone in and is handed a secret: confirm it is the administrator.
+	if !httpx.RequireReauth(w, r) {
+		return
+	}
 
 	secret, secretHash := "", ""
 	if req.ClientType == "confidential" {
@@ -242,6 +246,9 @@ func deleteApp(w http.ResponseWriter, r *http.Request) {
 		appFail(w, err)
 		return
 	}
+	if !httpx.RequireReauth(w, r) {
+		return
+	}
 	if err := db.RemoveApp(app.ID); err != nil {
 		appFail(w, err)
 		return
@@ -284,13 +291,20 @@ func appAccess(w http.ResponseWriter, r *http.Request) (app db.App, via string, 
 	return app, via, true
 }
 
-// validOwnerGroup checks an app's owner group: "" (none) or an existing group. It answers 400 if not.
+// validOwnerGroup checks an app's owner group: "" (none) or an existing group that new accounts do not join
+// (or every sign-up would become the app's admin). It answers 400 if not.
 func validOwnerGroup(w http.ResponseWriter, id string) bool {
 	if id == "" {
 		return true
 	}
-	if _, err := db.GetGroup(id); err != nil {
+	g, err := db.GetGroup(id)
+	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, "owner_group_id must be an existing group")
+		return false
+	}
+	if g.JoinByDefault {
+		httpx.ErrorCode(w, http.StatusBadRequest, "owner_joins_by_default",
+			"Every new account joins that group, so it cannot be an app's admins")
 		return false
 	}
 	return true
@@ -414,23 +428,38 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Being first-party skips the consent screen, and scopes decide which claims an app may read: both are a
-	// promise to the people signing in, so only Guardian admins change them. The back-channel logout URI is
-	// an address Guardian's own server sends requests to, from inside the cluster, so it is theirs too.
-	// Sending the current value is fine.
-	if via != "admin" {
-		if req.BackchannelLogoutURIs != nil && !sameSet(*req.BackchannelLogoutURIs, current.BackchannelLogoutURIs) {
-			httpx.Error(w, http.StatusForbidden, "Only administrators change an app's back-channel logout URIs")
+	// What the people signing in rely on stays with Guardian admins: where their codes go (redirect and
+	// sign-out addresses; consent is given per app, not per address, so moving them would carry everyone's
+	// consent along), whether the consent screen is skipped, which claims the app may read, whether two-factor
+	// is required, and the back-channel logout URIs Guardian's own server sends requests to. App admins may
+	// send the current values.
+	type guarded struct {
+		changed bool
+		what    string
+	}
+	sensitive := []guarded{
+		{req.RedirectURIs != nil && !sameSet(*req.RedirectURIs, current.RedirectURIs), "redirect URIs"},
+		{req.PostLogoutRedirectURIs != nil && !sameSet(*req.PostLogoutRedirectURIs, current.PostLogoutRedirectURIs), "sign-out redirect URIs"},
+		{req.BackchannelLogoutURIs != nil && !sameSet(*req.BackchannelLogoutURIs, current.BackchannelLogoutURIs), "back-channel logout URIs"},
+		{req.IsFirstParty != nil && *req.IsFirstParty != current.IsFirstParty, "whether it is first-party"},
+		{req.Scopes != nil && !sameSet(*req.Scopes, current.Scopes), "scopes"},
+		{req.RequireMFA != nil && *req.RequireMFA != current.RequireMFA, "whether it requires two-factor"},
+		{req.OwnerGroupID != nil && *req.OwnerGroupID != current.OwnerGroupID, "admins"},
+	}
+	anySensitive := false
+	for _, g := range sensitive {
+		if !g.changed {
+			continue
+		}
+		anySensitive = true
+		if via != "admin" {
+			httpx.Error(w, http.StatusForbidden, "Only Guardian administrators change an app's "+g.what)
 			return
 		}
-		if req.IsFirstParty != nil && *req.IsFirstParty != current.IsFirstParty {
-			httpx.Error(w, http.StatusForbidden, "Only administrators decide whether an app is first-party")
-			return
-		}
-		if req.Scopes != nil && !sameSet(*req.Scopes, current.Scopes) {
-			httpx.Error(w, http.StatusForbidden, "Only administrators change an app's scopes")
-			return
-		}
+	}
+	// A stolen session must not be enough to redirect an app's sign-ins: confirm it is the administrator.
+	if anySensitive && !httpx.RequireReauth(w, r) {
+		return
 	}
 	if req.OwnerGroupID != nil {
 		if via != "admin" {
@@ -488,6 +517,10 @@ func rotateAppSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	if app.ClientType != "confidential" {
 		httpx.Error(w, http.StatusBadRequest, "Only confidential apps have a secret")
+		return
+	}
+	// Whoever holds the new secret can act as the app: confirm it is the administrator or app admin.
+	if !httpx.RequireReauth(w, r) {
 		return
 	}
 	secret, err := auth.RandomToken(32)

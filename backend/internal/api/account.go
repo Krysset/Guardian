@@ -529,9 +529,10 @@ func updateAccount(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "status must be active or disabled")
 		return
 	}
-	// Changing someone's address or status could hand their account to someone else, or lock them out, so
-	// the administrator confirms it is them first, like for their own protected changes.
-	if (req.Email != nil || req.Status != nil) && !httpx.RequireReauth(w, r) {
+	// Changing someone's address, status or username could hand their account to someone else, lock them
+	// out, or make them look like someone else, so the administrator confirms it is them first, like for
+	// their own protected changes.
+	if (req.Email != nil || req.Status != nil || req.Username != nil) && !httpx.RequireReauth(w, r) {
 		return
 	}
 	u := req.update()

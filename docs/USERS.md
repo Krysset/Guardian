@@ -130,7 +130,7 @@ which Guardian admins choose (A32). Guardian admins can do all of these for ever
 | Id | Requirement | API / web | Status |
 |---|---|---|---|
 | A15 | List apps: Guardian admins see all, app admins their own. | 0.1 / 0.4 | done |
-| A17 | Change the app's settings: names, logo, URLs, redirect URIs, back-channel logout URI, skipping consent, token lifetime, scopes. | 0.1 / 0.4 | done |
+| A17 | Change the app's settings: names, logo, URLs, redirect URIs, back-channel logout URI, skipping consent, token lifetime, scopes. App admins may not change where codes go (redirect and sign-out URIs), the back-channel URIs, skipping consent, scopes or "Require two-factor"; for Guardian admins those changes, like creating and deleting apps and rotating secrets, need a recent sign-in. | 0.1 / 0.4 | done |
 | A18 | Set the access rule and the linked groups (app admins: only groups they own). Turning machine API access on or off is for Guardian admins only, because it widens what the app can read about users. | 0.1 / 0.4 | done |
 | A19 | Rotate the client secret, with a grace period for the old one. | 0.1 / 0.4 | done |
 | A20 | Disable and re-enable the app. | 0.1 / 0.4 | done |

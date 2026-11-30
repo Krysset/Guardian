@@ -136,8 +136,10 @@ func GetGroup(id string) (Group, error) {
 // and linked to it.
 func CreateGroup(key, displayName, description, ownerGroupID, boundAppID string) (string, error) {
 	if ownerGroupID != "" {
-		if _, err := GetGroup(ownerGroupID); err != nil {
+		if owner, err := GetGroup(ownerGroupID); err != nil {
 			return "", ErrInvalidOwner
+		} else if owner.JoinByDefault {
+			return "", ErrOwnerJoinsByDefault
 		}
 	}
 	tx, err := GetDatabaseConnection().Begin()
@@ -169,8 +171,10 @@ func CopyGroup(sourceID, key, displayName, description, ownerGroupID, by string)
 		return "", 0, err
 	}
 	if ownerGroupID != "" {
-		if _, err := GetGroup(ownerGroupID); err != nil {
+		if owner, err := GetGroup(ownerGroupID); err != nil {
 			return "", 0, ErrInvalidOwner
+		} else if owner.JoinByDefault {
+			return "", 0, ErrOwnerJoinsByDefault
 		}
 	}
 	tx, err := GetDatabaseConnection().Begin()
@@ -267,6 +271,10 @@ type GroupUpdate struct {
 // ErrHiddenRequestable: a hidden group cannot also be open to requests, which would show it to everyone.
 var ErrHiddenRequestable = errors.New("a hidden group cannot be open to requests")
 
+// ErrOwnerJoinsByDefault: a group that every new account joins cannot own groups or apps, or every sign-up
+// would become an owner or an app admin.
+var ErrOwnerJoinsByDefault = errors.New("a group that new accounts join cannot own groups or apps")
+
 // UpdateGroup changes a group's display name, description or owner. Built-in groups cannot be changed.
 func UpdateGroup(id string, u GroupUpdate) error {
 	g, err := GetGroup(id)
@@ -277,8 +285,22 @@ func UpdateGroup(id string, u GroupUpdate) error {
 		return ErrSystemGroup
 	}
 	if u.OwnerGroupID != nil && *u.OwnerGroupID != "" {
-		if _, err := GetGroup(*u.OwnerGroupID); err != nil || *u.OwnerGroupID == id {
+		if owner, err := GetGroup(*u.OwnerGroupID); err != nil || *u.OwnerGroupID == id {
 			return ErrInvalidOwner
+		} else if owner.JoinByDefault {
+			return ErrOwnerJoinsByDefault
+		}
+	}
+	// Every new account joins a default group, so a group that manages other groups or apps cannot be one:
+	// every sign-up would become an owner or an app admin.
+	if u.JoinByDefault != nil && *u.JoinByDefault && !g.JoinByDefault {
+		var owns bool
+		if err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group WHERE owner_group_id = $1)
+			OR EXISTS (SELECT 1 FROM app WHERE owner_group_id = $1)`, id).Scan(&owns); err != nil {
+			return err
+		}
+		if owns {
+			return ErrOwnerJoinsByDefault
 		}
 	}
 	hidden, requestable := g.Hidden, g.Requestable
@@ -597,4 +619,16 @@ func GroupSummaries(ids []string) ([]GroupSummary, error) {
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+// GroupGrantsRights reports whether membership of the group gives rights in Guardian: it is the
+// administrators' group, or it owns groups or apps. Changing its members is a protected change.
+func GroupGrantsRights(g Group) (bool, error) {
+	if g.Key == AdminGroupKey {
+		return true, nil
+	}
+	var owns bool
+	err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group WHERE owner_group_id = $1)
+		OR EXISTS (SELECT 1 FROM app WHERE owner_group_id = $1)`, g.ID).Scan(&owns)
+	return owns, err
 }

@@ -42,7 +42,7 @@ never carry anything about a person (`docs/METRICS.md`).
 | Who | Sees |
 |---|---|
 | The person | Everything about themselves, in the account area and in their data download |
-| Apps they sign in to | The claims of the scopes the app may ask for: `sub`, and with `profile` the profile fields, with `email` the address, with `groups` the keys of the app's groups they are in. An app that is not first-party asks for consent first. Apps with the machine API can list the members of their own linked groups. |
+| Apps they sign in to | The claims of the scopes the app may ask for: `sub`, and with `profile` the profile fields, with `email` the address, with `groups` the keys of the app's groups they are in. An app that is not first-party asks for consent first. Apps with the machine API can list the active members of their own linked groups; an app that is not first-party gets only `sub`, the groups, and the claims each person consented to. |
 | Group owners | The usernames and display names of their groups' members, and of people asking to join, with their messages |
 | App admins | Their app's settings and its audit entries, which name the accounts involved, without IP addresses |
 | Guardian admins | Accounts (email addresses masked until shown), groups, apps and the full audit log, with IP addresses |

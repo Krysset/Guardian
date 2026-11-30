@@ -183,7 +183,10 @@ What an app can see:
 - **Accounts:** members of its linked groups, and accounts that have signed in to it. Any other account
   answers 404, exactly like an account that does not exist.
 - **Claims:** what the app's allowed scopes permit (for example no email without the `email` scope), plus
-  `groups` (only linked groups) if the app may use the `groups` scope.
+  `groups` (only linked groups) if the app may use the `groups` scope. An app that is not first-party only
+  gets the claims of the scopes each person consented to: for someone who never signed in to it, `sub` and
+  `groups` alone.
+- **Disabled and unconfirmed accounts** are never listed.
 
 Turning machine access off, or disabling the app, stops the app's existing tokens at once. A user's access
 token is never accepted here.

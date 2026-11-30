@@ -129,6 +129,13 @@ current: they are the hand-off between sessions.
   for redirect origins (`corsApps`, narrowed per app by `corsForApp`), never credentials.
   `backchannel_logout_uris TEXT[]` (max 10, admin-only), notices unnest it. Tests: `e2e/publicapps_test.go`.
   Mastro's requirements: `D:/Projekt/Mastro/docs/oidc-integration.md`.
+- **Second security review (2026-11-30):** five batches, listed in ROADMAP "1.0: release". Batch 1 done:
+  `updateApp` guards redirect/post-logout/back-channel URIs, first-party, scopes, require_mfa and owner
+  (Guardian admins only, and `RequireReauth`); `rightsReauth` (api/groups.go) for members of guardian-admins
+  and groups that own groups or apps (`store.GroupGrantsRights`); reauth on app create/delete, secret
+  rotation, group delete, group owner change, username rename; `ErrOwnerJoinsByDefault`
+  (`owner_joins_by_default`) in CreateGroup/CopyGroup/UpdateGroup and `validOwnerGroup`; machine API claims
+  limited to consent for non-first-party apps, active accounts only. Tests: `e2e/rights_test.go`.
 - **Logs:** `e2e/logs_test.go` fails the e2e run when the server logs an email or IP address. Keep logs to
   ids and fixed words.
 - **Metrics rule:** labels only from fixed sets (outcome, method, reason, route pattern, app *name*; unknown

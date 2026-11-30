@@ -63,8 +63,15 @@ func TestE2EAppAdminsManageTheirOwnApps(t *testing.T) {
 	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"scopes": []string{"openid"}}, 403)
 	// Guardian's server sends requests to the back-channel logout URI, so an app admin cannot aim it elsewhere.
 	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"backchannel_logout_uris": []string{"https://internal.example/admin"}}, 403)
+	// Where codes go, and whether two-factor is required, stay with Guardian admins too: consent is given per
+	// app, so moving the redirect would carry everyone's consent to an address of the app admin's choosing.
+	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"redirect_uris": []string{"https://evil.example/cb"}}, 403)
+	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"post_logout_redirect_uris": []string{"https://evil.example/"}}, 403)
+	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"require_mfa": true}, 403)
 	current := br.call("GET", "/api/v1/apps/"+wiki.ID, nil, 200)
-	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"is_first_party": current["is_first_party"], "scopes": current["scopes"], "backchannel_logout_uris": current["backchannel_logout_uris"]}, 200)
+	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"is_first_party": current["is_first_party"], "scopes": current["scopes"],
+		"backchannel_logout_uris": current["backchannel_logout_uris"], "redirect_uris": current["redirect_uris"],
+		"post_logout_redirect_uris": current["post_logout_redirect_uris"], "require_mfa": current["require_mfa"]}, 200)
 	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"enabled": false}, 200)
 	br.call("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"enabled": true}, 200)
 	br.call("POST", "/api/v1/apps/"+wiki.ID+"/secret", map[string]any{"grace_seconds": 3600}, 201)
