@@ -91,6 +91,7 @@ httpRoute:
       namespace: gateway-system
       sectionName: https
 trustedProxyHops: 1                      # one proxy (the gateway) appends to X-Forwarded-For
+trustedProxies: ["10.42.0.0/16"]         # where that proxy connects from (your pod network, or its address)
 ```
 
 - `issuerURL` must be `https://` outside local development: it turns on secure cookies.
@@ -98,6 +99,10 @@ trustedProxyHops: 1                      # one proxy (the gateway) appends to X-
   everyone adds their keys again (the authenticator app and recovery codes keep working).
 - `trustedProxyHops` must match the number of proxies in front of Guardian, or rate limits see the proxy's
   address instead of the user's.
+- `trustedProxies` lists the addresses (single IPs or CIDR ranges) your proxies connect from. Guardian
+  believes `X-Forwarded-For` only from them; from anywhere else it uses the connecting address. Left empty,
+  any pod that can reach Guardian could claim any address and dodge the rate limits, and Guardian logs a
+  warning at startup.
 - `config.loginLimits` adjusts the sign-in limits: `window` (default `15m`), `perAccountAndIP` (failures for one
   account from one address, default 5) and `perIP` (failures from one address in total, default 50). Raise
   `perIP` if many people share one address, such as an office behind NAT. Accounts are never locked.
@@ -122,7 +127,11 @@ trustedProxyHops: 1                      # one proxy (the gateway) appends to X-
   Prometheus selects.
 - `backup.enabled` schedules backups (see "Scheduled backups" below).
 - For an external Postgres, set `database.mode: external` and `database.external.host` (and `port`, `user`,
-  `name`, `sslMode`).
+  `name`). `sslMode` is `verify-full` by default: Guardian checks the server's certificate and host name.
+  Set `database.external.caSecret` to a Secret holding the certificate authority that signed it (key
+  `caKey`, default `ca.crt`; for CloudNativePG, the cluster's `<cluster>-ca` Secret); without it the image's
+  system authorities are used, which fits managed databases with public certificates. `require` encrypts
+  without checking who answers; use it only if you accept that.
 - `values.yaml` describes every value; `values.schema.json` refuses an install that lacks the required ones.
 
 ## 4. Install

@@ -41,7 +41,13 @@ database:
     port: 5432
     user: guardian
     name: guardian
-    sslMode: require
+    # verify-full checks the server's certificate and host name, so nobody in between can read or change
+    # the traffic. Its authority comes from caSecret, or from the image's system certificates if empty.
+    sslMode: verify-full
+    # A Secret with the certificate authority that signed the database server's certificate (for
+    # CloudNativePG, its "<cluster>-ca" Secret), and the key holding it.
+    caSecret: ""
+    caKey: ca.crt
 
   bundled:
     # The major version is pinned on purpose: a new major cannot read the old data files.
@@ -87,6 +93,11 @@ migrations:
 
 # How many reverse proxies in front of Guardian append to X-Forwarded-For (ingress controller, load balancer).
 trustedProxyHops: 1
+# The addresses of those proxies (IPs or CIDRs, for example the ingress controller's pod range). Only
+# requests from them have their X-Forwarded-For believed. Empty believes it from anyone, so a pod that calls
+# Guardian directly could pick the address the rate limits count: set it when apps in the cluster call
+# Guardian without going through the ingress.
+trustedProxies: []
 
 config:
   # Go durations. Empty keeps Guardian's defaults (168h idle, 720h maximum).

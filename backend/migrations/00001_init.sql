@@ -293,7 +293,8 @@ CREATE TABLE IF NOT EXISTS session (
 	id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	session_hash      TEXT NOT NULL UNIQUE,
 	account_id        UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-	auth_time         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,   -- OIDC auth_time
+	auth_time         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,   -- OIDC auth_time: the last full sign-in
+	confirmed_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,   -- the last time the user confirmed it's them (sign-in or reauth); opens the window for protected changes
 	amr               TEXT[] NOT NULL DEFAULT ARRAY['pwd'],             -- OIDC amr, e.g. {pwd,otp}
 	ip_address        INET,
 	user_agent        TEXT,
@@ -317,7 +318,8 @@ CREATE TABLE IF NOT EXISTS authorization_code (
 	code_challenge_method  TEXT CHECK (code_challenge_method IN ('S256')),
 	auth_time              TIMESTAMPTZ NOT NULL,
 	expires_at             TIMESTAMPTZ NOT NULL,
-	used_at                TIMESTAMPTZ
+	used_at                TIMESTAMPTZ,
+	refresh_family         UUID          -- set when redeemed: the refresh tokens it gave, revoked if the code comes back
 );
 
 -- Refresh tokens, usable only while their session is alive, so they end with logout, disabling and the
@@ -327,6 +329,7 @@ CREATE TABLE IF NOT EXISTS authorization_code (
 -- family per sign-in). The replaced token keeps replaced_at, and for REFRESH_REUSE_GRACE it gives back the
 -- same successor (successor_sealed, encrypted with the keyring and cleared within minutes) so a retry after
 -- a lost answer works. Used after that, it revokes the whole family: someone else has a copy.
+-- Replaced tokens are kept until their session ends, so a copy is recognised however late it comes back.
 CREATE TABLE IF NOT EXISTS refresh_token (
 	id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	token_hash  TEXT NOT NULL UNIQUE,

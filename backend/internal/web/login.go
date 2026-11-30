@@ -265,8 +265,9 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	userN, _ := db.RateLimitHit(userKey, loginLimits.Window)
 	ipN, _ := db.RateLimitHit(ipKey, loginLimits.Window)
 	if userN > loginLimits.PerAccountAndIP || ipN > loginLimits.PerIP {
+		// No password is checked, and the answer is the same for every account, so nothing needs hiding by
+		// spending the time a check takes: a refusal must stay cheap, or the limit would not limit the load.
 		httpx.CountRefused("login")
-		auth.DummyVerify(password) // a refusal takes as long as a check
 		showError(http.StatusTooManyRequests, "Too many failed attempts. Try again in a few minutes.")
 		return
 	}
@@ -287,6 +288,13 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if auth.Busy() {
+		db.RateLimitRefund(ipKey, loginLimits.Window)
+		db.RateLimitRefund(userKey, loginLimits.Window)
+		httpx.CountRefused("busy")
+		showError(http.StatusServiceUnavailable, "Too many people are signing in right now. Try again in a moment.")
+		return
+	}
 	valid, reason := false, "wrong_password"
 	switch {
 	case err == nil && hash != "" && (acct.Status == "active" || acct.Status == "pending"):

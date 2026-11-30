@@ -179,6 +179,19 @@ func TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled(t *testing.T) {
 	if body := readBody(t, resp); !strings.Contains(body, "Too many wrong codes") {
 		t.Error("the limit must say so")
 	}
+	// Wrong authenticator codes do not lock the owner out of their recovery codes.
+	codes, err := auth.NewRecoveryCodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceRecoveryCodes(acct.ID, []string{auth.HashRecoveryCode(acct.ID, codes[0])}); err != nil {
+		t.Fatal(err)
+	}
+	resp = br.postForm("/mfa", url.Values{"csrf": {br.csrf()}, "method": {"recovery"}, "code": {codes[0]}})
+	wantStatus(t, resp, http.StatusSeeOther)
+	drain(resp)
+	drain(br.logout())
+	drain(br.login("kohga", testutil.DefaultPassword, ""))
 	resp = br.postForm("/mfa/cancel", url.Values{"csrf": {br.csrf()}})
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)

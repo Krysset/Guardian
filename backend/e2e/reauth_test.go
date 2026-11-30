@@ -13,7 +13,7 @@ import (
 // ageSessions makes the account's sessions look signed in long ago.
 func ageSessions(t *testing.T, accountID string) {
 	t.Helper()
-	testutil.Exec(t, `UPDATE session SET auth_time = now() - interval '10 minutes' WHERE account_id = $1`, accountID)
+	testutil.Exec(t, `UPDATE session SET auth_time = now() - interval '10 minutes', confirmed_at = now() - interval '10 minutes' WHERE account_id = $1`, accountID)
 }
 
 // Covers: U16

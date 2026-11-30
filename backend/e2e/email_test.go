@@ -194,7 +194,7 @@ func TestE2ETheFirstAccountToConfirmAnAddressGetsIt(t *testing.T) {
 		wantStatus(t, resp, http.StatusSeeOther)
 		drain(resp)
 	}
-	msgs := mailbox.Messages()
+	msgs := mailbox.WaitCount(2)
 	if len(msgs) != 2 {
 		t.Fatalf("%d emails, want 2", len(msgs))
 	}
@@ -331,9 +331,19 @@ func TestE2EChangingTheEmailAddress(t *testing.T) {
 	br.mustLogin("rauru")
 
 	br.call("PUT", "/api/v1/me/email", map[string]any{"email": "nope"}, 400)
-	m := br.call("PUT", "/api/v1/me/email", map[string]any{"email": "Sonia@sky.example"}, 409)
-	if m["error"] != "email_in_use" {
-		t.Errorf("taken address: %v", m)
+	// A taken address answers like a free one; its owner is told instead, and no link is made.
+	taken := br.call("PUT", "/api/v1/me/email", map[string]any{"email": "Sonia@sky.example"}, 202)
+	if taken["pending_email"] != "Sonia@sky.example" {
+		t.Errorf("taken address: %v", taken)
+	}
+	if _, ok := mailbox.WaitFor("Sonia@sky.example", "Someone tried to use your address"); !ok {
+		t.Error("the owner of a taken address was not told")
+	}
+	if me := br.call("GET", "/api/v1/me", nil, 200); me["email_settings"].(map[string]any)["pending"] != "Sonia@sky.example" {
+		t.Errorf("a taken address does not show as waiting like any other: %v", me["email_settings"])
+	}
+	if m := br.call("PUT", "/api/v1/me/email", map[string]any{"email": "RAURU@sky.example"}, 409); m["error"] != "same_email" {
+		t.Errorf("own address: %v", m)
 	}
 	br.call("PUT", "/api/v1/me/email", map[string]any{"email": "rauru@temple.example"}, 202)
 	notice, ok := mailbox.WaitFor("rauru@sky.example", "Your email address is being changed")

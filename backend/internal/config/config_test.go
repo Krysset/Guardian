@@ -17,12 +17,12 @@ func setValid(t *testing.T) {
 	t.Helper()
 	for k, v := range map[string]string{
 		"DB_HOST": "db", "DB_USER": "guardian", "DB_NAME": "guardian", "DB_PASSWORD": "",
-		"DB_PORT": "", "DB_SSLMODE": "", "DB_MAX_CONNS": "", "DB_MIGRATE": "",
+		"DB_PORT": "", "DB_SSLMODE": "", "DB_SSLROOTCERT": "", "DB_MAX_CONNS": "", "DB_MIGRATE": "",
 		"ISSUER_URL": "https://auth.example.com", "KEY_ENCRYPTION_KEYS": "k1:" + validKey,
 		"KEY_ENCRYPTION_KEYS_FILE": "", "KEY_ENCRYPTION_KEY": "", "SIGNING_KEY_LIFETIME": "",
 		"PUBLIC_ADDR": "", "INTERNAL_ADDR": "", "ALLOWED_ORIGINS": "",
 		"SESSION_IDLE_TIMEOUT": "", "SESSION_MAX_LIFETIME": "", "DELETION_GRACE_PERIOD": "", "AUDIT_RETENTION": "",
-		"REFRESH_REUSE_GRACE": "", "TRUSTED_PROXY_HOPS": "", "ADMIN_INITIAL_PASSWORD": "",
+		"REFRESH_REUSE_GRACE": "", "TRUSTED_PROXY_CIDRS": "", "TRUSTED_PROXY_HOPS": "", "ADMIN_INITIAL_PASSWORD": "",
 		"LOGIN_FAILURE_WINDOW": "", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "", "LOGIN_MAX_FAILURES_PER_IP": "",
 		"LOG_FORMAT": "", "LOG_LEVEL": "",
 		"SMTP_HOST": "", "SMTP_PORT": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": "", "SMTP_SECURITY": "",
@@ -70,7 +70,7 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		"DB_PORT": "6543", "DB_SSLMODE": "require", "DB_MAX_CONNS": "5", "DB_PASSWORD": "secret", "DB_MIGRATE": "wait",
 		"LOG_FORMAT": "TEXT", "LOG_LEVEL": "Debug", "DELETION_GRACE_PERIOD": "168h", "AUDIT_RETENTION": "8760h",
 		"LOGIN_FAILURE_WINDOW": "1h", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "10", "LOGIN_MAX_FAILURES_PER_IP": "200",
-		"REFRESH_REUSE_GRACE": "0s", "HELP_URL": "https://example.com/help", "PRIVACY_URL": " https://example.com/privacy ",
+		"REFRESH_REUSE_GRACE": "0s", "TRUSTED_PROXY_CIDRS": "10.42.0.0/16, 192.168.1.10", "HELP_URL": "https://example.com/help", "PRIVACY_URL": " https://example.com/privacy ",
 	} {
 		t.Setenv(k, v)
 	}
@@ -80,6 +80,9 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 	}
 	if cfg.LoginLimits != (LoginLimits{Window: time.Hour, PerAccountAndIP: 10, PerIP: 200}) {
 		t.Errorf("login limits = %+v", cfg.LoginLimits)
+	}
+	if len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0].String() != "10.42.0.0/16" || cfg.TrustedProxies[1].String() != "192.168.1.10/32" {
+		t.Errorf("trusted proxies = %v", cfg.TrustedProxies)
 	}
 	if cfg.RefreshReuseGrace != 0 {
 		t.Errorf("refresh reuse grace = %s, want 0 (strict)", cfg.RefreshReuseGrace)
@@ -116,7 +119,7 @@ func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 		"TRUSTED_PROXY_HOPS": "-1", "LOG_FORMAT": "xml", "LOG_LEVEL": "loud",
 		"HELP_URL": "javascript:alert(1)", "PRIVACY_URL": "/privacy",
 		"LOGIN_FAILURE_WINDOW": "0s", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "0", "LOGIN_MAX_FAILURES_PER_IP": "many",
-		"AUDIT_RETENTION": "12h", "REFRESH_REUSE_GRACE": "10m",
+		"AUDIT_RETENTION": "12h", "REFRESH_REUSE_GRACE": "10m", "TRUSTED_PROXY_CIDRS": "ingress",
 	} {
 		t.Setenv(k, v)
 	}
@@ -127,7 +130,7 @@ func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 	for _, name := range []string{"DB_HOST", "DB_PORT", "DB_SSLMODE", "DB_MAX_CONNS", "DB_MIGRATE", "ISSUER_URL",
 		"KEY_ENCRYPTION_KEYS", "SESSION_IDLE_TIMEOUT", "SESSION_MAX_LIFETIME",
 		"TRUSTED_PROXY_HOPS", "LOG_FORMAT", "LOG_LEVEL", "HELP_URL", "PRIVACY_URL",
-		"LOGIN_FAILURE_WINDOW", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP", "LOGIN_MAX_FAILURES_PER_IP", "AUDIT_RETENTION", "REFRESH_REUSE_GRACE"} {
+		"LOGIN_FAILURE_WINDOW", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP", "LOGIN_MAX_FAILURES_PER_IP", "AUDIT_RETENTION", "REFRESH_REUSE_GRACE", "TRUSTED_PROXY_CIDRS"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("the error does not mention %s:\n%v", name, err)
 		}
@@ -201,13 +204,19 @@ func TestTheKeyringComesFromAFileOrTheEnvironment(t *testing.T) {
 
 func TestDSNQuotesAwkwardValues(t *testing.T) {
 	d := Database{Host: "db", Port: 5432, User: "guardian", Password: `p w'd\`, Name: "guardian", SSLMode: "disable"}
-	want := `host=db port=5432 user=guardian password='p w\'d\\' dbname=guardian sslmode=disable`
+	want := `host='db' port=5432 user='guardian' password='p w\'d\\' dbname='guardian' sslmode=disable`
 	if got := d.DSN(); got != want {
 		t.Errorf("DSN = %s\nwant  %s", got, want)
 	}
 	d.Password = ""
 	if got := d.DSN(); !strings.Contains(got, "password='' ") {
 		t.Errorf("an empty password must be quoted, got %s", got)
+	}
+	d.Password = "a\tb sslmode=disable"
+	d.SSLMode, d.SSLRootCert = "verify-full", "/etc/guardian/db-ca/ca.crt"
+	if got := d.DSN(); !strings.Contains(got, `password='a	b sslmode=disable' `) ||
+		!strings.HasSuffix(got, ` sslmode=verify-full sslrootcert='/etc/guardian/db-ca/ca.crt'`) {
+		t.Errorf("a password cannot add settings, and the root certificate follows: %s", got)
 	}
 }
 

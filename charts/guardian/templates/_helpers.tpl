@@ -101,6 +101,10 @@ guardian.dev/database-client: "true"
   value: {{ .Values.database.external.name | quote }}
 - name: DB_SSLMODE
   value: {{ .Values.database.external.sslMode | quote }}
+{{- if include "guardian.dbCA" . }}
+- name: DB_SSLROOTCERT
+  value: {{ include "guardian.dbCAPath" . | quote }}
+{{- end }}
 {{- end }}
 - name: DB_MAX_CONNS
   value: "2"
@@ -112,6 +116,33 @@ guardian.dev/database-client: "true"
 {{- end -}}
 
 {{/* The keyring volume, shared by every pod that runs the guardian binary. */}}
+{{/* The database's certificate authority, for an external database with database.external.caSecret. */}}
+{{- define "guardian.dbCA" -}}
+{{- if and (eq .Values.database.mode "external") .Values.database.external.caSecret -}}true{{- end -}}
+{{- end -}}
+
+{{- define "guardian.dbCAPath" -}}/etc/guardian/db-ca/{{ .Values.database.external.caKey }}{{- end -}}
+
+{{- define "guardian.dbCAMount" -}}
+{{- if include "guardian.dbCA" . }}
+- name: db-ca
+  mountPath: /etc/guardian/db-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "guardian.dbCAVolume" -}}
+{{- if include "guardian.dbCA" . }}
+- name: db-ca
+  secret:
+    secretName: {{ .Values.database.external.caSecret }}
+    defaultMode: 0440
+    items:
+      - key: {{ .Values.database.external.caKey }}
+        path: {{ .Values.database.external.caKey }}
+{{- end }}
+{{- end -}}
+
 {{- define "guardian.keyringVolume" -}}
 - name: keyring
   secret:

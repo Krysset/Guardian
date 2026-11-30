@@ -102,6 +102,19 @@ func AddressHasAccount(to, signIn, forgot string) Message {
 	}.message(to)
 }
 
+// AddressAddedElsewhere is E11, sent instead of E1 when someone tries to add an address that already
+// belongs to an account to another account. The account area answers the same either way, so it never
+// tells anyone whose address is in use.
+func AddressAddedElsewhere(to string) Message {
+	return email{
+		Subject: "Someone tried to use your address",
+		Lines: []string{"Someone tried to add this address to another Guardian account. It already belongs to " +
+			"your account, so nothing changed and it stays yours.",
+			"If that was you, use another address for the other account, or remove this one from your account first."},
+		NotMe: "Ignore this email. Nothing changed.",
+	}.message(to)
+}
+
 // DailySummary is E10: the notifications an account chose to get once a day, in one email.
 func DailySummary(to string, items []Item, settings string) Message {
 	subject := "Your daily summary: 1 thing"

@@ -74,7 +74,8 @@ A maintenance job removes expired data every hour, on whichever replica takes it
 
 - **Access and portability.** "Download your data" in the account area (`GET /api/v1/me/export`) gives a
   JSON file (after confirming it's them) with the profile, two-factor methods (no secrets), groups, requests to join, notification choices and waiting notifications, consents, apps used,
-  sessions and the audit entries about the account (up to 5000).
+  sessions and the audit entries about the account (up to 5000). Entries someone else made about the account
+  (an administrator, a group owner) leave out that person's IP address.
 - **Rectification.** The profile and email address are edited in the account area; a new address is
   confirmed by a link before it counts. An administrator can correct them too.
 - **Erasure.** "Delete account" in the account area (it asks to confirm it's them), or an administrator.
@@ -99,12 +100,14 @@ anyone can sign in. See `docs/INSTALL.md`, "Backup and restore".
 
 ## Security measures, in short
 
-- Passwords hashed with argon2id; secrets and one-time links stored as hashes; the authenticator app secrets
+- Passwords and recovery codes hashed with argon2id, and common passwords refused; secrets and one-time links
+  stored as hashes; the authenticator app secrets
   and signing keys encrypted with a keyring that can be rotated.
 - Two-factor required for administrators, group owners and app admins; sessions confirm who their user is
   again before protected changes, the data download, and admin actions that could take over an account.
 - Rate limits, a honeypot and proof of work against automated sign-ups and password guessing; accounts are
-  never locked by strangers.
+  never locked by strangers, and wrong authenticator codes never lock out recovery codes or security keys.
+- HTTPS remembered by browsers (HSTS); the connection to an external database checks its certificate.
 - The internal port (metrics, probes) is reachable only inside the cluster; the images run as non-root with
   read-only file systems.
 - Every change is in the audit log.

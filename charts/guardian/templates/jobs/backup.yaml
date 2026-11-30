@@ -99,8 +99,10 @@ spec:
                   readOnly: true
                 - name: backups
                   mountPath: /backups
+                {{- include "guardian.dbCAMount" . | indent 16 }}
           volumes:
             {{- include "guardian.keyringVolume" . | nindent 12 }}
+            {{- include "guardian.dbCAVolume" . | indent 12 }}
             - name: backups
               persistentVolumeClaim:
                 claimName: {{ $claim }}

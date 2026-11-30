@@ -210,7 +210,7 @@ func ListDeletions(ctx context.Context, db *sql.DB) ([]Deletion, error) {
 }
 
 // ExportAccountData is "download my data": everything Guardian holds about the account, except secrets
-// (password hash, two-factor secrets, token hashes).
+// (password hash, two-factor secrets, token hashes) and other people's addresses.
 func ExportAccountData(id string) (map[string]any, error) {
 	acct, err := GetAccount(id)
 	if err != nil {
@@ -234,7 +234,10 @@ func ExportAccountData(id string) (map[string]any, error) {
 			JOIN app a ON a.id = u.app_id WHERE u.account_id = $1 ORDER BY a.pretty_name`},
 		{"sessions", `SELECT created_at, last_seen_at, expires_at, revoked_at, host(ip_address) AS ip_address, user_agent, amr
 			FROM session WHERE account_id = $1 ORDER BY created_at DESC`},
-		{"audit_log", `SELECT occurred_at, event_type, host(ip_address) AS ip_address, metadata FROM audit_log
+		// Entries about the account that someone else made (an administrator, a group owner) keep that
+		// person's address out: it is their data, not this account's.
+		{"audit_log", `SELECT occurred_at, event_type,
+				CASE WHEN actor_account_id = $1 THEN host(ip_address) END AS ip_address, metadata FROM audit_log
 			WHERE actor_account_id = $1 OR target_id = $1::text OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text
 			ORDER BY occurred_at DESC LIMIT 5000`},
 	}

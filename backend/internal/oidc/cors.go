@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	db "guardian/internal/store"
 )
@@ -49,10 +51,31 @@ func originAllowedFor(origin string, redirectURIs []string) bool {
 	return false
 }
 
-// originRegistered reports whether any enabled app has a redirect URI at origin.
+// originRegistered reports whether any enabled app has a redirect URI at origin. The URIs are read at most
+// every CORSCacheFor, so preflights (which anyone can send, without credentials) cost no database query
+// each; a new app's origin works within that time.
 func originRegistered(origin string) bool {
-	uris, err := db.EnabledAppRedirectURIs()
-	return err == nil && originAllowedFor(origin, uris)
+	return originAllowedFor(origin, registeredRedirectURIs())
+}
+
+// CORSCacheFor is how long the registered origins are kept; tests set it to 0.
+var CORSCacheFor = 30 * time.Second
+
+var corsCache struct {
+	sync.Mutex
+	uris []string
+	at   time.Time
+}
+
+func registeredRedirectURIs() []string {
+	corsCache.Lock()
+	defer corsCache.Unlock()
+	if time.Since(corsCache.at) >= CORSCacheFor {
+		if uris, err := db.EnabledAppRedirectURIs(); err == nil {
+			corsCache.uris, corsCache.at = uris, time.Now()
+		}
+	}
+	return corsCache.uris
 }
 
 // corsPublic lets any origin read the answer: discovery and the JWKS.

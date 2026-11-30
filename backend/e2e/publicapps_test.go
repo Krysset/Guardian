@@ -366,3 +366,22 @@ func TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn(t *testing.T) {
 		t.Errorf("a hand-written login_after skipped prompt=login: %s", loc)
 	}
 }
+
+// state and nonce have a size limit, so codes cannot be made a megabyte each.
+//
+// Covers: M1
+func TestE2EStateAndNonceAreLimited(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	app, secret := testutil.CreateApp(t, "billing", testutil.AppOptions{FirstParty: true})
+	b := newBrowser(t)
+	b.signIn(app, secret, "alice", "openid")
+	_, challenge := newPKCE(t)
+	v := authParams{app: app, state: "s", challenge: challenge}.values()
+	v.Set("nonce", strings.Repeat("n", 513))
+	resp := b.get("/authorize?" + v.Encode())
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "error=invalid_request") || strings.Contains(loc, "code=") {
+		t.Errorf("a long nonce: %s", loc)
+	}
+}

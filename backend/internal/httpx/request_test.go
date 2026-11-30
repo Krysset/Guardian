@@ -3,6 +3,7 @@ package httpx
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -52,6 +53,26 @@ func TestClientIP(t *testing.T) {
 				t.Errorf("ClientIP = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// With TRUSTED_PROXY_CIDRS, X-Forwarded-For counts only from those proxies: a pod that calls Guardian
+// directly cannot pick the address its rate limits count.
+//
+// Covers: V2
+func TestClientIPBelievesOnlyTrustedProxies(t *testing.T) {
+	withHops(t, 1)
+	trustedProxies = []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("::1/128")}
+	t.Cleanup(func() { trustedProxies = nil })
+	for remote, want := range map[string]string{
+		"10.42.7.1:5000":   "203.0.113.7", // the ingress
+		"10.43.0.9:5000":   "10.43.0.9",   // another pod, claiming an address
+		"[::1]:8080":       "203.0.113.7",
+		"[2001:db8::]:443": "2001:db8::",
+	} {
+		if got := ClientIP(reqFrom(remote, "203.0.113.7")); got != want {
+			t.Errorf("from %s: ClientIP = %q, want %q", remote, got, want)
+		}
 	}
 }
 
@@ -237,6 +258,20 @@ func TestRedirectURIsFollowRFC8252(t *testing.T) {
 		"https://app.example/cb": false, "http://[::1]/cb": true} {
 		if NativeRedirect(raw) != want {
 			t.Errorf("NativeRedirect(%s) = %v", raw, !want)
+		}
+	}
+}
+
+// HTTPS is remembered by browsers for a year, and only when Guardian is served over HTTPS.
+func TestHSTSOnlyOverHTTPS(t *testing.T) {
+	defer func(old bool) { secureCookies = old }(secureCookies)
+	h := HSTS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for _, secure := range []bool{true, false} {
+		secureCookies = secure
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/login", nil))
+		if got := rec.Header().Get("Strict-Transport-Security"); (got == "max-age=31536000") != secure {
+			t.Errorf("secure=%v: Strict-Transport-Security %q", secure, got)
 		}
 	}
 }

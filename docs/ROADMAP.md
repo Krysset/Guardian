@@ -381,13 +381,25 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
     `prompt=none` answers `interaction_required`; loopback any-port only for apps without a secret;
     `login_after` sealed; signing in again as the same account renews the session (new token, its apps stay
     signed in), as another account ends the old one; silent logout only with an ID token of the same session.
-  - **Batch 3, load and network:** trusted proxy addresses, bounded password hashing, a back-channel worker
-    pool, size limits, a CORS cache, a mail queue a slow server cannot block.
-  - **Batch 4, tokens:** replaced refresh tokens kept until their session ends, refresh re-checks scopes and
-    "Require two-factor", code reuse revokes, a separate time for confirming it's you.
-  - **Batch 5, privacy and small items:** the data download, keyed recovery-code hashes, the two existence
-    checks, the two-factor lockout, mail logs, HSTS, database certificates, common passwords, the first
-    admin's password length.
+  - **Batch 3, load and network (done 2026-11-30):** `X-Forwarded-For` believed only from
+    `trustedProxies` (a startup warning when empty); at most 32 password hashes wait, then sign-in and sign-up
+    answer 503; back-channel logout through a queue of 1024 with 8 workers and timed retries; state and nonce
+    at most 512 characters, request headers at most 64 KiB; the CORS origin list cached 30 s; mail sent by 4
+    workers with retries on timers; mail logs no longer carry the subject.
+  - **Batch 4, tokens (done 2026-11-30):** replaced rotating refresh tokens are kept until their session
+    ends, so a late copy still ends the chain; every refresh re-checks "Require two-factor" and narrows the
+    scopes to what the app still has and, unless first-party, what the person still agrees to; an
+    authorization code used again revokes the refresh tokens it gave (`token.code_reuse_detected`);
+    confirming it's you moves `session.confirmed_at`, not the OIDC `auth_time`, and a step-up moves neither.
+  - **Batch 5, privacy and small items (done 2026-11-30):** the data download keeps other people's
+    addresses out of the audit entries about the account; recovery codes are hashed with argon2id (salted
+    with the account) instead of a keyring key, which would void every code when that key left the keyring;
+    an address change to a taken address answers like any other and emails its owner (E11), and the audit
+    log's username filter tells an app's admins nothing about unknown usernames; wrong authenticator codes no
+    longer lock out recovery codes (their own limit, 20) or security keys (no limit: they cannot be
+    guessed); HSTS over HTTPS; external databases `verify-full` by default with `database.external.caSecret`,
+    and every connection-string value quoted; common passwords and the username refused as passwords
+    everywhere a password is chosen, `ADMIN_INITIAL_PASSWORD` included while it is still to be used.
   - **To 1.x (owner):** hosted app logos, alerts for new devices and new administrators; a sign-up switch is
     already there as "sign-up approval or closed modes" (open sign-up is a hard requirement).
 - **After tagging,** `00001_init.sql` is frozen and the compatibility rules apply. Until then nothing is deployed, so removed or renamed settings are simply dropped: no warnings or refusals for legacy options.
@@ -452,3 +464,4 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
   dot), revocation by `client_id` alone, CORS on the OIDC endpoints for registered redirect origins, and up to
   10 back-channel logout URIs per app. Moved from 1.x into 1.0 so the schema needs no migration.
 - 2026-11-21: 0.6 built: requirement coverage enforced by a test, the gaps filled, the suite four times faster. UI browser tests stay out of the repository (owner).
+- 2026-11-30: the second security review reverses the 2026-11-19 choice of one timestamp: confirming it's you in the account area moves its own `session.confirmed_at`, and the OIDC `auth_time` moves only with a sign-in, so apps asking for a fresh sign-in get one.

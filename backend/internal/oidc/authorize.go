@@ -55,6 +55,12 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 		return req, &authError{code, desc, true}
 	}
 
+	// state comes back to the app and nonce is stored with the code and put into the ID token: neither needs
+	// to be long, and unbounded they would let anyone fill the database with codes of a megabyte each.
+	if len(req.State) > maxParamLen || len(req.Nonce) > maxParamLen {
+		req.State = "" // not echoed back at that length
+		return fail("invalid_request", "state and nonce may be up to 512 characters")
+	}
 	if v := q.Get("max_age"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
@@ -118,6 +124,9 @@ func refuseAuthRequest(w http.ResponseWriter, r *http.Request, req *authRequest,
 	slog.Info("refused an authorization request", "error", aerr.Code, "reason", aerr.Description, "client_id", clientID)
 	web.Error(w, web.BrokenLink)
 }
+
+// maxParamLen is the longest state or nonce accepted.
+const maxParamLen = 512
 
 // loginAfterParam marks a request that Guardian sent to the sign-in page (for a fresh sign-in: prompt=login,
 // or max_age exceeded). It holds when that was, in Unix milliseconds, sealed so that nobody can add it by

@@ -28,12 +28,13 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
 | `guardian_app_access_denied_total` | `app` | Sign-ins to an app refused because the account is in none of its groups. |
 | `guardian_tokens_issued_total` | `app`, `grant`: authorization_code, refresh_token, client_credentials | Tokens issued. Refreshes are the steady load: one per signed-in user per app per token lifetime. |
 | `guardian_token_refusals_total` | `app`, `grant` (also `other`), `reason` (below) | Token requests answered without tokens. |
-| `guardian_rate_limited_total` | `endpoint`: login, register, reauth, mfa, mail, forgot, honeypot, group_request | Requests refused by a rate limiter, and honeypot hits (bots). |
+| `guardian_rate_limited_total` | `endpoint`: login, register, reauth, mfa, mail, forgot, honeypot, group_request, busy | Requests refused by a rate limiter, and honeypot hits (bots). `busy` is a sign-in refused because too many passwords were already waiting to be checked. |
 | `guardian_csrf_refusals_total` | `check`: form, origin | Requests refused as possibly cross-site (below). |
 | `guardian_passkey_clone_warnings_total` | none | Security key uses refused because the key may have been copied (below). |
 | `guardian_pow_checks_total` | `form`: signup, forgot, login, api_signup. `result`: passed, missing, invalid | Proof-of-work answers checked (below). |
 | `guardian_signups_total` | `result`: awaiting_email, confirmed, active | Self-service sign-ups (below). |
 | `guardian_mail_sent_total` | `result`: sent, failed, dropped | Emails: sent, given up after retries, or dropped because the queue was full. |
+| `guardian_backchannel_logouts_total` | `result`: sent, failed, dropped | Back-channel logout notices to apps: delivered, given up after 3 retries, or dropped because the queue was full. |
 | `guardian_http_requests_total` | `listener`, `route` (pattern), `method` (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, other), `code` | Every HTTP request. |
 | `guardian_http_request_duration_seconds` | `listener`, `route`, `method` | Request latency (histogram). |
 
@@ -51,7 +52,11 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
   - `refresh_token_reused`: an app without a secret sent a refresh token that was replaced longer ago than
     `REFRESH_REUSE_GRACE`, so two parties held it and its sign-in's tokens were ended (audited as
     `token.reuse_detected`);
-  - `bad_code`: an authorization code that is wrong, expired or already used;
+  - `bad_code`: an authorization code that is wrong or expired;
+  - `code_reused`: an authorization code that was already redeemed came back, so someone else had it; the
+    refresh tokens it gave were revoked (audited as `token.code_reuse_detected`);
+  - `mfa_required`: the app now requires two-factor and the sign-in did not pass it;
+  - `consent_withdrawn`: an app that is not first-party, and the person no longer agrees to it;
   - `pkce_failed`: the code verifier did not match;
   - `grant_not_allowed`: a grant the app may not use;
   - `public_client`: an app without a secret asked for a token of its own;
@@ -125,6 +130,7 @@ many are signed in", use `guardian_sessions`; for "how many use this app", use `
 
 Per replica, not from the database:
 - `guardian_mail_queue_depth`: emails waiting in that replica's queue; at 256 new ones are dropped.
+- `guardian_backchannel_logout_queue_depth`: back-channel logout notices waiting; at 1024 new ones are dropped.
 - `guardian_build_info{version}`: always 1.
 - `guardian_db_*`: the connection pool.
 - `go_*` and `process_*`: the runtime.

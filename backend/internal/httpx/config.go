@@ -3,6 +3,9 @@
 package httpx
 
 import (
+	"log/slog"
+	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -25,6 +28,8 @@ var (
 	// trustedProxyHops is how many reverse proxies (ingress, load balancer) in front of Guardian append to
 	// X-Forwarded-For. 0 = ignore the header and use the TCP peer address.
 	trustedProxyHops int
+	// trustedProxies are the peers whose X-Forwarded-For counts; empty trusts every peer.
+	trustedProxies []netip.Prefix
 
 	// allowedOrigins are the browser origins allowed to send state-changing requests to /api.
 	allowedOrigins = map[string]bool{}
@@ -36,6 +41,11 @@ func Configure(cfg config.Config) {
 	SessionIdleTimeout = cfg.SessionIdleTimeout
 	SessionMaxLifetime = cfg.SessionMaxLifetime
 	trustedProxyHops = cfg.TrustedProxyHops
+	trustedProxies = cfg.TrustedProxies
+	if trustedProxyHops > 0 && len(trustedProxies) == 0 {
+		slog.Warn("TRUSTED_PROXY_HOPS is set without TRUSTED_PROXY_CIDRS: X-Forwarded-For is believed from any " +
+			"peer, so anything that reaches Guardian directly can choose the address its rate limits count")
+	}
 
 	allowedOrigins = map[string]bool{Issuer: true}
 	for _, o := range cfg.AllowedOrigins {
@@ -49,4 +59,16 @@ func Configure(cfg config.Config) {
 		sessionCookieName = "__Host-guardian_session"
 		csrfCookieName = "__Host-guardian_csrf"
 	}
+}
+
+// HSTS tells browsers to reach Guardian only over HTTPS for a year (Strict-Transport-Security), when the
+// issuer is https://, so a network attacker cannot strip TLS from a later visit. Without includeSubDomains:
+// other hosts under the same domain are not Guardian's to decide.
+func HSTS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if secureCookies {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
 }

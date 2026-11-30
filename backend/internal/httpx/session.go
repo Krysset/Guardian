@@ -14,10 +14,10 @@ import (
 type contextKey string
 
 const (
-	ctxAccountID contextKey = "account_id"
-	ctxSessionID contextKey = "session_id"
-	ctxAuthTime  contextKey = "auth_time"
-	ctxAMR       contextKey = "amr"
+	ctxAccountID   contextKey = "account_id"
+	ctxSessionID   contextKey = "session_id"
+	ctxConfirmedAt contextKey = "confirmed_at"
+	ctxAMR         contextKey = "amr"
 )
 
 // ReauthWindow is how long after signing in, or confirming who they are again, a user may make protected
@@ -142,15 +142,16 @@ func Authenticate(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), ctxAccountID, sess.AccountID)
 		ctx = context.WithValue(ctx, ctxSessionID, sess.ID)
-		ctx = context.WithValue(ctx, ctxAuthTime, sess.AuthTime)
+		ctx = context.WithValue(ctx, ctxConfirmedAt, sess.ConfirmedAt)
 		ctx = context.WithValue(ctx, ctxAMR, sess.AMR)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// RecentlyAuthenticated reports whether the request's session proved who its user is within ReauthWindow.
+// RecentlyAuthenticated reports whether the request's session confirmed it's its user (a sign-in or
+// POST /me/reauth) within ReauthWindow.
 func RecentlyAuthenticated(r *http.Request) bool {
-	t, ok := r.Context().Value(ctxAuthTime).(time.Time)
+	t, ok := r.Context().Value(ctxConfirmedAt).(time.Time)
 	return ok && time.Since(t) < ReauthWindow
 }
 

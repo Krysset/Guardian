@@ -128,9 +128,18 @@ func NormalizeRecoveryCode(code string) string {
 	return strings.NewReplacer("i", "1", "l", "1", "o", "0", "u", "v").Replace(code)
 }
 
-// HashRecoveryCode is what is stored for a recovery code. The account id makes equal codes of two accounts
-// hash differently.
+// HashRecoveryCode is what is stored for a recovery code: argon2id, salted with the account id, so equal
+// codes of two accounts hash differently. A code has only 40 bits, which a plain hash would give up to
+// anyone holding a copy of the database within hours; argon2id makes each guess cost what a password
+// guess costs. The parameters are fixed (changing them would void every stored code), and each hash takes
+// a hashing slot like a password (deriveKey).
 func HashRecoveryCode(accountID, code string) string {
-	sum := sha256.Sum256([]byte(accountID + ":" + NormalizeRecoveryCode(code)))
-	return hex.EncodeToString(sum[:])
+	salt := sha256.Sum256([]byte("guardian-recovery-code:" + accountID))
+	key := deriveKey(NormalizeRecoveryCode(code), salt[:16], recoveryIterations, recoveryMemoryKiB, 1, 32)
+	return hex.EncodeToString(key)
 }
+
+// Fixed argon2id parameters of recovery codes. Only UseCheapHashesInTests lowers the memory.
+const recoveryIterations = 2
+
+var recoveryMemoryKiB uint32 = 19 * 1024

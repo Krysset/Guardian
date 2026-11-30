@@ -86,6 +86,7 @@ Sent only to accounts with a confirmed address (except E1, which confirms it).
 | E8 Your request to join was decided | A33 | 1.0 |
 | E9 You already have an account (sign-up with a taken address) | V3 | 1.0 |
 | E10 Daily summary | U21 | 1.0 |
+| E11 Someone tried to use your address (an address change to a taken address) | U9 | 1.0 |
 
 ## What each page contains
 
@@ -504,6 +505,9 @@ user. It holds no other personal data.
   sign-in and forgot-password.
 - **E10 Daily summary:** one line per notification waiting since the last summary, each linking to its page;
   the footer links to AC9.
+- **E11 Someone tried to use your address:** instead of E1 when someone changes their address to one that
+  belongs to another account; the account area answers the same either way, so it never tells whose address
+  is in use. Nothing changes; it says what to do if it was them.
 
 ### What the API still lacks for these pages
 

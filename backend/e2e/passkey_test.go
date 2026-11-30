@@ -223,7 +223,7 @@ func TestE2EKeysConfirmItsYouAndFollowTheRemovalRules(t *testing.T) {
 	keyID := str(br.call("GET", "/api/v1/me", nil, 200)["mfa"].(map[string]any)["security_keys"].([]any)[0].(map[string]any)["id"])
 
 	// Confirm it's you with the key.
-	testutil.Exec(t, `UPDATE session SET auth_time = now() - interval '10 minutes' WHERE account_id = $1`, admin.ID)
+	testutil.Exec(t, `UPDATE session SET auth_time = now() - interval '10 minutes', confirmed_at = now() - interval '10 minutes' WHERE account_id = $1`, admin.ID)
 	br.call("PATCH", "/api/v1/me/mfa/keys/"+keyID, map[string]any{"name": "Slate"}, 200)
 	br.call("DELETE", "/api/v1/me/mfa/totp", nil, 403) // reauth_required
 	begun := br.call("POST", "/api/v1/me/reauth/key", nil, 200)

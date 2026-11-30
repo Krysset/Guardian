@@ -109,6 +109,10 @@ func TestE2EAppAdminsManageTheirOwnApps(t *testing.T) {
 	}
 	br.call("GET", "/api/v1/audit", nil, 403)
 	br.call("GET", "/api/v1/audit?app="+other.ID, nil, 403)
+	// The username filter tells them nothing about accounts: an unknown one is simply empty.
+	if n := len(items(t, br.call("GET", "/api/v1/audit?app="+wiki.ID+"&username=no-such-person", nil, 200))); n != 0 {
+		t.Errorf("an unknown username gave %d entries", n)
+	}
 
 	// What stays with Guardian admins.
 	br.call("DELETE", "/api/v1/apps/"+wiki.ID, nil, 403)

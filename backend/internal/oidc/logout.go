@@ -2,6 +2,9 @@ package oidc
 
 import (
 	"log/slog"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"net/http"
 	"net/url"
 	"time"
@@ -80,7 +83,7 @@ func performLogout(w http.ResponseWriter, r *http.Request, sess db.Session) {
 	}
 	httpx.ClearSessionCookie(w)
 	for _, t := range targets {
-		go sendBackchannelLogout(t, sess.AccountID, sess.ID)
+		enqueueLogout(logoutJob{target: t, accountID: sess.AccountID, sessionID: sess.ID})
 	}
 	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(targets)})
 }
@@ -130,43 +133,102 @@ func logoutSubmit(w http.ResponseWriter, r *http.Request) {
 	finishLogout(w, r, redirectURI, r.PostFormValue("state"))
 }
 
-// SendLogoutNotices sends each back-channel logout in the background.
-func SendLogoutNotices(notices []db.LogoutNotice) {
-	for _, n := range notices {
-		go sendBackchannelLogout(n.LogoutTarget, n.AccountID, n.SessionID)
+// Back-channel logouts go through a bounded queue served by a few workers, so a burst (an account with
+// many sessions signing out everywhere, a member removed from a group linked to many apps) cannot start an
+// unbounded number of goroutines and outgoing requests. A failed delivery is tried again after a delay, on a
+// timer, without holding a worker. Delivery is best effort and does not survive a restart: the next refresh
+// is the safety net.
+const (
+	logoutQueueSize = 1024
+	logoutWorkers   = 8
+)
+
+var logoutRetryDelays = []time.Duration{2 * time.Second, 8 * time.Second, 18 * time.Second}
+
+type logoutJob struct {
+	target               db.LogoutTarget
+	accountID, sessionID string
+	token                string // signed at the first attempt, the same for retries
+	attempt              int
+}
+
+var (
+	logoutQueue = make(chan logoutJob, logoutQueueSize)
+	logoutsSent = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "guardian", Name: "backchannel_logouts_total",
+		Help: "Back-channel logouts: sent (the app answered 2xx), failed (after retries) or dropped (the queue was full).",
+	}, []string{"result"})
+	logoutQueueDepth = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "guardian", Name: "backchannel_logout_queue_depth",
+		Help: "Back-channel logouts waiting in this replica's queue; at 1024 new ones are dropped.",
+	}, func() float64 { return float64(len(logoutQueue)) })
+)
+
+func init() {
+	for _, r := range []string{"sent", "failed", "dropped"} {
+		logoutsSent.WithLabelValues(r)
+	}
+	for i := 0; i < logoutWorkers; i++ {
+		go func() {
+			for j := range logoutQueue {
+				sendBackchannelLogout(j)
+			}
+		}()
 	}
 }
 
-// sendBackchannelLogout implements OpenID Connect Back-Channel Logout 1.0: a signed logout_token
-// is POSTed server-to-server to the app, which then ends its own session for that sid/sub.
-// Delivery is best-effort with retries; it does not survive a Guardian restart.
-func sendBackchannelLogout(t db.LogoutTarget, accountID, sessionID string) {
-	jti, _ := auth.RandomToken(16)
-	now := time.Now()
-	token, err := signingKeys.Sign(t.SigningAlg, jwt.MapClaims{
-		"iss": httpx.Issuer, "aud": t.ClientID, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "jti": jti,
-		"sub": accountID, "sid": sessionID,
-		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
-	}, "logout+jwt")
-	if err != nil {
-		slog.Error("failed to sign a logout token", "error", err)
+func enqueueLogout(j logoutJob) {
+	select {
+	case logoutQueue <- j:
+	default:
+		logoutsSent.WithLabelValues("dropped").Inc()
+		slog.Warn("the back-channel logout queue is full; a logout was dropped")
+	}
+}
+
+// SendLogoutNotices queues each back-channel logout.
+func SendLogoutNotices(notices []db.LogoutNotice) {
+	for _, n := range notices {
+		enqueueLogout(logoutJob{target: n.LogoutTarget, accountID: n.AccountID, sessionID: n.SessionID})
+	}
+}
+
+// sendBackchannelLogout implements OpenID Connect Back-Channel Logout 1.0: a signed logout_token is POSTed
+// server-to-server to the app, which then ends its own session for that sid/sub.
+func sendBackchannelLogout(j logoutJob) {
+	t := j.target
+	if j.token == "" {
+		jti, _ := auth.RandomToken(16)
+		now := time.Now()
+		token, err := signingKeys.Sign(t.SigningAlg, jwt.MapClaims{
+			"iss": httpx.Issuer, "aud": t.ClientID, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "jti": jti,
+			"sub": j.accountID, "sid": j.sessionID,
+			"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+		}, "logout+jwt")
+		if err != nil {
+			slog.Error("failed to sign a logout token", "error", err)
+			return
+		}
+		j.token = token
+	}
+	resp, err := logoutClient.PostForm(t.URI, url.Values{"logout_token": {j.token}})
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			logoutsSent.WithLabelValues("sent").Inc()
+			return
+		}
+	}
+	if j.attempt == len(logoutRetryDelays) {
+		logoutsSent.WithLabelValues("failed").Inc()
+		slog.Warn("back-channel logout failed after retries", "uri", t.URI)
 		return
 	}
-	client := &http.Client{
-		Timeout:       5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	for attempt := 0; attempt < 4; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt*attempt*2) * time.Second)
-		}
-		resp, err := client.PostForm(t.URI, url.Values{"logout_token": {token}})
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return
-			}
-		}
-	}
-	slog.Warn("back-channel logout failed after retries", "uri", t.URI)
+	j.attempt++
+	time.AfterFunc(logoutRetryDelays[j.attempt-1], func() { enqueueLogout(j) })
+}
+
+var logoutClient = &http.Client{
+	Timeout:       5 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }

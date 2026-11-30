@@ -117,10 +117,15 @@ someone else.
 
 Refresh before the access token expires: `grant_type=refresh_token` with your client credentials.
 
-Every refresh is checked against live data: the user's session, the account, your app, the access rule and
-the user's groups. So **group changes, logout and disabled accounts reach your app at its next refresh**,
-within `access_token_ttl_seconds`. Each refresh returns a new access token and a new ID token with the
-current groups and profile.
+Every refresh is checked against live data: the user's session, the account, your app, the access rule,
+"Require two-factor", the user's groups, and the scopes your app still has (and, unless it is first-party,
+that the user still agrees to). So **group changes, logout, disabled accounts and changes to your app reach
+it at its next refresh**, within `access_token_ttl_seconds`. Each refresh returns a new access token and a
+new ID token with the current groups and profile; `scope` in the answer says which scopes it covers, which
+can be fewer than at sign-in.
+
+An authorization code works once. If it comes back after it was redeemed, someone else has it: Guardian
+revokes the refresh token it gave (and, without a secret, the whole chain) and answers `400 invalid_grant`.
 
 How to react to a failed refresh:
 
@@ -139,7 +144,8 @@ sent is replaced:
   iOS, for example).
 - If the answer is lost, **retry at once with the old one**: for `REFRESH_REUSE_GRACE` (30 seconds by default)
   it gives back the same new token. Two refreshes at once, say an app and its widget, get the same one too.
-- An old one used after that means someone else has a copy: Guardian ends every token of that sign-in, yours
+- An old one used after that, however much later while the user's Guardian session lasts, means someone
+  else has a copy: Guardian ends every token of that sign-in, yours
   included, and answers `400 invalid_grant`. Sign the user in again. They notice, which is the point.
 - The chain never outlives the user's Guardian session, and logout, disabling and group changes end it at the
   next refresh as above.

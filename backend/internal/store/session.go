@@ -24,15 +24,15 @@ func CreateSession(accountID, sessionHash, ip, userAgent string, maxLifetime tim
 	err := GetDatabaseConnection().QueryRow(
 		`INSERT INTO session (session_hash, account_id, ip_address, user_agent, expires_at, amr)
 		 VALUES ($1, $2, NULLIF($3, '')::inet, NULLIF($4, ''), $5, $6)
-		 RETURNING id, auth_time, amr, expires_at, last_seen_at`,
+		 RETURNING id, auth_time, confirmed_at, amr, expires_at, last_seen_at`,
 		sessionHash, accountID, ip, userAgent, time.Now().Add(maxLifetime), strArray(amr)).
-		Scan(&s.ID, &s.AuthTime, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt)
+		Scan(&s.ID, &s.AuthTime, &s.ConfirmedAt, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt)
 	return s, err
 }
 
 // liveSession is the one definition of "this session can still be used": not revoked, before its
 // absolute end, used within the idle timeout ($2, in seconds), and its account is active.
-const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.amr, s.expires_at, s.last_seen_at, a.must_change_password
+const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.confirmed_at, s.amr, s.expires_at, s.last_seen_at, a.must_change_password
 	FROM session s JOIN account a ON a.id = s.account_id
 	WHERE %s = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
 	  AND s.last_seen_at > now() - make_interval(secs => $2)
@@ -41,7 +41,7 @@ const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.amr, s.expires_at
 func loadLiveSession(column, value string, idleTimeout time.Duration) (Session, error) {
 	var s Session
 	err := GetDatabaseConnection().QueryRow(fmt.Sprintf(liveSession, column), value, idleTimeout.Seconds()).
-		Scan(&s.ID, &s.AccountID, &s.AuthTime, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt, &s.MustChangePassword)
+		Scan(&s.ID, &s.AccountID, &s.AuthTime, &s.ConfirmedAt, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt, &s.MustChangePassword)
 	if err != nil {
 		return Session{}, err
 	}
@@ -156,12 +156,13 @@ func Audit(eventType, accountID, appID, ip string, meta map[string]any) {
 	}
 }
 
-// Reauthenticate records that the session's user has just proved who they are again: it moves the
-// session's auth_time (the OIDC auth_time) to now, which opens the window for protected changes.
+// Reauthenticate records that the session's user has just confirmed it's them in the management UI: it moves
+// the session's confirmed_at to now, which opens the window for protected changes. The OIDC auth_time stays:
+// that is a sign-in, and a code typed into the account area is not one.
 func Reauthenticate(sessionID string) (time.Time, error) {
 	var t time.Time
 	err := GetDatabaseConnection().QueryRow(
-		`UPDATE session SET auth_time = now() WHERE id = $1 AND revoked_at IS NULL RETURNING auth_time`, sessionID).Scan(&t)
+		`UPDATE session SET confirmed_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING confirmed_at`, sessionID).Scan(&t)
 	return t, err
 }
 
@@ -169,7 +170,8 @@ func Reauthenticate(sessionID string) (time.Time, error) {
 // the methods used now (which replace the old ones), and a new token, so the cookie changes with the sign-in.
 func RenewSessionSignIn(sessionID, tokenHash string, amr []string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`UPDATE session SET auth_time = now(), amr = $2, session_hash = $3 WHERE id = $1 AND revoked_at IS NULL`,
+		`UPDATE session SET auth_time = now(), confirmed_at = now(), amr = $2, session_hash = $3
+		 WHERE id = $1 AND revoked_at IS NULL`,
 		sessionID, strArray(amr), tokenHash)
 	return err
 }

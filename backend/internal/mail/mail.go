@@ -50,6 +50,10 @@ var _ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 // retryDelays are the waits between attempts. A failed email is given up after the last one.
 var retryDelays = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
 
+// workers send the queue in parallel, so one slow or failing message cannot hold back a password reset.
+// A message that fails waits for its retry on a timer, not in a worker.
+const workers = 4
+
 var (
 	mu     sync.RWMutex
 	sender Sender
@@ -74,7 +78,9 @@ func Configure(s Sender, info Site) {
 	}
 	if s != nil && queue == nil {
 		queue = make(chan Message, queueSize)
-		go work(queue)
+		for i := 0; i < workers; i++ {
+			go work(queue)
+		}
 	}
 }
 
@@ -109,17 +115,22 @@ func Enqueue(m Message) {
 	default:
 		inFlight.Done()
 		sent.WithLabelValues("dropped").Inc()
-		slog.Error("email queue is full; an email was dropped", "subject", m.Subject)
+		slog.Error("email queue is full; an email was dropped")
 	}
 }
 
 // inFlight counts the queued messages not yet sent or given up, for Wait.
 var inFlight sync.WaitGroup
 
+// queued is a message and how many times it was tried.
+type queued struct {
+	Message
+	attempt int
+}
+
 func work(q chan Message) {
 	for m := range q {
-		deliver(m)
-		inFlight.Done()
+		deliver(queued{Message: m})
 	}
 }
 
@@ -136,27 +147,28 @@ func Wait(ctx context.Context) error {
 	}
 }
 
-func deliver(m Message) {
-	for attempt := 0; ; attempt++ {
-		mu.RLock()
-		s := sender
-		mu.RUnlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := s.Send(ctx, m)
-		cancel()
-		if err == nil {
-			sent.WithLabelValues("sent").Inc()
-			return
-		}
-		if attempt == len(retryDelays) {
-			sent.WithLabelValues("failed").Inc()
-			// The recipient's address is personal data and stays out of the log, also when the mail
-			// server's answer repeats it.
-			slog.Error("an email could not be sent", "subject", m.Subject, "error", redact(err, m.To))
-			return
-		}
-		slog.Warn("sending an email failed; trying again", "subject", m.Subject, "error", redact(err, m.To), "attempt", attempt+1)
-		time.Sleep(retryDelays[attempt])
+// deliver sends one message once. A failure is tried again after its delay, on a timer, so the worker goes
+// on with the queue meanwhile. Nothing about the recipient reaches the log: not the address (also when the
+// mail server's answer repeats it), and not the subject, which can name people and groups.
+func deliver(m queued) {
+	mu.RLock()
+	s := sender
+	mu.RUnlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := s.Send(ctx, m.Message)
+	cancel()
+	switch {
+	case err == nil:
+		sent.WithLabelValues("sent").Inc()
+		inFlight.Done()
+	case m.attempt == len(retryDelays):
+		sent.WithLabelValues("failed").Inc()
+		slog.Error("an email could not be sent", "error", redact(err, m.To))
+		inFlight.Done()
+	default:
+		slog.Warn("sending an email failed; trying again", "error", redact(err, m.To), "attempt", m.attempt+1)
+		m.attempt++
+		time.AfterFunc(retryDelays[m.attempt-1], func() { deliver(m) })
 	}
 }
 
@@ -213,6 +225,18 @@ func (c *Capture) WaitFor(to, subject string) (Message, bool) {
 		}
 		if time.Now().After(deadline) {
 			return Message{}, false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// WaitCount waits up to two seconds until at least n messages were sent, and returns them all. Sending is
+// asynchronous (the queue's workers), so tests that count emails wait for them.
+func (c *Capture) WaitCount(n int) []Message {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if msgs := c.Messages(); len(msgs) >= n || time.Now().After(deadline) {
+			return msgs
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

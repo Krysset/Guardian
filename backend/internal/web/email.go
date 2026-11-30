@@ -43,15 +43,12 @@ func SendConfirmation(acct db.Account, address string, signup bool, browser, ret
 	} else if !allowed {
 		return ErrTooManyMails
 	}
-	if signup {
-		// The sign-up page must not tell whose address is in use, so it looks the same; the address's owner
-		// gets E9 instead of a link that could never work.
-		if used, err := db.EmailInUse(address); err != nil {
-			return err
-		} else if used {
-			mail.Enqueue(mail.AddressHasAccount(address, httpx.Issuer+"/login", httpx.Issuer+"/forgot"))
-			return nil
-		}
+	// Neither sign-up nor an address change tells whether an address is in use, so both look the same
+	// either way: the link is made (so the address shows as waiting), but the address's owner gets E9 or E11
+	// instead of it. Nobody ever sees that link, and it could not confirm a taken address anyway.
+	used, err := db.EmailInUse(address)
+	if err != nil {
+		return err
 	}
 	token, err := auth.RandomToken(32)
 	if err != nil {
@@ -61,6 +58,14 @@ func SendConfirmation(acct db.Account, address string, signup bool, browser, ret
 		db.TokenMetadata{Email: address, Signup: signup, Browser: browser, ReturnTo: returnTo})
 	if err != nil {
 		return err
+	}
+	if used && signup {
+		mail.Enqueue(mail.AddressHasAccount(address, httpx.Issuer+"/login", httpx.Issuer+"/forgot"))
+		return nil
+	}
+	if used {
+		mail.Enqueue(mail.AddressAddedElsewhere(address))
+		return nil
 	}
 	mail.Enqueue(mail.ConfirmAddress(address, httpx.Issuer+"/confirm?token="+token, t.ExpiresAt, acct.Zoneinfo, signup))
 	return nil
@@ -380,8 +385,8 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password, password2 := r.PostFormValue("password"), r.PostFormValue("password2")
-	if !ValidPassword(password) {
-		page.FieldErrors["password"] = "Use at least 10 characters."
+	if msg := PasswordProblem(password, ""); msg != "" {
+		page.FieldErrors["password"] = msg
 	} else if password != password2 {
 		page.FieldErrors["password2"] = "The passwords don't match."
 	}

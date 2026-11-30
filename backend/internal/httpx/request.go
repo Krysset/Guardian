@@ -3,6 +3,7 @@ package httpx
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,7 +14,7 @@ import (
 // with TRUSTED_PROXY_HOPS=n the address is taken n entries from the RIGHT of X-Forwarded-For (the entries
 // appended by your own proxies; anything further left is client-supplied and spoofable).
 func ClientIP(r *http.Request) string {
-	if trustedProxyHops > 0 {
+	if trustedProxyHops > 0 && fromTrustedProxy(r) {
 		parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 		if n := len(parts); n >= trustedProxyHops {
 			if ip := net.ParseIP(strings.TrimSpace(parts[n-trustedProxyHops])); ip != nil {
@@ -26,6 +27,29 @@ func ClientIP(r *http.Request) string {
 		return ""
 	}
 	return host
+}
+
+// fromTrustedProxy reports whether the request's TCP peer is one of TRUSTED_PROXY_CIDRS (or any peer when
+// the list is empty).
+func fromTrustedProxy(r *http.Request) bool {
+	if len(trustedProxies) == 0 {
+		return true
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range trustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // LimitAddress is the address rate limits count under: an IPv4 address as it is, and an IPv6 address as

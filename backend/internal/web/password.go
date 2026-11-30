@@ -58,8 +58,8 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password, password2 := r.PostFormValue("password"), r.PostFormValue("password2")
-	if !ValidPassword(password) {
-		page.FieldErrors["password"] = "Use at least 10 characters."
+	if msg := PasswordProblem(password, acct.Username); msg != "" {
+		page.FieldErrors["password"] = msg
 	} else if password != password2 {
 		page.FieldErrors["password2"] = "The passwords don't match."
 	} else if hash, err := db.GetPasswordHash(acct.ID); err == nil && hash != "" && auth.VerifyPassword(password, hash) {

@@ -11,6 +11,9 @@ data:
   PUBLIC_ADDR: ":3001"
   INTERNAL_ADDR: ":3002"
   TRUSTED_PROXY_HOPS: {{ .Values.trustedProxyHops | quote }}
+  {{- with .Values.trustedProxies }}
+  TRUSTED_PROXY_CIDRS: {{ join "," . | quote }}
+  {{- end }}
   LOG_FORMAT: {{ .Values.config.logFormat | quote }}
   LOG_LEVEL: {{ .Values.config.logLevel | quote }}
   {{- with .Values.config.sessionIdleTimeout }}
@@ -71,6 +74,9 @@ data:
   DB_USER: {{ .Values.database.external.user | quote }}
   DB_NAME: {{ .Values.database.external.name | quote }}
   DB_SSLMODE: {{ .Values.database.external.sslMode | quote }}
+  {{- if include "guardian.dbCA" . }}
+  DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
+  {{- end }}
   {{- end }}
   {{- range $name, $value := .Values.config.extraEnv }}
   {{ $name }}: {{ $value | quote }}

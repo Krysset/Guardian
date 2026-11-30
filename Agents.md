@@ -142,6 +142,27 @@ current: they are the hand-off between sessions.
   `store.RenewSessionSignIn`) or ends another's (`endSession`); logout hint needs `sid` = session; email
   `confirmPage` (GET, button, template confirm.html) and `confirmSubmit` (POST), `/confirm?token=` allowed in
   `SafeReturnTo`. e2e helpers `b.confirm(link)` and `b.continueNative(v)` (authorizeCallback presses Continue).
+  Batch 3 done: `config.TrustedProxies` (`TRUSTED_PROXY_CIDRS`, chart `trustedProxies`) checked in
+  `httpx.ClientIP`; `auth.Busy()` (maxWaitingHashes 32) → 503 in login, `web.ErrBusy` in CreateAccount;
+  `oidc/logout.go` `logoutQueue` + 8 workers, `enqueueLogout`, retries via AfterFunc; `mail` 4 workers,
+  retries via AfterFunc; `maxParamLen` 512 for state/nonce; `MaxHeaderBytes` 64 KiB; `oidc.CORSCacheFor`
+  (0 in e2e).
+  Batch 4 done: `session.confirmed_at` (httpx `ctxConfirmedAt`, `RecentlyAuthenticated`) moved by sign-in,
+  renewal and `Reauthenticate`; `auth_time` only by sign-in/renewal; `StepUpSession` moves neither.
+  `authorization_code.refresh_family` set in `ConsumeAuthCode`; a used code again → `ErrCodeReused` and its
+  family revoked (`token.code_reuse_detected`). `SaveRefreshToken(hash, family, ...)` ("" = own family).
+  `issueTokens(..., newRefreshFamily, refreshToken)` checks require_mfa and `liveScopes` (app scopes ∩
+  consent unless first-party; no openid → `consent_withdrawn`). Replaced tokens deleted only once their
+  session is revoked or expired. Tests: `e2e/tokens_test.go`; e2e `ageSessions` ages both times.
+  Batch 5 done: export hides others' IPs; `auth.HashRecoveryCode` = argon2id (fixed params, salt from
+  account id, through `deriveKey`); `typedOneOf` compares normalised codes; `SendConfirmation` always makes
+  the token and sends E9/E11 (`mail.AddressAddedElsewhere`) for taken addresses, `same_email` 409; audit
+  `?username=` unknown → empty for app admins; `VerifyKey` unlimited, recovery codes own limit
+  (`mfa-recovery:account:`, 20); `httpx.HSTS`; `DB_SSLROOTCERT`, `quoteDSN` quotes everything, chart
+  `database.external.caSecret/caKey`, default `verify-full`; `auth.CommonPassword` (list in
+  `common_passwords.txt`), `web.PasswordProblem(p, username)` replaces ValidPassword, api
+  `passwordRefused`; `BootstrapAdmin` checks while `db.AdminPasswordUnset`. `mail.Capture.WaitCount`.
+  Next: separate-agent re-review before the 1.0 tag.
 - **Logs:** `e2e/logs_test.go` fails the e2e run when the server logs an email or IP address. Keep logs to
   ids and fixed words.
 - **Metrics rule:** labels only from fixed sets (outcome, method, reason, route pattern, app *name*; unknown

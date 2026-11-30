@@ -134,7 +134,7 @@ func TestRevokeSessionEndsEverythingUnderIt(t *testing.T) {
 	db.TrackSessionApp(sess.ID, noHook.ID)
 
 	refresh := auth.HashToken("refresh-1")
-	if err := db.SaveRefreshToken(refresh, withHook.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
+	if err := db.SaveRefreshToken(refresh, "", withHook.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -193,7 +193,7 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 		got.Nonce != "nonce-1" || got.CodeChallenge != "challenge-1" || len(got.Scopes) != 2 {
 		t.Fatalf("stored code did not round-trip: %+v", got)
 	}
-	if _, err := db.ConsumeAuthCode(auth.HashToken("code-1")); !errors.Is(err, db.ErrInvalidGrant) {
+	if again, err := db.ConsumeAuthCode(auth.HashToken("code-1")); !errors.Is(err, db.ErrCodeReused) || again.AccountID != acct.ID {
 		t.Errorf("second redemption: %v", err)
 	}
 	if _, err := db.ConsumeAuthCode(auth.HashToken("never-issued")); !errors.Is(err, db.ErrInvalidGrant) {
@@ -251,7 +251,7 @@ func TestRefreshTokensAreStableAndBoundToTheirApp(t *testing.T) {
 	sess, _ := testutil.Session(t, acct.ID)
 	h := auth.HashToken("r1")
 
-	if err := db.SaveRefreshToken(h, app.ID, acct.ID, sess.ID, []string{"openid", "groups"}); err != nil {
+	if err := db.SaveRefreshToken(h, "", app.ID, acct.ID, sess.ID, []string{"openid", "groups"}); err != nil {
 		t.Fatal(err)
 	}
 	// using it does not use it up: it is the same token every time
@@ -281,7 +281,7 @@ func TestRevokingARefreshToken(t *testing.T) {
 	other, _ := testutil.CreateApp(t, "other", testutil.AppOptions{})
 	sess, _ := testutil.Session(t, acct.ID)
 	h := auth.HashToken("r1")
-	if err := db.SaveRefreshToken(h, app.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
+	if err := db.SaveRefreshToken(h, "", app.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
 		t.Fatal(err)
 	}
 	// another app cannot revoke it
@@ -310,7 +310,7 @@ func TestConcurrentUseOfOneRefreshTokenAllSucceeds(t *testing.T) {
 	app, _ := testutil.CreateApp(t, "billing", testutil.AppOptions{})
 	sess, _ := testutil.Session(t, acct.ID)
 	h := auth.HashToken("shared")
-	if err := db.SaveRefreshToken(h, app.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
+	if err := db.SaveRefreshToken(h, "", app.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
 		t.Fatal(err)
 	}
 	// several replicas of an app, or a retry after a lost answer, use the token at the same time
@@ -488,7 +488,7 @@ func TestSoftDeleteLocksTheAccountOutEverywhere(t *testing.T) {
 	sess, cookie := testutil.Session(t, acct.ID)
 	db.TrackSessionApp(sess.ID, hooked.ID)
 	db.TrackSessionApp(sess.ID, plain.ID)
-	if err := db.SaveRefreshToken(auth.HashToken("rt"), hooked.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
+	if err := db.SaveRefreshToken(auth.HashToken("rt"), "", hooked.ID, acct.ID, sess.ID, []string{"openid"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -981,10 +981,17 @@ func TestMaintenanceRemovesOnlyOldExpiredRows(t *testing.T) {
 	ancient, _ := db.CreateSession(acct.ID, auth.HashToken("ancient"), "", "ua", -31*24*time.Hour)
 	recentSession, _ := db.CreateSession(acct.ID, auth.HashToken("recent"), "", "ua", -24*time.Hour)
 	live, _ := db.CreateSession(acct.ID, auth.HashToken("live"), "", "ua", time.Hour)
-	db.SaveRefreshToken(auth.HashToken("rt-ancient"), app.ID, acct.ID, ancient.ID, []string{"openid"})
-	db.SaveRefreshToken(auth.HashToken("rt-revoked-long-ago"), app.ID, acct.ID, live.ID, []string{"openid"})
-	db.SaveRefreshToken(auth.HashToken("rt-live"), app.ID, acct.ID, live.ID, []string{"openid"})
+	db.SaveRefreshToken(auth.HashToken("rt-ancient"), "", app.ID, acct.ID, ancient.ID, []string{"openid"})
+	db.SaveRefreshToken(auth.HashToken("rt-revoked-long-ago"), "", app.ID, acct.ID, live.ID, []string{"openid"})
+	db.SaveRefreshToken(auth.HashToken("rt-live"), "", app.ID, acct.ID, live.ID, []string{"openid"})
 	testutil.Exec(t, `UPDATE refresh_token SET revoked_at = now() - interval '8 days' WHERE token_hash = $1`, auth.HashToken("rt-revoked-long-ago"))
+	// Replaced rotating tokens stay while their session lives, however old, so a late copy is still
+	// recognised; once the session has ended they go.
+	recentSessionToken := auth.HashToken("rt-replaced-of-ended-session")
+	db.SaveRefreshToken(auth.HashToken("rt-replaced-long-ago"), "", app.ID, acct.ID, live.ID, []string{"openid"})
+	db.SaveRefreshToken(recentSessionToken, "", app.ID, acct.ID, recentSession.ID, []string{"openid"})
+	testutil.Exec(t, `UPDATE refresh_token SET replaced_at = now() - interval '20 days' WHERE token_hash IN ($1, $2)`,
+		auth.HashToken("rt-replaced-long-ago"), recentSessionToken)
 	db.SaveAuthCode(auth.HashToken("old-code"), db.AuthCode{AppID: app.ID, AccountID: acct.ID, RedirectURI: "https://billing.test/callback",
 		Scopes: []string{"openid"}, AuthTime: time.Now()}, -48*time.Hour)
 	testutil.Exec(t, `INSERT INTO rate_limit (key, window_start, hits) VALUES ('old', now() - interval '2 days', 3), ('fresh', now(), 1)`)
@@ -1018,6 +1025,9 @@ func TestMaintenanceRemovesOnlyOldExpiredRows(t *testing.T) {
 	}
 	if rt("rt-revoked-long-ago") || !rt("rt-live") {
 		t.Error("refresh tokens were not cleaned correctly")
+	}
+	if !rt("rt-replaced-long-ago") || rt("rt-replaced-of-ended-session") {
+		t.Error("replaced refresh tokens must stay exactly while their session lives")
 	}
 	if !exists(`SELECT count(*) FROM account WHERE username = 'waiting'`) || exists(`SELECT count(*) FROM account WHERE username = 'abandoned'`) {
 		t.Error("abandoned sign-ups were not removed correctly")
@@ -1188,5 +1198,29 @@ func TestAuditEntriesAndOrphanedSingleAppGroupsGoAfterRetention(t *testing.T) {
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM user_group WHERE key IN ('recent-users', 'plain')`); n != 2 {
 		t.Error("a group within retention or a plain group was removed")
+	}
+}
+
+// Passing a second factor adds to the session's amr but is neither a sign-in nor confirming it's you:
+// auth_time and confirmed_at stay, so it cannot open the window for protected changes.
+//
+// Covers: U16
+func TestStepUpMovesNoTimes(t *testing.T) {
+	testutil.Reset(t)
+	acct := testutil.CreateAccount(t, "quinn")
+	sess, err := db.CreateSession(acct.ID, auth.HashToken("s"), "", "ua", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.Exec(t, `UPDATE session SET auth_time = now() - interval '1 hour', confirmed_at = now() - interval '1 hour' WHERE id = $1`, sess.ID)
+	if err := db.StepUpSession(sess.ID, "otp"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetLiveSession(sess.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(got.AuthTime) < 50*time.Minute || time.Since(got.ConfirmedAt) < 50*time.Minute || !slices.Contains(got.AMR, "otp") {
+		t.Errorf("after a step-up: auth_time %v, confirmed_at %v, amr %v", got.AuthTime, got.ConfirmedAt, got.AMR)
 	}
 }

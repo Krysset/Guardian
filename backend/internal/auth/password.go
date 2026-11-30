@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -28,6 +29,7 @@ var argonMemoryKiB uint32 = 64 * 1024
 // from each stored hash, so nothing else changes. Never call it outside tests.
 func UseCheapHashesInTests() {
 	argonMemoryKiB = 1024
+	recoveryMemoryKiB = 1024
 	dummyHash, _ = HashPassword("guardian-dummy-password")
 }
 
@@ -38,7 +40,21 @@ const maxConcurrentHashes = 4
 
 var hashSlots = make(chan struct{}, maxConcurrentHashes)
 
+// maxWaitingHashes is how many hashes may wait for a slot before the sign-in pages answer "busy" (Busy):
+// under a flood every request would otherwise queue here until it times out, and sign-ins for everyone
+// would stall. About two seconds of work per replica.
+const maxWaitingHashes = 32
+
+// hashesWaiting counts the hashes waiting for a slot or running.
+var hashesWaiting atomic.Int64
+
+// Busy reports whether so many password hashes are queued that a new sign-in, sign-up or password change
+// from an unauthenticated page should be refused for now (503) instead of waiting in line.
+func Busy() bool { return hashesWaiting.Load() >= maxConcurrentHashes+maxWaitingHashes }
+
 func deriveKey(password string, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) []byte {
+	hashesWaiting.Add(1)
+	defer hashesWaiting.Add(-1)
 	hashSlots <- struct{}{}
 	defer func() { <-hashSlots }()
 	return argon2.IDKey([]byte(password), salt, iterations, memory, threads, keyLen)

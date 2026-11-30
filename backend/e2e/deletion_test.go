@@ -128,6 +128,13 @@ func TestE2EDownloadMyData(t *testing.T) {
 			t.Errorf("the export contains %s", secret)
 		}
 	}
+	// What someone else did to the account is in it, without that person's address.
+	testutil.Exec(t, `INSERT INTO audit_log (event_type, actor_account_id, target_id, ip_address)
+		VALUES ('account.updated', NULL, $1, '203.0.113.77')`, acct.ID)
+	if body := readBody(t, br.get("/api/v1/me/export")); !strings.Contains(body, `"event_type":"account.updated"`) ||
+		strings.Contains(body, "203.0.113.77") {
+		t.Error("an entry by someone else is missing from the export, or carries their address")
+	}
 }
 
 // Covers: U15

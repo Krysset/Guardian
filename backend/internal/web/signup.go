@@ -74,8 +74,8 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 			page.FieldErrors["email"] = msg
 		}
 	}
-	if !ValidPassword(password) {
-		page.FieldErrors["password"] = "Use at least 10 characters."
+	if msg := PasswordProblem(password, username); msg != "" {
+		page.FieldErrors["password"] = msg
 	} else if password != password2 {
 		page.FieldErrors["password2"] = "The passwords don't match."
 	}
@@ -89,6 +89,10 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrUsernameTaken):
 		page.FieldErrors["username"] = "That username is taken."
 		show(http.StatusConflict)
+		return
+	case errors.Is(err, ErrBusy):
+		page.Error = "Too many people are signing up right now. Try again in a moment."
+		show(http.StatusServiceUnavailable)
 		return
 	case errors.Is(err, ErrTooManySignups):
 		page.Error = "Too many accounts were created from your network. Try again in an hour."

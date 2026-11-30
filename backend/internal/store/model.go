@@ -55,12 +55,16 @@ type Scope struct {
 }
 
 type Session struct {
-	ID         string
-	AccountID  string
-	AuthTime   time.Time
-	AMR        []string  // how the user proved who they are, for the OIDC amr claim
-	ExpiresAt  time.Time // absolute end of the session
-	LastSeenAt time.Time
+	ID        string
+	AccountID string
+	AuthTime  time.Time // the last full sign-in (the OIDC auth_time)
+	// ConfirmedAt is the last time the user confirmed it's them: a sign-in, or reauth in the management UI.
+	// It opens the window for protected changes. Reauth does not move AuthTime: apps asking for a fresh
+	// sign-in (max_age, prompt=login) get one, not a code typed into the account area.
+	ConfirmedAt time.Time
+	AMR         []string  // how the user proved who they are, for the OIDC amr claim
+	ExpiresAt   time.Time // absolute end of the session
+	LastSeenAt  time.Time
 	// MustChangePassword: the account has a temporary password, so it may do nothing else until it chooses one.
 	MustChangePassword bool
 }
@@ -74,6 +78,8 @@ type AuthCode struct {
 	Nonce         string
 	CodeChallenge string
 	AuthTime      time.Time
+	// RefreshFamily is set when the code is redeemed: the refresh tokens issued for it belong to this family.
+	RefreshFamily string
 }
 
 type RefreshToken struct {

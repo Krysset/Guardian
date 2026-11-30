@@ -47,6 +47,7 @@ const words: Record<string, string> = {
 	'authorize.denied': 'Refused by an app',
 	'token.revoked': 'App token revoked',
 	'token.reuse_detected': 'App sign-in ended: an old refresh token was used again',
+	'token.code_reuse_detected': 'App sign-in ended: a sign-in code was used again',
 	honeypot: 'Bot caught by the honeypot',
 	'app.created': 'App registered',
 	'app.updated': 'Settings changed',

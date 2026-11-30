@@ -67,6 +67,11 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, err := db.AccountIDByUsername(u)
+		if errors.Is(err, sql.ErrNoRows) && !admin {
+			// An app's admins learn nothing about accounts beyond their app's entries: an unknown username
+			// looks like one with no entries. Administrators can list accounts anyway, so they are told.
+			id, err = "00000000-0000-0000-0000-000000000000", nil
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			httpx.ErrorCode(w, http.StatusNotFound, "account_not_found", "No account has that username")
 			return

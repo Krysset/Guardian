@@ -161,9 +161,12 @@ func newServer(addr string, h http.Handler) *http.Server {
 		Addr:              addr,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		// Guardian's own URLs and cookies are short; 64 KiB leaves room for long authorization requests
+		// without letting each request hold a megabyte of headers.
+		MaxHeaderBytes: 64 << 10,
+		ReadTimeout:    30 * time.Second,
+		WriteTimeout:   30 * time.Second,
+		IdleTimeout:    120 * time.Second,
 	}
 }
 
@@ -171,7 +174,7 @@ func newServer(addr string, h http.Handler) *http.Server {
 func PublicRouter() http.Handler {
 	r := chi.NewRouter()
 	// No request logger on purpose: it would log authorization codes found in query strings.
-	r.Use(middleware.Recoverer, httpx.Metrics("public"))
+	r.Use(middleware.Recoverer, httpx.Metrics("public"), httpx.HSTS)
 	oidc.Mount(r) // /authorize /consent /token /revoke /userinfo /logout /jwks.json /.well-known/...
 	web.Mount(r)  // / /login /signup /password /static/
 	r.Mount("/api/v1", api.Router())
@@ -186,8 +189,22 @@ func InternalRouter() http.Handler {
 
 // BootstrapAdmin gives the seeded admin account its first password (the schema script can't hash one).
 // It uses the given password, or generates one and logs it once. It does nothing once the admin has a password.
+// A given password must follow the same rule as every other (web.PasswordProblem), but only while it is
+// still to be used: once the admin has a password, ADMIN_INITIAL_PASSWORD is ignored.
 func BootstrapAdmin(password string) error {
 	generated := false
+	if password != "" {
+		if msg := web.PasswordProblem(password, "admin"); msg != "" {
+			unset, err := db.AdminPasswordUnset()
+			if err != nil {
+				return err
+			}
+			if !unset {
+				return nil
+			}
+			return fmt.Errorf("ADMIN_INITIAL_PASSWORD cannot be the first admin's password: %s", msg)
+		}
+	}
 	if password == "" {
 		p, err := auth.RandomToken(18)
 		if err != nil {

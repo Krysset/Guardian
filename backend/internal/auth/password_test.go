@@ -165,3 +165,30 @@ func TestNewUUIDIsV4(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+// Busy turns on once more hashes wait than the slots and the queue allow, so the sign-in pages refuse new
+// work instead of queueing it until everything times out.
+func TestBusyWhenTheHashQueueIsFull(t *testing.T) {
+	if Busy() {
+		t.Fatal("busy with nothing queued")
+	}
+	hashesWaiting.Add(maxConcurrentHashes + maxWaitingHashes)
+	defer hashesWaiting.Add(-(maxConcurrentHashes + maxWaitingHashes))
+	if !Busy() {
+		t.Error("not busy with a full queue")
+	}
+}
+
+// Covers: V3
+func TestCommonPasswordsAreRecognised(t *testing.T) {
+	for _, p := range []string{"Password123", "QWERTYUIOP", "1234567890", "9876543210", "aaaaaaaaaaaa", "abcdefghijk", "alice-smith-1"} {
+		if !CommonPassword(p, "Alice-Smith-1") {
+			t.Errorf("%q passed as uncommon", p)
+		}
+	}
+	for _, p := range []string{"correct horse battery", "Tr0ub4dor&3x", "1234567890x"} {
+		if CommonPassword(p, "alice") {
+			t.Errorf("%q refused as common", p)
+		}
+	}
+}

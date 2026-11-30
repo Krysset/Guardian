@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,11 +22,17 @@ import (
 )
 
 // The username and password rules are shared with the sign-up page (package web).
-var (
-	usernameRule  = web.UsernameRule
-	passwordRule  = web.PasswordRule
-	validPassword = web.ValidPassword
-)
+var usernameRule = web.UsernameRule
+
+// passwordRefused answers 400 with why the password cannot be username's, and returns true, when it cannot
+// (web.PasswordProblem).
+func passwordRefused(w http.ResponseWriter, password, username string) bool {
+	if msg := web.PasswordProblem(password, username); msg != "" {
+		httpx.Error(w, http.StatusBadRequest, msg)
+		return true
+	}
+	return false
+}
 
 var validEmail = web.ValidEmail
 
@@ -71,6 +78,9 @@ func signup(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, web.ErrUsernameTaken):
 		httpx.Error(w, http.StatusConflict, err.Error())
+	case errors.Is(err, web.ErrBusy):
+		w.Header().Set("Retry-After", "5")
+		httpx.ErrorCode(w, http.StatusServiceUnavailable, "busy", err.Error())
 	case err != nil:
 		slog.Error("failed to create an account", "error", err)
 		httpx.Error(w, http.StatusInternalServerError, "Failed to create the account")
@@ -239,13 +249,12 @@ func changeMyEmail(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	if used, err := db.EmailInUse(req.Email); err != nil {
-		accountFail(w, err)
-		return
-	} else if used {
-		httpx.ErrorCode(w, http.StatusConflict, "email_in_use", "That email address is already in use")
+	if strings.EqualFold(req.Email, acct.Email) {
+		httpx.ErrorCode(w, http.StatusConflict, "same_email", "That is already your address")
 		return
 	}
+	// Whether another account has the address is not said here: SendConfirmation emails its owner instead
+	// (E11), and the answer is the same.
 	err = web.SendConfirmation(acct, req.Email, false, "", "")
 	if errors.Is(err, web.ErrTooManyMails) {
 		w.Header().Set("Retry-After", "3600")
@@ -311,10 +320,6 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 	if req.Key != nil {
 		_, err := web.VerifyKey(id, req.Key.Token, req.Key.Credential)
 		switch {
-		case errors.Is(err, web.ErrTooManyAttempts):
-			w.Header().Set("Retry-After", strconv.Itoa(int(reauthWindow.Seconds())))
-			httpx.ErrorCode(w, http.StatusTooManyRequests, "rate_limited", "Too many failed attempts. Try again in 15 minutes.")
-			return
 		case errors.Is(err, passkey.ErrExpired):
 			httpx.ErrorCode(w, http.StatusBadRequest, "setup_expired", "That took too long; try again")
 			return
@@ -372,14 +377,19 @@ func changeMyPassword(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	if !validPassword(req.NewPassword) {
-		httpx.Error(w, http.StatusBadRequest, passwordRule)
+	if passwordRefused(w, req.NewPassword, "") {
 		return
 	}
 	if !httpx.RequireReauth(w, r) {
 		return
 	}
 	id := httpx.AccountID(r)
+	if me, err := db.GetAccount(id); err != nil {
+		accountFail(w, err)
+		return
+	} else if passwordRefused(w, req.NewPassword, me.Username) {
+		return
+	}
 	newHash, err := auth.HashPassword(req.NewPassword)
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
@@ -454,8 +464,7 @@ func createAccount(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, usernameRule)
 		return
 	}
-	if !validPassword(req.Password) {
-		httpx.Error(w, http.StatusBadRequest, passwordRule)
+	if passwordRefused(w, req.Password, req.Username) {
 		return
 	}
 	if req.Email != "" && !validEmail(req.Email) {
@@ -567,8 +576,7 @@ func setAccountPassword(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	if !validPassword(req.NewPassword) {
-		httpx.Error(w, http.StatusBadRequest, passwordRule)
+	if passwordRefused(w, req.NewPassword, "") {
 		return
 	}
 	if !httpx.RequireReauth(w, r) {

@@ -21,19 +21,39 @@ func SaveAuthCode(codeHash string, c AuthCode, ttl time.Duration) error {
 	return err
 }
 
-// ConsumeAuthCode atomically marks a code used and returns it. A code can only ever be redeemed once.
+// ErrCodeReused: an authorization code came back after it was redeemed. The refresh tokens it gave were
+// revoked (RFC 6749 4.1.2): someone else had the code.
+var ErrCodeReused = errors.New("authorization code reused")
+
+// ConsumeAuthCode atomically marks a code used and returns it, with the refresh family its refresh tokens
+// are to join. A code can only ever be redeemed once. A code that was already redeemed revokes the refresh
+// tokens it gave and returns ErrCodeReused, with the code's app and account.
 func ConsumeAuthCode(codeHash string) (AuthCode, error) {
 	var c AuthCode
 	err := GetDatabaseConnection().QueryRow(
-		`UPDATE authorization_code SET used_at = now()
+		`UPDATE authorization_code SET used_at = now(), refresh_family = gen_random_uuid()
 		 WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()
 		 RETURNING app_id, account_id, COALESCE(session_id::text, ''), redirect_uri, scopes,
-		           COALESCE(nonce, ''), COALESCE(code_challenge, ''), auth_time`, codeHash).
-		Scan(&c.AppID, &c.AccountID, &c.SessionID, &c.RedirectURI, scanArray(&c.Scopes), &c.Nonce, &c.CodeChallenge, &c.AuthTime)
+		           COALESCE(nonce, ''), COALESCE(code_challenge, ''), auth_time, refresh_family`, codeHash).
+		Scan(&c.AppID, &c.AccountID, &c.SessionID, &c.RedirectURI, scanArray(&c.Scopes), &c.Nonce, &c.CodeChallenge,
+			&c.AuthTime, &c.RefreshFamily)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return c, err
+	}
+	// Not redeemable. If it was redeemed before, end what it gave.
+	err = GetDatabaseConnection().QueryRow(
+		`WITH used AS (SELECT app_id, account_id, refresh_family FROM authorization_code
+		               WHERE code_hash = $1 AND used_at IS NOT NULL),
+		      revoked AS (UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
+		                  WHERE family_id = (SELECT refresh_family FROM used) AND revoked_at IS NULL)
+		 SELECT app_id, account_id FROM used`, codeHash).Scan(&c.AppID, &c.AccountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthCode{}, ErrInvalidGrant
 	}
-	return c, err
+	if err != nil {
+		return AuthCode{}, err
+	}
+	return c, ErrCodeReused
 }
 
 // ---- Refresh tokens ---------------------------------------------------------
@@ -43,10 +63,14 @@ func ConsumeAuthCode(codeHash string) (AuthCode, error) {
 // use it at the same time. What a refresh may return is decided at refresh time, from the session,
 // the account, the app and the groups as they are then.
 
-func SaveRefreshToken(tokenHash, appID, accountID, sessionID string, scopes []string) error {
+// SaveRefreshToken stores the refresh token of a new sign-in, in familyID: the family the authorization
+// code was given when it was redeemed, so the token can be found again if the code comes back ("" for a
+// family of its own).
+func SaveRefreshToken(tokenHash, familyID, appID, accountID, sessionID string, scopes []string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`INSERT INTO refresh_token (token_hash, app_id, account_id, session_id, scopes) VALUES ($1, $2, $3, $4, $5)`,
-		tokenHash, appID, accountID, sessionID, strArray(scopes))
+		`INSERT INTO refresh_token (token_hash, family_id, app_id, account_id, session_id, scopes)
+		 VALUES ($1, COALESCE(NULLIF($2, '')::uuid, gen_random_uuid()), $3, $4, $5, $6)`,
+		tokenHash, familyID, appID, accountID, sessionID, strArray(scopes))
 	return err
 }
 

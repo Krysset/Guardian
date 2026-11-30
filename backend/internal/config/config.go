@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -30,6 +31,10 @@ type Config struct {
 	// TrustedProxyHops is how many reverse proxies in front of Guardian append to X-Forwarded-For.
 	// 0 ignores the header.
 	TrustedProxyHops int
+	// TrustedProxies are the addresses (IPs or CIDRs) of those proxies: X-Forwarded-For counts only on
+	// requests that come from one of them. Empty trusts every peer, which lets anything that reaches the pod
+	// directly (another pod in the cluster) claim any address.
+	TrustedProxies []netip.Prefix
 	// SessionIdleTimeout ends a sign-in session that has not been used for this long. Using Guardian's
 	// pages or refreshing an app's tokens counts as use.
 	SessionIdleTimeout time.Duration
@@ -96,6 +101,9 @@ type Database struct {
 	Password string
 	Name     string
 	SSLMode  string
+	// SSLRootCert is a file with the certificate authority that signed the server's certificate
+	// (DB_SSLROOTCERT), for verify-ca and verify-full. Empty uses the system's.
+	SSLRootCert string
 	// MaxConns bounds the connection pool of this process. Replicas times MaxConns must stay below
 	// Postgres max_connections.
 	MaxConns int
@@ -114,15 +122,17 @@ type Log struct {
 
 // DSN returns the connection string in libpq keyword/value form, which the pgx driver accepts.
 func (d Database) DSN() string {
-	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
 		quoteDSN(d.Host), d.Port, quoteDSN(d.User), quoteDSN(d.Password), quoteDSN(d.Name), d.SSLMode)
+	if d.SSLRootCert != "" {
+		dsn += " sslrootcert=" + quoteDSN(d.SSLRootCert)
+	}
+	return dsn
 }
 
-// quoteDSN quotes a value for a key=value connection string, so spaces and quotes in a password are safe.
+// quoteDSN quotes a value for a key=value connection string. Every value is quoted, so no character in a
+// password (spaces, tabs, quotes, backslashes, "=") can end it early or add a setting.
 func quoteDSN(v string) string {
-	if v != "" && !strings.ContainsAny(v, ` '\`) {
-		return v
-	}
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
 }
 
@@ -257,6 +267,16 @@ func Load() (Config, error) {
 		}
 	}
 
+	for _, v := range strings.FieldsFunc(os.Getenv("TRUSTED_PROXY_CIDRS"), func(r rune) bool { return r == ',' || r == ' ' }) {
+		if p, err := netip.ParsePrefix(v); err == nil {
+			cfg.TrustedProxies = append(cfg.TrustedProxies, p.Masked())
+		} else if a, err := netip.ParseAddr(v); err == nil {
+			cfg.TrustedProxies = append(cfg.TrustedProxies, netip.PrefixFrom(a, a.BitLen()))
+		} else {
+			fail("TRUSTED_PROXY_CIDRS must list IP addresses or CIDRs separated by commas, got %q", v)
+		}
+	}
+
 	if cfg.Mail, err = loadMail(); err != nil {
 		problems = append(problems, err)
 	}
@@ -290,14 +310,15 @@ func LoadDatabase() (Database, error) {
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
 
 	d := Database{
-		Host:     os.Getenv("DB_HOST"),
-		Port:     5432,
-		User:     os.Getenv("DB_USER"),
-		Password: os.Getenv("DB_PASSWORD"),
-		Name:     os.Getenv("DB_NAME"),
-		SSLMode:  envOr("DB_SSLMODE", "disable"),
-		MaxConns: 20,
-		Migrate:  envOr("DB_MIGRATE", "startup"),
+		Host:        os.Getenv("DB_HOST"),
+		Port:        5432,
+		User:        os.Getenv("DB_USER"),
+		Password:    os.Getenv("DB_PASSWORD"),
+		Name:        os.Getenv("DB_NAME"),
+		SSLMode:     envOr("DB_SSLMODE", "disable"),
+		SSLRootCert: os.Getenv("DB_SSLROOTCERT"),
+		MaxConns:    20,
+		Migrate:     envOr("DB_MIGRATE", "startup"),
 	}
 	for key, value := range map[string]string{"DB_HOST": d.Host, "DB_USER": d.User, "DB_NAME": d.Name} {
 		if value == "" {

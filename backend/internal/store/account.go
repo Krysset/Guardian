@@ -213,6 +213,14 @@ func logoutNotices(q queryer, query string, args ...any) ([]LogoutNotice, error)
 	return out, rows.Err()
 }
 
+// AdminPasswordUnset reports whether the seeded admin account still waits for its first password.
+func AdminPasswordUnset() (bool, error) {
+	var unset bool
+	err := GetDatabaseConnection().QueryRow(
+		`SELECT EXISTS (SELECT 1 FROM account WHERE username = 'admin' AND password_hash IS NULL)`).Scan(&unset)
+	return unset, err
+}
+
 // SetAdminPasswordIfUnset gives the seeded admin account its first password. Returns true if it changed anything.
 func SetAdminPasswordIfUnset(hash string) (bool, error) {
 	res, err := GetDatabaseConnection().Exec(

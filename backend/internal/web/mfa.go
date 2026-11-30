@@ -37,8 +37,12 @@ const (
 	mfaFlowLifetime = 10 * time.Minute
 	setupLifetime   = 15 * time.Minute
 
-	mfaAttempts = 5 // wrong codes per account in mfaWindow
-	mfaWindow   = 15 * time.Minute
+	mfaAttempts = 5 // wrong authenticator codes per account in mfaWindow
+	// Wrong recovery codes per account in mfaWindow, counted apart from authenticator codes: someone who
+	// knows the password and types five wrong codes must not also lock the owner out of their recovery
+	// codes. A recovery code has 40 bits, so this many guesses are still hopeless.
+	recoveryAttempts = 20
+	mfaWindow        = 15 * time.Minute
 )
 
 // mfaFlow is the sign-in waiting for its second factor.
@@ -165,12 +169,15 @@ var ErrTooManyAttempts = errors.New("too many wrong codes")
 func VerifySecondFactor(accountID, code string, recovery bool) (ok bool, method string, left int, err error) {
 	// Counted before it is checked, so codes sent together cannot all slip under the limit; a right one
 	// clears the count.
-	key := "mfa:account:" + accountID
+	key, limit := "mfa:account:"+accountID, mfaAttempts
+	if recovery {
+		key, limit = "mfa-recovery:account:"+accountID, recoveryAttempts
+	}
 	n, err := db.RateLimitHit(key, mfaWindow)
 	if err != nil {
 		return false, "", 0, err
 	}
-	if n > mfaAttempts {
+	if n > limit {
 		httpx.CountRefused("mfa")
 		return false, "", 0, ErrTooManyAttempts
 	}
@@ -191,28 +198,15 @@ func VerifySecondFactor(accountID, code string, recovery bool) (ok bool, method 
 	return true, method, left, nil
 }
 
-// VerifyKey checks a security key's answer (see passkey.BeginLogin) for the account, under the same limit
-// as wrong codes, and returns the key's name. A key that is not recognised is passkey.ErrNotRecognised; a
+// VerifyKey checks a security key's answer (see passkey.BeginLogin) for the account and returns the key's
+// name. A key that is not recognised is passkey.ErrNotRecognised; a
 // stale or reused token passkey.ErrExpired.
 func VerifyKey(accountID, token string, response []byte) (string, error) {
-	key := "mfa:account:" + accountID
-	n, err := db.RateLimitHit(key, mfaWindow)
-	if err != nil {
-		return "", err
-	}
-	if n > mfaAttempts {
-		httpx.CountRefused("mfa")
-		return "", ErrTooManyAttempts
-	}
+	// A key's answer is a signature nobody can guess, so wrong codes never lock keys out: the owner can
+	// always get in with their key, however many codes someone else typed.
 	name, err := passkey.FinishLogin(accountID, token, response)
-	if errors.Is(err, passkey.ErrNotRecognised) {
-		return "", err
-	}
-	if errors.Is(err, passkey.ErrExpired) {
-		db.RateLimitRefund(key, mfaWindow) // a stale ceremony is no guess
-	}
 	if err == nil {
-		db.RateLimitReset(key, mfaWindow)
+		db.RateLimitReset("mfa:account:"+accountID, mfaWindow)
 	}
 	return name, err
 }
@@ -344,7 +338,7 @@ func FinishSetup(acct db.Account, token, typed, ip string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !typedOneOf(typed, s.Codes, acct.ID) {
+	if !typedOneOf(typed, s.Codes) {
 		return "", ErrWrongCode
 	}
 	if s.Key != nil {
@@ -425,7 +419,7 @@ func FinishRecoveryCodes(accountID, token, typed, ip string) error {
 	if err != nil {
 		return err
 	}
-	if !typedOneOf(typed, s.Codes, accountID) {
+	if !typedOneOf(typed, s.Codes) {
 		return ErrWrongCode
 	}
 	if err := db.ReplaceRecoveryCodes(accountID, hashCodes(accountID, s.Codes)); err != nil {
@@ -435,9 +429,11 @@ func FinishRecoveryCodes(accountID, token, typed, ip string) error {
 	return nil
 }
 
-func typedOneOf(typed string, codes []string, accountID string) bool {
-	h := auth.HashRecoveryCode(accountID, typed)
-	return slices.ContainsFunc(codes, func(c string) bool { return auth.HashRecoveryCode(accountID, c) == h })
+// typedOneOf reports whether typed is one of the codes just shown (they are in the sealed setup, so they
+// are compared as typed, not hashed).
+func typedOneOf(typed string, codes []string) bool {
+	t := auth.NormalizeRecoveryCode(typed)
+	return t != "" && slices.ContainsFunc(codes, func(c string) bool { return auth.NormalizeRecoveryCode(c) == t })
 }
 
 func hashCodes(accountID string, codes []string) []string {
@@ -518,8 +514,6 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	if mode == "key" {
 		name, err := VerifyKey(f.Account, r.PostFormValue("token"), []byte(r.PostFormValue("credential")))
 		switch {
-		case errors.Is(err, ErrTooManyAttempts):
-			fail(http.StatusTooManyRequests, Page{Error: "Too many failed attempts. Wait 15 minutes, then try again."})
 		case errors.Is(err, passkey.ErrExpired):
 			loginFailures.WithLabelValues("key", "expired").Inc()
 			fail(http.StatusBadRequest, Page{Error: "That took too long. Try again."})
@@ -539,7 +533,11 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	ok, method, left, err := VerifySecondFactor(f.Account, r.PostFormValue("code"), recovery)
 	switch {
 	case errors.Is(err, ErrTooManyAttempts):
-		fail(http.StatusTooManyRequests, Page{Error: "Too many wrong codes. Wait 15 minutes, then try again."})
+		msg := "Too many wrong codes. Wait 15 minutes, or use a recovery code or a security key."
+		if recovery {
+			msg = "Too many wrong recovery codes. Wait 15 minutes, then try again."
+		}
+		fail(http.StatusTooManyRequests, Page{Error: msg})
 		return
 	case err != nil:
 		slog.Error("failed to check a second factor", "error", err)

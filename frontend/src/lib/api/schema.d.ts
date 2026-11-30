@@ -100,7 +100,7 @@ export interface paths {
         put?: never;
         /**
          * Confirm who the signed-in user is, before a protected change
-         * @description Protected changes (username, email, password; later also two-factor, recovery codes, sessions, connected apps and deleting the account) need a session that signed in, or came here, within the last 5 minutes. Otherwise they answer 403 with error reauth_required: ask for the password, send it here, and retry the change. It also moves the session's auth_time, which apps see in new ID tokens. Five wrong passwords in 15 minutes make the session wait.
+         * @description Protected changes (username, email, password; later also two-factor, recovery codes, sessions, connected apps and deleting the account) need a session that signed in, or came here, within the last 5 minutes. Otherwise they answer 403 with error reauth_required: ask for the password, send it here, and retry the change. It is not a sign-in: the auth_time apps see in ID tokens stays. Five wrong passwords in 15 minutes make the session wait.
          */
         post: operations["reauth"];
         delete?: never;
@@ -1725,6 +1725,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description Too many passwords are being checked right now (error busy). Retry-After says when to try again. */
+            503: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     signupChallenge: {
@@ -2365,7 +2375,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
-            /** @description The address is in use (error email_in_use), or this Guardian sends no email (error email_off). */
+            /** @description The address is already the account's own (error same_email), or this Guardian sends no email (error email_off). An address another account has is accepted like any other, so the answer never tells whose address is in use; its owner gets an email instead. */
             409: {
                 headers: {
                     [name: string]: unknown;

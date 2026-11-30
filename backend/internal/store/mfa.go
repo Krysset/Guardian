@@ -200,10 +200,11 @@ func RemoveMFA(accountID string) (int, error) {
 }
 
 // StepUpSession records that the session's user has just passed two-factor: method ("otp" for a code,
-// "hwk" for a security key) joins the session's amr, and auth_time moves to now.
+// "hwk" for a security key) joins the session's amr. Neither auth_time nor confirmed_at moves: a second
+// factor alone is not a sign-in, and does not open the window for protected changes.
 func StepUpSession(sessionID, method string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`UPDATE session SET amr = ARRAY(SELECT DISTINCT unnest(amr || ARRAY[$2]) ORDER BY 1), auth_time = now()
+		`UPDATE session SET amr = ARRAY(SELECT DISTINCT unnest(amr || ARRAY[$2]) ORDER BY 1)
 		 WHERE id = $1 AND revoked_at IS NULL`, sessionID, method)
 	return err
 }
