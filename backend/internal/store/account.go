@@ -127,9 +127,11 @@ func UpdateUsername(id, newUsername string) error {
 	return err
 }
 
+// UpdatePasswordHash sets the account's own new password, and ends its unused reset links.
 func UpdatePasswordHash(id, hash string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`UPDATE account SET password_hash = $2, must_change_password = FALSE, updated_at = now() WHERE id = $1`, id, hash)
+		`WITH void AS (`+voidResetLinks+`)
+		 UPDATE account SET password_hash = $2, must_change_password = FALSE, updated_at = now() WHERE id = $1`, id, hash)
 	return err
 }
 
@@ -184,6 +186,11 @@ func SoftDeleteAccount(id, by string) ([]LogoutNotice, error) {
 		return nil, sql.ErrNoRows
 	}
 	if _, err := tx.Exec(`DELETE FROM group_member WHERE account_id = $1`, id); err != nil {
+		return nil, err
+	}
+	// Its open requests to join end too: approving one would add a member outside held_memberships.
+	if _, err := tx.Exec(`UPDATE group_request SET decision = 'withdrawn', decided_at = now()
+		WHERE account_id = $1 AND decision IS NULL`, id); err != nil {
 		return nil, err
 	}
 	return notices, tx.Commit()

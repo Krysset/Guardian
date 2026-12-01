@@ -252,9 +252,10 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acct, hash, err := db.GetAccountForLogin(login)
-	// The account's id when it exists, so its username and its email share one counter; otherwise what was
-	// typed, so an unknown name is limited the same way and the limit does not reveal which names exist.
-	subject := strings.ToLower(login)
+	// The account's id when it exists, so its username and its email share one counter; otherwise a keyed
+	// hash of what was typed, so an unknown name is limited the same way, the limit does not reveal which
+	// names exist, and a password typed into the name field is not stored.
+	subject := "name:" + auth.KeyedHash("login-name", strings.ToLower(login))
 	if err == nil {
 		subject = acct.ID
 	}

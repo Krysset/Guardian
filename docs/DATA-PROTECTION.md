@@ -25,7 +25,7 @@ people sign in to.
 | Refresh tokens and authorization codes | Sign-in to apps. Only hashes are kept; for apps without a secret, a replaced token keeps its successor encrypted with the keyring for `REFRESH_REUSE_GRACE` (30 seconds), so a retry gets it again. | `refresh_token`, `authorization_code` |
 | One-time links (password reset, email confirmation) | Only hashes, until used or expired | `account_token` |
 | Audit log: what happened, when, by which account, about which account, app or group, and the IP address | Security and accountability | `audit_log` |
-| Rate-limit counters per account and address | Abuse protection | `rate_limit` |
+| Rate-limit counters per account and address (a sign-in name that matches no account only as a keyed hash, since it is sometimes a password typed in the wrong field) | Abuse protection | `rate_limit` |
 | Deletion log: ids of erased accounts, and when | So a restored backup erases them again | `deletion_log` |
 
 **Cookies.** Guardian sets only cookies it needs to work: the session (`guardian_session`), a form token

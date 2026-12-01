@@ -157,8 +157,17 @@ func ConfirmEmail(tokenHash string) (AccountToken, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return t, commitThen(tx, ErrTokenInvalid)
 	}
+	if _, err := tx.Exec(voidResetLinks, t.AccountID); err != nil {
+		return t, err
+	}
 	return t, tx.Commit()
 }
+
+// voidResetLinks ends the account's unused password-reset links. A link was sent for the account as it was:
+// once its password, address or two-factor changes, a link in an old mailbox must not reset it. $1 is the
+// account id.
+const voidResetLinks = `UPDATE account_token SET used_at = now()
+	WHERE account_id = $1 AND purpose = 'password_reset' AND used_at IS NULL`
 
 func commitThen(tx *sql.Tx, result error) error {
 	if err := tx.Commit(); err != nil {

@@ -62,6 +62,9 @@ func RemoveEmail(accountID string) (string, error) {
 		 WHERE account_id = $1 AND purpose = $2 AND used_at IS NULL`, accountID, TokenEmailVerify); err != nil {
 		return "", err
 	}
+	if _, err := tx.Exec(voidResetLinks, accountID); err != nil {
+		return "", err
+	}
 	return old.String, tx.Commit()
 }
 

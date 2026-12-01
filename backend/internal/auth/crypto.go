@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -213,3 +214,17 @@ func Seal(kind string, plain []byte) (string, error) { return Encrypt(plain, "se
 
 // Open decrypts what Seal produced for the same kind. Tampered, foreign or other-kind ciphertext fails.
 func Open(kind, sealed string) ([]byte, error) { return Decrypt(sealed, "sealed:"+kind) }
+
+// KeyedHash is an HMAC-SHA256 of value under the keyring's first key, for purpose, cut to 128 bits in hex.
+// It keeps something guessable (a mistyped sign-in name, which can be a password) out of the database while
+// still letting equal values match, on every replica. A rotation changes it, which only matters for
+// short-lived values such as rate-limit counters.
+func KeyedHash(purpose, value string) string {
+	var key []byte
+	if r := CurrentKeyring(); r != nil {
+		key = r.Primary().key
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(purpose + "\x00" + value))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}

@@ -189,9 +189,11 @@ func UseRecoveryCode(accountID, codeHash string) (bool, int, error) {
 	return true, left, err
 }
 
-// RemoveMFA removes every two-factor method of the account and returns how many there were.
+// RemoveMFA removes every two-factor method of the account and returns how many there were. It also ends
+// the account's unused reset links: without two-factor, a link alone would take the account.
 func RemoveMFA(accountID string) (int, error) {
-	res, err := GetDatabaseConnection().Exec(`DELETE FROM account_mfa WHERE account_id = $1`, accountID)
+	res, err := GetDatabaseConnection().Exec(`WITH void AS (`+voidResetLinks+`)
+		DELETE FROM account_mfa WHERE account_id = $1`, accountID)
 	if err != nil {
 		return 0, err
 	}

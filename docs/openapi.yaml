@@ -1378,7 +1378,11 @@ paths:
     post:
       tags: [groups]
       summary: Approve or deny a request to join
-      description: An approval adds the membership (until expires_at, if given). The requester is emailed. A request already decided or withdrawn answers 409 request_not_open.
+      description: >-
+        An approval adds the membership (until expires_at, if given). The requester is emailed. A request already
+        decided or withdrawn answers 409 request_not_open; approving one from a disabled or deleted account
+        answers 409 requester_unavailable (deny it instead). Approving for a group that gives rights (one that
+        owns groups or apps) is a protected change (403 reauth_required), like adding the member directly.
       operationId: decideGroupRequest
       requestBody:
         required: true

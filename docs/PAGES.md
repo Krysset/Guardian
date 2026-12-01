@@ -498,7 +498,8 @@ user. It holds no other personal data.
 - **E4 Two-factor was added or removed:** which method, when.
 - **E5 Your email address is being changed:** sent to the old address; the new address masked.
 - **E6 An administrator reset your two-factor:** when, and the reason given.
-- **E7 Someone asks to join a group:** who, the group, their message, and a link to decide. Not about
+- **E7 Someone asks to join a group:** who, the group, their message (plain text, quoted and marked as their
+  words), and a link to decide. Not about
   security: it says why it came and links to AC9, and follows the decider's choice there.
 - **E8 Your request was decided:** approved or denied.
 - **E9 You already have an account:** instead of E1 when someone signs up with an address in use; links to

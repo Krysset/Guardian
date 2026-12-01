@@ -131,6 +131,11 @@ func UpdateAccount(id string, u AccountUpdate) (Account, []LogoutNotice, error) 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Account{}, nil, sql.ErrNoRows
 	}
+	if u.Email != nil {
+		if _, err := tx.Exec(voidResetLinks, id); err != nil {
+			return Account{}, nil, err
+		}
+	}
 	var notices []LogoutNotice
 	if disabling {
 		if notices, err = revokeAccountSessions(tx, id, ""); err != nil {
@@ -180,6 +185,9 @@ func SetPasswordByAdmin(id, hash string) ([]LogoutNotice, error) {
 	}
 	notices, err := revokeAccountSessions(tx, id, "")
 	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(voidResetLinks, id); err != nil {
 		return nil, err
 	}
 	return notices, tx.Commit()

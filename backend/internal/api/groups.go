@@ -258,9 +258,20 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "group")
-	// Choosing who owns a group decides who manages its members: a protected change.
+	// Choosing who owns a group decides who manages its members: a protected change. So is opening a group
+	// that gives rights to requests: whoever decides them could then add themselves.
 	if req.OwnerGroupID != nil && !httpx.RequireReauth(w, r) {
 		return
+	}
+	if req.Requestable != nil && *req.Requestable {
+		g, err := db.GetGroup(id)
+		if err != nil {
+			groupFail(w, err)
+			return
+		}
+		if !rightsReauth(w, r, g) {
+			return
+		}
 	}
 	err := db.UpdateGroup(id, db.GroupUpdate{DisplayName: req.DisplayName, Description: req.Description, OwnerGroupID: req.OwnerGroupID,
 		Hidden: req.Hidden, Requestable: req.Requestable, JoinByDefault: req.JoinByDefault})
@@ -414,9 +425,17 @@ func decideGroupRequest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An approval adds a member, so it asks for a recent sign-in where adding one would.
+	if *req.Approve && !rightsReauth(w, r, group) {
+		return
+	}
 	q, err := web.DecideRequest(r, group.ID, chi.URLParam(r, "request"), via, *req.Approve, req.ExpiresAt)
 	if errors.Is(err, db.ErrRequestNotOpen) {
 		httpx.ErrorCode(w, http.StatusConflict, "request_not_open", "The request was decided or withdrawn already")
+		return
+	}
+	if errors.Is(err, db.ErrRequesterUnavailable) {
+		httpx.ErrorCode(w, http.StatusConflict, "requester_unavailable", "The account that asked is disabled or deleted; deny the request instead")
 		return
 	}
 	if err != nil {

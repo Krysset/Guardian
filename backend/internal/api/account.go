@@ -109,6 +109,9 @@ func (p profileFields) check() string {
 		if v != nil && len(*v) > 128 {
 			return name + " may be up to 128 characters"
 		}
+		if v != nil && mail.PlainText(*v) != strings.TrimSpace(*v) {
+			return name + " may not contain control or invisible formatting characters"
+		}
 	}
 	if p.PictureURL != nil && *p.PictureURL != "" && (len(*p.PictureURL) > 2048 || !httpx.ValidRedirectURI(*p.PictureURL)) {
 		return "picture_url must be an https URL"

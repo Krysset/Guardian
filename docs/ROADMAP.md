@@ -402,6 +402,15 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
     everywhere a password is chosen, `ADMIN_INITIAL_PASSWORD` included while it is still to be used.
   - **To 1.x (owner):** hosted app logos, alerts for new devices and new administrators; a sign-up switch is
     already there as "sign-up approval or closed modes" (open sign-up is a hard requirement).
+- **Re-review before 1.0 (2026-12-01):** a separate agent reviewed the whole code again, a second one verified
+  its findings (all four confirmed). Fixed: the reset form checks its link, an address limit (20 an hour) and
+  the busy check before hashing, so made-up links cannot make sign-in answer "busy"; approving a request to
+  join a group that gives rights, and opening such a group to requests, ask for a recent sign-in; unused
+  reset links end when the password, address or two-factor changes; a mistyped sign-in name is counted as a
+  keyed hash, not as typed. Hardened: only the app a code was issued to can redeem or burn it; a disabled
+  account's request can only be denied, and a deleted account's requests end with it; API answers are
+  `no-store` and `nosniff`; names refuse control and invisible formatting characters, and requesters' text in
+  emails is plain and quoted as theirs. The other notes went to 1.x (section 6).
 - **After tagging,** `00001_init.sql` is frozen and the compatibility rules apply. Until then nothing is deployed, so removed or renamed settings are simply dropped: no warnings or refusals for legacy options.
 
 ### Release checklist for v1.0.0
@@ -433,6 +442,21 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **Hosted app logos** (the second security review, 2026-11-30): logos and pictures load from any https host,
   which sees who opens the consent page; an upload kept by Guardian avoids that.
 - **Alerts for a sign-in from a new device, and when someone becomes an administrator** (same review).
+- **Hosted profile pictures** (owner, 2026-12-01): like the logos, pictures uploaded to Guardian instead of
+  loaded from any https host. Today the admin account page loads the user's chosen picture, which tells the
+  picture's host (possibly the user) the administrator's address and when they looked.
+- **Notes from the re-review before 1.0** (2026-12-01), not vulnerabilities:
+  - `login_after` (a forced fresh sign-in) is sealed but not bound to one authorization request: any sign-in
+    in the last 30 minutes satisfies a later request carrying an older value. Apps must check `auth_time`
+    anyway (INTEGRATION.md); binding it to the client and the request would make the server's side exact.
+  - Rate limits are fixed windows, so up to twice a limit can pass across a window boundary.
+  - Backups are encrypted but not signed: anyone with the recipients' public key could make a backup that
+    restores. Restoring is operator-only with `--confirm`; it matters only if the backup storage is writable
+    by others.
+  - The bundled Postgres connection has TLS off; the NetworkPolicy lets only the release's pods reach it.
+  - Any pod in the release's namespace can read `/metrics` (no personal data in it).
+  - Erasing an account strips a fixed list of keys from its audit entries; free text such as an
+    administrator's reason for a two-factor reset, or a security key's name, can still hold personal details.
 - **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, theming beyond the built-in design, translations (strings are kept in one place so these can be added later).
 
 ## Change log

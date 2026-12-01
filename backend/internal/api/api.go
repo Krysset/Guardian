@@ -21,6 +21,15 @@ import (
 // Router serves /api/v1.
 func Router() http.Handler {
 	r := chi.NewRouter()
+	// Answers hold personal data and are for this request only: never cached by the browser or a proxy, and
+	// never read as anything but what their Content-Type says.
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			next.ServeHTTP(w, r)
+		})
+	})
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) { httpx.Error(w, http.StatusNotFound, "No such route") })
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusMethodNotAllowed, "Method not allowed on this route")

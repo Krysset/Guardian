@@ -39,6 +39,9 @@ var (
 	ErrAlreadyRequested = errors.New("there is already an open request for this group")
 	// ErrRequestNotOpen: the request was decided or withdrawn already, or does not exist.
 	ErrRequestNotOpen = errors.New("the request is not open")
+	// ErrRequesterUnavailable: the account that asked is disabled or deleted, so it cannot be approved (it
+	// can still be denied).
+	ErrRequesterUnavailable = errors.New("the account that asked is disabled or deleted")
 )
 
 const requestColumns = `q.id, q.group_id, g.display_name, q.account_id, a.username, COALESCE(a.display_name, ''),
@@ -189,6 +192,14 @@ func DecideGroupRequest(groupID, requestID, by string, approve bool, expiresAt *
 		return GroupRequest{}, err
 	}
 	if approve {
+		var active bool
+		if err := tx.QueryRow(`SELECT status = 'active' AND deleted_at IS NULL FROM account WHERE id = $1`,
+			accountID).Scan(&active); err != nil {
+			return GroupRequest{}, err
+		}
+		if !active {
+			return GroupRequest{}, ErrRequesterUnavailable
+		}
 		if _, err := tx.Exec(`INSERT INTO group_member (group_id, account_id, added_by, expires_at) VALUES ($1, $2, $3, $4)
 			ON CONFLICT (group_id, account_id) DO UPDATE SET expires_at = EXCLUDED.expires_at, added_by = EXCLUDED.added_by,
 			    added_at = now()

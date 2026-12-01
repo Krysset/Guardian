@@ -8,6 +8,7 @@ import (
 	"strings"
 	texttemplate "text/template"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -186,11 +187,14 @@ func TwoFactorReset(to, reason string, when time.Time, zone string) Message {
 	}.message(to)
 }
 
-// GroupRequested is E7, sent to the people who decide when someone asks to join a group.
+// GroupRequested is E7, sent to the people who decide when someone asks to join a group. who and message
+// are written by the person asking, so they lose control and direction-changing characters and the message
+// is shown in quotes as theirs: Guardian's sender must not lend them its voice.
 func GroupRequested(to, who, group, message, link, settings string, when time.Time, zone string) Message {
+	who = PlainText(who)
 	facts := []fact{{"Who", who}, {"Group", group}, {"When", When(when, zone)}}
-	if message != "" {
-		facts = append(facts, fact{"Their message", message})
+	if message = PlainText(message); message != "" {
+		facts = append(facts, fact{"Their message (their words, not Guardian's)", "“" + message + "”"})
 	}
 	return email{
 		Subject: who + " asks to join " + group,
@@ -214,4 +218,19 @@ func GroupRequestDecided(to, group string, approved bool, link string, when time
 		Facts:   []fact{{"When", When(when, zone)}},
 		Footer:  "You get this because you asked to join " + group + ".",
 	}.message(to)
+}
+
+// PlainText removes control characters (line breaks become spaces) and invisible formatting characters
+// such as direction overrides from text someone else wrote, so it cannot rearrange or hide what an email
+// shows.
+func PlainText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r):
+			return -1
+		}
+		return r
+	}, s))
 }

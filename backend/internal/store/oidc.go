@@ -25,16 +25,21 @@ func SaveAuthCode(codeHash string, c AuthCode, ttl time.Duration) error {
 // revoked (RFC 6749 4.1.2): someone else had the code.
 var ErrCodeReused = errors.New("authorization code reused")
 
-// ConsumeAuthCode atomically marks a code used and returns it, with the refresh family its refresh tokens
-// are to join. A code can only ever be redeemed once. A code that was already redeemed revokes the refresh
-// tokens it gave and returns ErrCodeReused, with the code's app and account.
-func ConsumeAuthCode(codeHash string) (AuthCode, error) {
+// ConsumeAuthCode atomically marks the app's code used and returns it, with the refresh family its refresh
+// tokens are to join. A code can only ever be redeemed once, and only by the app it was issued to: another
+// app's attempt is ErrInvalidGrant and leaves the code alone, so it can neither burn the code nor end the
+// sign-in it gave. A code the app already redeemed revokes the refresh tokens it gave and returns
+// ErrCodeReused, with the code's account.
+func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
+	if !IsUUID(appID) {
+		return AuthCode{}, ErrInvalidGrant
+	}
 	var c AuthCode
 	err := GetDatabaseConnection().QueryRow(
 		`UPDATE authorization_code SET used_at = now(), refresh_family = gen_random_uuid()
-		 WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()
+		 WHERE code_hash = $1 AND app_id = $2 AND used_at IS NULL AND expires_at > now()
 		 RETURNING app_id, account_id, COALESCE(session_id::text, ''), redirect_uri, scopes,
-		           COALESCE(nonce, ''), COALESCE(code_challenge, ''), auth_time, refresh_family`, codeHash).
+		           COALESCE(nonce, ''), COALESCE(code_challenge, ''), auth_time, refresh_family`, codeHash, appID).
 		Scan(&c.AppID, &c.AccountID, &c.SessionID, &c.RedirectURI, scanArray(&c.Scopes), &c.Nonce, &c.CodeChallenge,
 			&c.AuthTime, &c.RefreshFamily)
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -43,10 +48,10 @@ func ConsumeAuthCode(codeHash string) (AuthCode, error) {
 	// Not redeemable. If it was redeemed before, end what it gave.
 	err = GetDatabaseConnection().QueryRow(
 		`WITH used AS (SELECT app_id, account_id, refresh_family FROM authorization_code
-		               WHERE code_hash = $1 AND used_at IS NOT NULL),
+		               WHERE code_hash = $1 AND app_id = $2 AND used_at IS NOT NULL),
 		      revoked AS (UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
 		                  WHERE family_id = (SELECT refresh_family FROM used) AND revoked_at IS NULL)
-		 SELECT app_id, account_id FROM used`, codeHash).Scan(&c.AppID, &c.AccountID)
+		 SELECT app_id, account_id FROM used`, codeHash, appID).Scan(&c.AppID, &c.AccountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthCode{}, ErrInvalidGrant
 	}

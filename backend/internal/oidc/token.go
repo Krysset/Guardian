@@ -106,7 +106,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 
 	switch grant {
 	case "authorization_code":
-		ac, err := db.ConsumeAuthCode(auth.HashToken(r.PostFormValue("code")))
+		ac, err := db.ConsumeAuthCode(auth.HashToken(r.PostFormValue("code")), app.ID)
 		if errors.Is(err, db.ErrCodeReused) {
 			// The code was redeemed before: someone else has it. The refresh tokens it gave are revoked; the
 			// access tokens run out within their lifetime.

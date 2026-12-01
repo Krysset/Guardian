@@ -185,7 +185,11 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 	}
 
 	save("code-1", time.Minute, sess.ID, "nonce-1", "challenge-1")
-	got, err := db.ConsumeAuthCode(auth.HashToken("code-1"))
+	other, _ := testutil.CreateApp(t, "other", testutil.AppOptions{})
+	if _, err := db.ConsumeAuthCode(auth.HashToken("code-1"), other.ID); !errors.Is(err, db.ErrInvalidGrant) {
+		t.Errorf("another app redeemed the code: %v", err)
+	}
+	got, err := db.ConsumeAuthCode(auth.HashToken("code-1"), app.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +197,10 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 		got.Nonce != "nonce-1" || got.CodeChallenge != "challenge-1" || len(got.Scopes) != 2 {
 		t.Fatalf("stored code did not round-trip: %+v", got)
 	}
-	if again, err := db.ConsumeAuthCode(auth.HashToken("code-1")); !errors.Is(err, db.ErrCodeReused) || again.AccountID != acct.ID {
+	if again, err := db.ConsumeAuthCode(auth.HashToken("code-1"), app.ID); !errors.Is(err, db.ErrCodeReused) || again.AccountID != acct.ID {
 		t.Errorf("second redemption: %v", err)
 	}
-	if _, err := db.ConsumeAuthCode(auth.HashToken("never-issued")); !errors.Is(err, db.ErrInvalidGrant) {
+	if _, err := db.ConsumeAuthCode(auth.HashToken("never-issued"), app.ID); !errors.Is(err, db.ErrInvalidGrant) {
 		t.Errorf("unknown code: %v", err)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM authorization_code WHERE code_hash = $1`, "code-1"); n != 0 {
@@ -204,12 +208,12 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 	}
 
 	save("code-expired", -time.Second, sess.ID, "", "")
-	if _, err := db.ConsumeAuthCode(auth.HashToken("code-expired")); !errors.Is(err, db.ErrInvalidGrant) {
+	if _, err := db.ConsumeAuthCode(auth.HashToken("code-expired"), app.ID); !errors.Is(err, db.ErrInvalidGrant) {
 		t.Errorf("expired code: %v", err)
 	}
 
 	save("code-bare", time.Minute, "", "", "")
-	bare, err := db.ConsumeAuthCode(auth.HashToken("code-bare"))
+	bare, err := db.ConsumeAuthCode(auth.HashToken("code-bare"), app.ID)
 	if err != nil || bare.SessionID != "" || bare.Nonce != "" || bare.CodeChallenge != "" {
 		t.Errorf("optional fields: %+v, %v", bare, err)
 	}
@@ -230,7 +234,7 @@ func TestConcurrentRedemptionsOfOneCodeYieldExactlyOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := db.ConsumeAuthCode(hash); err == nil {
+			if _, err := db.ConsumeAuthCode(hash, app.ID); err == nil {
 				atomic.AddInt32(&wins, 1)
 			}
 		}()

@@ -162,7 +162,14 @@ current: they are the hand-off between sessions.
   `database.external.caSecret/caKey`, default `verify-full`; `auth.CommonPassword` (list in
   `common_passwords.txt`), `web.PasswordProblem(p, username)` replaces ValidPassword, api
   `passwordRefused`; `BootstrapAdmin` checks while `db.AdminPasswordUnset`. `mail.Capture.WaitCount`.
-  Next: separate-agent re-review before the 1.0 tag.
+- **Re-review before 1.0 (2026-12-01):** report in scratchpad `security-review-3.md` (not in the repo).
+  Fixed: `resetSubmit` peeks the token, `reset:ip:` limit 20/h, `auth.Busy` before hashing;
+  `decideGroupRequest` approval and `updateGroup` requestable=true use `rightsReauth`; `voidResetLinks`
+  (store/tokens.go) in UpdatePasswordHash, SetPasswordByAdmin, UpdateAccount(email), RemoveEmail, RemoveMFA,
+  ConfirmEmail; login counter for unknown names `name:`+`auth.KeyedHash`; `ConsumeAuthCode(hash, appID)`;
+  `ErrRequesterUnavailable` (409 requester_unavailable), DeleteAccount withdraws open requests; API router
+  sets no-store + nosniff; `mail.PlainText` for names (profile check) and request messages, E7 quotes the
+  message. Tests: `e2e/rereview_test.go`. Remaining notes are in ROADMAP section 6.
 - **Logs:** `e2e/logs_test.go` fails the e2e run when the server logs an email or IP address. Keep logs to
   ids and fixed words.
 - **Metrics rule:** labels only from fixed sets (outcome, method, reason, route pattern, app *name*; unknown

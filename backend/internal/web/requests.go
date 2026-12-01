@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -29,7 +28,7 @@ var ErrTooManyRequests = errors.New("too many requests to join groups in the las
 
 // AskToJoin records the signed-in account's request to join a group and tells the people who decide.
 func AskToJoin(r *http.Request, accountID, groupID, message string) (db.GroupRequest, error) {
-	message = strings.TrimSpace(message)
+	message = mail.PlainText(message) // shown to the deciders, in the management UI and by email
 	if utf8.RuneCountInString(message) > MaxRequestMessage {
 		message = string([]rune(message)[:MaxRequestMessage])
 	}

@@ -30,6 +30,7 @@ const (
 	mailsPerAccount = 5 // links per account per hour; more are silently not sent
 	mailWindow      = time.Hour
 	forgotPerIP     = 20 // reset requests per address per hour
+	resetPerIP      = 20 // new passwords sent from reset links per address per hour
 )
 
 // ErrTooManyMails means the account was sent too many links this hour; the link was not sent.
@@ -392,6 +393,28 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(page.FieldErrors) > 0 {
 		show(http.StatusBadRequest)
+		return
+	}
+	// Hashing costs 64 MiB and is shared with sign-in, so it happens only for a live link, from an address
+	// within its limit, and when the hasher is not already full: a flood of made-up links must not make
+	// sign-in answer "busy" for everyone.
+	if _, err := db.PeekAccountToken(auth.HashToken(token), db.TokenPasswordReset); err != nil {
+		resetExpired(w)
+		return
+	}
+	if n, err := db.RateLimitHit("reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), mailWindow); err != nil {
+		Error(w, ServerError)
+		return
+	} else if n > resetPerIP {
+		httpx.CountRefused("reset")
+		page.Error = "Too many attempts from your network. Try again in an hour."
+		show(http.StatusTooManyRequests)
+		return
+	}
+	if auth.Busy() {
+		httpx.CountRefused("busy")
+		page.Error = "Too many people are signing in right now. Try again in a moment."
+		show(http.StatusServiceUnavailable)
 		return
 	}
 	hash, err := auth.HashPassword(password)
