@@ -1,0 +1,32 @@
+{{define "content"}}
+{{if .KeyOptions}}
+      <h1>Add a passkey</h1>
+      {{template "error-banner" .}}
+      <p class="sub">Your account signs in with passkeys only. Add one on this device to sign in again.</p>
+      <form method="post" action="/reset" data-webauthn="create" data-options="{{.KeyOptions}}">
+        <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}">
+        <input type="hidden" name="method" value="passkey"><input type="hidden" name="key_token" value="{{.KeyToken}}">
+        <input type="hidden" name="credential">
+        {{if .AskCode}}
+        <label for="code">Code from your authenticator app, or a recovery code</label>
+        <input class="text" id="code" name="code" type="text" autocomplete="one-time-code" spellcheck="false" required{{if .FieldErrors.code}} aria-invalid="true" aria-describedby="code-error"{{end}}>
+        {{with .FieldErrors.code}}<p class="field-error" id="code-error">{{.}}</p>{{end}}
+        {{end}}
+        <p class="field-error center" data-webauthn-error role="alert" hidden></p>
+        <button class="button" type="submit">Add a passkey</button>
+      </form>
+      <p class="small"><a href="/reset?token={{.Token}}&amp;password=1">Set a password instead</a></p>
+{{else}}
+      <h1>Choose a new password</h1>
+      {{template "error-banner" .}}
+      <form method="post" action="/reset">
+        <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}">
+        <label for="password">New password</label>
+        {{template "password" (field "password" "new-password" (index .FieldErrors "password") "At least 10 characters. Use one you use nowhere else.")}}
+        <label for="password2">New password again</label>
+        {{template "password" (field "password2" "new-password" (index .FieldErrors "password2") "")}}
+        <div class="message">{{template "icon-info"}}<span>Two-factor still applies when you sign in.</span></div>
+        <button class="button" type="submit">Save</button>
+      </form>
+{{end}}
+{{end}}

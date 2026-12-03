@@ -1,0 +1,70 @@
+name: backend
+# Pushes to main, and pull requests. A push to a branch with an open pull request runs once, as the pull
+# request; a branch without one runs nothing until a pull request is opened (or run it by hand).
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  pull_request:
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+  # The release workflow runs these same checks before publishing.
+  workflow_call:
+
+# A newer push to the same pull request cancels the run it replaces. The group starts with this workflow's
+# own name (github.workflow would be "release" when the release workflow calls it), and runs on main and
+# tags are never cancelled.
+# Read-only: these jobs only check out, build and test.
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: guardian
+          POSTGRES_PASSWORD: guardian
+          POSTGRES_DB: guardian_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U guardian -d guardian_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      GUARDIAN_TEST_DB: "1"
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_USER: guardian
+      DB_PASSWORD: guardian
+      DB_NAME: guardian_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go mod download && go mod verify
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test -race -count=1 -timeout 10m ./...
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the backend image
+        run: docker build -t guardian-backend:ci backend

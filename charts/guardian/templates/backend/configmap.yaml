@@ -1,0 +1,90 @@
+{{- $bundled := eq .Values.database.mode "bundled" -}}
+{{- if and $bundled (eq .Values.config.tlsPostQuantum "require") }}
+{{- fail "config.tlsPostQuantum require needs a post-quantum key exchange with the database, which the bundled Postgres (postgres:16, OpenSSL 3.0) does not offer: use database.mode external with a Postgres on OpenSSL 3.5 or newer, or prefer" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "guardian.fullname" . }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+data:
+  ISSUER_URL: {{ trimSuffix "/" (required "issuerURL is required" .Values.issuerURL) | quote }}
+  PUBLIC_ADDR: ":3001"
+  INTERNAL_ADDR: ":3002"
+  TRUSTED_PROXY_HOPS: {{ .Values.trustedProxyHops | quote }}
+  {{- with .Values.trustedProxies }}
+  TRUSTED_PROXY_CIDRS: {{ join "," . | quote }}
+  {{- end }}
+  LOG_FORMAT: {{ .Values.config.logFormat | quote }}
+  TLS_POST_QUANTUM: {{ .Values.config.tlsPostQuantum | quote }}
+  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  {{- with .Values.config.sessionIdleTimeout }}
+  SESSION_IDLE_TIMEOUT: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.sessionMaxLifetime }}
+  SESSION_MAX_LIFETIME: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.deletionGracePeriod }}
+  DELETION_GRACE_PERIOD: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.signingKeyLifetime }}
+  SIGNING_KEY_LIFETIME: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.mail }}
+  {{- if .host }}
+  SMTP_HOST: {{ .host | quote }}
+  SMTP_PORT: {{ .port | quote }}
+  SMTP_SECURITY: {{ .security | quote }}
+  SMTP_USERNAME: {{ .username | quote }}
+  MAIL_FROM: {{ .from | quote }}
+  REQUIRE_EMAIL: {{ .requireEmail | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.config.auditRetention }}
+  AUDIT_RETENTION: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.refreshReuseGrace }}
+  REFRESH_REUSE_GRACE: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.loginLimits.window }}
+  LOGIN_FAILURE_WINDOW: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.loginLimits.perAccountAndIP }}
+  LOGIN_MAX_FAILURES_PER_ACCOUNT_IP: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.loginLimits.perIP }}
+  LOGIN_MAX_FAILURES_PER_IP: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.helpURL }}
+  HELP_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.privacyURL }}
+  PRIVACY_URL: {{ . | quote }}
+  {{- end }}
+  DB_MAX_CONNS: {{ .Values.database.maxConns | quote }}
+  # "wait": the migration Job applies the schema (migrations.mode job); the pods wait for it.
+  DB_MIGRATE: {{ ternary "wait" "startup" (eq .Values.migrations.mode "job") | quote }}
+  {{- if $bundled }}
+  DB_HOST: {{ include "guardian.postgresName" . | quote }}
+  DB_PORT: "5432"
+  DB_USER: {{ .Values.database.bundled.user | quote }}
+  DB_NAME: {{ .Values.database.bundled.name | quote }}
+  DB_SSLMODE: {{ include "guardian.pgSSLMode" . | quote }}
+  {{- if include "guardian.dbCA" . }}
+  DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
+  {{- end }}
+  {{- else }}
+  DB_HOST: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
+  DB_PORT: {{ .Values.database.external.port | quote }}
+  DB_USER: {{ .Values.database.external.user | quote }}
+  DB_NAME: {{ .Values.database.external.name | quote }}
+  DB_SSLMODE: {{ .Values.database.external.sslMode | quote }}
+  {{- if include "guardian.dbCA" . }}
+  DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- range $name, $value := .Values.config.extraEnv }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}
