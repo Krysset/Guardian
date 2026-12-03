@@ -35,10 +35,12 @@ Status: agreed plan, consolidated 2026-11-13 after a full design review and revi
   - A refresh writes nothing to the database, apart from the occasional session activity stamp.
   - The trade-off is that automatic theft detection is gone. A stolen refresh token is useless without the client secret.
 - **Apps without a client secret rotate their refresh tokens (built for 1.0, 2026-11-21, for the Mastro music
-  app):** each refresh replaces the token within its family (one sign-in). A replaced token gives back the same
-  successor for `REFRESH_REUSE_GRACE` (30 s, configurable 0 to 5 minutes, installation-wide; owner) so lost
-  answers and parallel refreshes work; used later it ends the family (`token.reuse_detected`,
-  `refresh_token_reused`). The successor is kept encrypted with the keyring only for that window. New apps
+  app):** each refresh replaces the token with the next of its sign-in. The one before gives back the same
+  next token for `REFRESH_REUSE_GRACE` (30 s, configurable 0 to 5 minutes, installation-wide; owner) so lost
+  answers and parallel refreshes work; any older token, however late, ends the sign-in (`token.reuse_detected`,
+  `refresh_token_reused`). Since O4 (2026-12-03) a sign-in is one row: tokens are `rt1.<id>.<seq>.<MAC>` under
+  the sign-in's key (sealed with the keyring), so a refresh updates the row in place and stores no token,
+  while every genuine old token can still be recognised and a made-up one is merely refused. New apps
   without a secret default to rotating; `none` stays selectable.
 - **Session lifetime:** an idle timeout of 7 days, extended by activity including refreshes, and an absolute maximum of 30 days. Both are configurable.
 - **Membership removal and disabling send a back-channel logout** to the apps that user is signed in to.
@@ -296,7 +298,7 @@ Built in parts, in this order: (1) foundation (the project, the frame, the API c
 ### 0.5: complete
 Built in parts: (1) audit retention and the clean-up of single-app groups, (2) security keys and passkeys, (3) the release workflow and SonarQube, (4) the parts that need the cluster: the full chart with the frontend, scheduled backups and migration job mode.
 - **Built 2026-11-20 (part 1):** audit entries older than `AUDIT_RETENTION` (default 4392h, about 6 months; chart `config.auditRetention`) are deleted every hour in batches; single-app groups whose app was deleted longer ago go too, audited as `group.deleted` by the schedule. The deletion log is never pruned. The audit log page says how long entries are kept (`audit_retention_days` in `GET /overview`).
-- **Built 2026-11-20 (part 2):** security keys and passkeys with `go-webauthn/webauthn` (v0.18.2). A key is a second factor after the password (S14), a passkey signs in on its own from "Sign in with a passkey" or the browser's suggestions in the username field (the authenticator must verify the user, and the session counts as two-factor: amr `hwk`, `user`), and a key confirms it's you (AC8). Keys are added in the account area or in the required setup (S15), listed, renamed and removed; the first two-factor method of either kind brings the recovery codes, typed back before anything is saved; the recovery codes go with the last method; an account that must use two-factor keeps one. The relying party is the issuer's host name; the management UI's origin counts when it is served elsewhere (`ALLOWED_ORIGINS`). Each challenge travels sealed and is answered once (`used_challenge`); a key whose counter goes backwards is refused. No attestation is asked for. Passwordless accounts (no password at all) are not offered: the password stays.
+- **Built 2026-11-20 (part 2):** security keys and passkeys with `go-webauthn/webauthn` (v0.18.2). A key is a second factor after the password (S14), a passkey signs in on its own from "Sign in with a passkey" or the browser's suggestions in the username field (the authenticator must verify the user, and the session counts as two-factor: amr `hwk`, `user`), and a key confirms it's you (AC8). Keys are added in the account area or in the required setup (S15), listed, renamed and removed; the first two-factor method of either kind brings the recovery codes, typed back before anything is saved; the recovery codes go with the last method; an account that must use two-factor keeps one. The relying party is the issuer's host name; the management UI's origin counts when it is served elsewhere (`ALLOWED_ORIGINS`). Each challenge travels sealed and is answered once (`used_challenge`); a key whose counter goes backwards is refused. No attestation is asked for. Passwordless accounts (no password at all) were added in 1.0 (U22).
 - WebAuthn and passkeys, including passwordless sign-in.
 - Scheduled backups, audit retention, and migration job mode (Helm hooks and Argo CD waves).
   - **Built 2026-11-20 (part 4), not yet installed in a cluster:** a backup CronJob (`backup.*`) runs `guardian backup --out-dir --keep` onto a volume, with the deletion log next to each backup. `migrations.mode: job` runs `guardian migrate` as a Helm pre-install/pre-upgrade hook and an Argo CD PreSync hook, and the pods wait for the schema (`DB_MIGRATE=wait`); it needs an external Postgres (a hook runs before a bundled one exists), so Argo CD sync waves are not needed.
@@ -321,7 +323,7 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **Copying a group** (A29, built): AD5's Copy opens AD6 filled in from the original, every field editable; the members and their expiry dates come along (expired memberships stay behind), app links do not. `POST /groups/{group}/copy`, administrators only.
 - **Two-factor for one sign-in** (A31, built): `acr_values=mfa` makes that sign-in step up like an app that requires two-factor; ID and access tokens carry `acr` (`mfa` or `password`), and discovery lists `acr_values_supported`. Other values are ignored. For apps the owner writes himself.
 - **App admins** (A15 to A24, A32, built): an app's optional owner group, chosen by Guardian admins; its members must use two-factor and manage the app: settings, enabling, the secret, the access rule, links to and from groups they own (`not_group_owner` otherwise), and its audit entries without IP addresses. Creating and deleting apps, choosing their admins and the machine API stay with Guardian admins. The admin area shows app admins only "Your apps". `/me` says `app_admin`; `GET /apps/{app}` names the linked groups.
-- **Proof-of-work challenges** (V9, built): an ALTCHA-style puzzle (SHA-256 of a salt and a secret number up to 50000, sealed with the keyring, each answered once through `used_challenge`) on sign-up and forgot-password always, and on sign-in once an address has failed three times (owner's choice). `guardian.js` solves it from page load, in about a third of a second on a laptop; a form sent before then waits for it. Without JavaScript the page explains why the form needs it; sign-in works without it until an address fails repeatedly. `POST /api/v1/signup` takes a puzzle from `GET /api/v1/signup/challenge`. Metric `guardian_pow_checks_total`.
+- **Proof-of-work challenges** (V9, built): an ALTCHA-style puzzle (SHA-256 of a salt and a secret number up to 50000, sealed with the keyring, each answered once through `used_challenge`) on sign-up and forgot-password always, and on sign-in once an address has failed three times (owner's choice). `guardian.js` solves it from page load, in about a third of a second on a laptop; a form sent before then waits for it. Without JavaScript the page explains why the form needs it; sign-in works without it until an address fails repeatedly. (`POST /api/v1/signup` and its puzzle route were removed in the optimisation review: the management UI never used them, and sign-up is a sign-in page.) Metric `guardian_pow_checks_total`.
 
 - **Hidden groups, requests to join, default groups** (A26, A33, A34, built 2026-11-21): three group switches (hidden; people can ask to join; new accounts join), never on built-in groups, hidden and requestable not together. Requests (`group_request`, one open per account and group, 10 an hour, decided ones kept 30 days) come from the account area or the no-access page; the owners decide, or Guardian admins for a group without owners; both sides are emailed (E7, E8); an approval adds the membership, optionally until a date. Closing a group to requests withdraws the open ones. New accounts join the default groups in the same statement that creates them.
 - **Notification settings** (U21, built 2026-11-21, owner's design with the master switch dropped): Account →
@@ -411,6 +413,96 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
   account's request can only be denied, and a deleted account's requests end with it; API answers are
   `no-store` and `nosniff`; names refuse control and invisible formatting characters, and requesters' text in
   emails is plain and quoted as theirs. The other notes went to 1.x (section 6).
+- **Fourth review, by area (2026-12-02):** six reviewers (infrastructure, credentials, OIDC, authorization,
+  browser surface, abuse), then two verifiers; 35 findings, none rejected. Fixed in batches:
+  - **A, availability (done):** Go's memory limit from the container's (the High one: a few sign-ins at once
+    OOM-killed a pod), the chart's memory request 256Mi; every body capped at 1 MiB; right passwords limited
+    per account (20 per window) and signed-in hashing checks "busy"; refused sign-ins write nothing once the
+    address is over its limit, and the per-address limit follows the typed name; honeypot hits audited once
+    per address an hour, `authorize.denied` once per account and app an hour, `consent.granted` only when
+    consent grows; 3 confirmation emails per address an hour; forgot-password does its work after answering;
+    back-channel deliveries at most 2 per address at a time, tokens signed per attempt; `http://` issuers
+    only for loopback hosts unless `ALLOW_INSECURE_ISSUER=true`.
+  - **B, accounts (done):** once an account has a second factor, the API's factor routes (add, replace,
+    remove, renew recovery codes) need a session that passed it, so a password-only session cannot give
+    itself two-factor; every new session in a browser (sign-in, sign-up, a sign-up's link) ends the one it
+    replaces, and a reset leaves another account's session alone; removing your own last factor, and
+    `mfa reset-totp --all`, end open reset links; a reset refuses the username as the password; restoring an
+    account asks for a recent sign-in; adding a member to a group that gives rights asks for it before the
+    account is looked up; an owner's and app admin's lists need two-factor; join-request emails name the
+    requester by username, with the display name quoted; key names refuse invisible formatting characters.
+  - **C, keys (done):** a signing key's private part goes when it starts retiring (it never signs again),
+    and an emergency rotation retires the retiring key too; re-encryption waits until every replica
+    reports the same first keyring key (`keyring_replica`), and `keys reencrypt` refuses before; the
+    keyring check opens one stored value per key id, so a different key under a used id is refused; a
+    malformed keyring entry is named by its position, never by its text.
+  - **D, OIDC (done):** `/userinfo` applies a refresh's live checks (access rule, "Require two-factor",
+    scopes and consent); `prompt=none` with an `id_token_hint` for another user answers `login_required`;
+    `request`/`request_uri` answer `request_not_supported`/`request_uri_not_supported`, other response
+    modes and `prompt=none` with other values `invalid_request`; `POST /authorize` redirects to the GET;
+    discovery publishes `response_modes_supported`, `request(_uri)_parameter_supported: false` and
+    `authorization_response_iss_parameter_supported`.
+  - **E, infrastructure (done, except the machine API question):** `trustedProxies` examples and docs name
+    only the proxies' own addresses; `networkPolicy.publicFrom` can limit who reaches the public port; the
+    bundled Postgres gets no egress; `/tmp` volumes capped at 64Mi; `restore --apply-deletions -` reads the
+    deletion log and then the backup from stdin (the image cannot copy a file in); every GitHub Action
+    pinned to a commit SHA, with Dependabot keeping them and the base images current; read-only
+    `permissions` and `persist-credentials: false` in the CI workflows; the UI image on nginx's stable
+    branch; Compose publishes 3001 on localhost only and takes a drill's keyring from `.env`; INSTALL.md
+    section 6, "Securing the installation"; the admin password key is optional in the Secret.
+  - **What the machine API tells apps (owner, 2026-12-03):** every listed person shows `sub`, username, display
+    name and groups; the email and the rest of the profile only after they signed in to a first-party app, or
+    consented to another. A Guardian admin can give an app member details (everything its scopes allow, for
+    everyone it lists), for apps that must reach members before they sign in. Turning the machine API or
+    member details on needs a recent confirm-it's-you. Sign-up tells people so. This closes the path where
+    an app admin who owns a group added someone to read their email.
+- **Optimisation review (2026-12-03):** three reviewers (speed, efficiency and scalability, refactoring),
+  measured on seeded databases of up to 100k accounts, 200k sessions and 2.5M audit entries. Done in batches:
+  - **O1, quick wins (done):** sessions looked up by uuid (a refresh read the whole session table: 25 ms →
+    4 ms at 200k sessions); the initial admin password hashed only when it is still to be set (idle memory
+    ~100 MB → 40 MB); key maintenance counts keyring values in the database and reads only what it re-encrypts
+    or checks; audit lookups by account or app use one index per place an id can be (406 ms → 0.1 ms at 2M
+    entries), the retention clean-up a block range index; the sign-in pages' stylesheet links its fonts and
+    images versioned, every static file has an ETag, text files go gzipped; the management UI is precompressed
+    (303 KB → 99 KB); indexes for the account list and one-time tokens; idle database connections close;
+    the temporary-password page checks "busy"; dead code and unused columns removed (`app.jwks`,
+    `app_secret.label`/`revoked_at`, `scope.app_id`, `account_consent.revoked_at`, `session_app.first_seen_at`,
+    `audit_log.target_type`/`target_id`, unused status and purpose values).
+  - **O2, hot paths (done):** a token answer and /userinfo read the session, account, the app's groups and
+    consent in one query; refreshes no longer write `session_app`; scope claims come from memory; a
+    session's last use is written at most every half idle timeout (at most hourly), so an idle session may
+    last up to that much longer; the machine API reads a member list in one query whatever its size
+    (500 members: 1 503 statements → 1); /authorize reads the username with the session and asks for
+    consent only for apps that are not first-party; `/me` takes 2 queries instead of 8, and admin checks
+    use the flag read with the session; the admin area loads its overview alongside `/me`; a password
+    sign-in counts its attempt in one statement and records success in one (14 statements → about 7); the
+    `/metrics` state takes two passes instead of five (about 485 ms → 115 ms of database time at 100k
+    accounts).
+  - **O3, shared work once (done):** the hourly clean-up, the daily summaries and the signing-key schedule
+    run on one replica per round (a Postgres advisory lock taken without waiting); the other replicas skip
+    the round instead of repeating the scans.
+  - **O4, rotating refresh tokens in place (done):** one row per sign-in instead of one per refresh (about
+    1 KB per refresh before, kept up to 30 days: 6 to 30 GB for 10,000 mobile users), no clean-up across
+    sign-ins at each refresh, and refreshes of different sign-ins no longer wait on each other.
+  - **O5, simpler code (in parts):**
+    - **O5a (done):** `POST /api/v1/signup` and its puzzle route removed (sign-up is a sign-in page); the
+      app's grant columns replaced by one `machine_api` flag (`App.AllowsGrant`; PKCE simply required), and
+      an access change with its machine API settings saved in one transaction; app and account changes are
+      one fixed UPDATE each; `email_verified_at` removed, since only confirmed addresses are stored
+      (`email_verified` is true whenever there is an address).
+    - **O5b (done):** one check of delegated rights (an administrator, or an app's or group's admins through
+      their group, then two-factor) for single items and lists; one counter and password check for "confirm
+      it's you" shared by the API and the two-factor setup page (which now also says when the hasher is
+      busy); one validation of app settings for creating and changing an app (an app admin sending the
+      app's current admins is no longer refused); prompt=none answered in one place; one way to save a
+      password the account chose itself.
+    - **O5c (done):** back-channel logouts are delivered by one package (`internal/logout`) that every
+      part sending them uses, and ending a session returns ready-made notices; the runbook commands share
+      one set of rules for dry runs, `--reason` and `--confirm`, and each subcommand is its own function.
+    - **O5d (done):** the management UI's profile forms share their fields, change detection and language
+      and time-zone selects, and one `isCancelled`; shared e2e helpers. Not done, on purpose: a generic
+      rate-limit type (little gain), handlers that return errors (REF12, churn for lines), and one
+      membership-expiry cell (the two pages lay it out differently).
 - **After tagging,** `00001_init.sql` is frozen and the compatibility rules apply. Until then nothing is deployed, so removed or renamed settings are simply dropped: no warnings or refusals for legacy options.
 
 ### Release checklist for v1.0.0
@@ -423,9 +515,71 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - [x] No secrets or personal data in logs. The images run as non-root with read-only root filesystems. (2026-11-21; see 1.0 above.)
 - [ ] All docs listed above are current, including the recreated app-to-Guardian communication diagrams.
 
+### Moved from 1.x into 1.0 (owner, 2026-12-03)
+- **Hosted logos and profile pictures (done):** uploaded to Guardian, never loaded from another host, so
+  showing one tells nobody else who looked. Decided: uploads only (the address fields are gone, and the
+  sign-in pages and management UI load images from Guardian alone); the `picture` claim is the picture's
+  address on Guardian, public but random. Uploads (PNG, JPEG or GIF, up to 5 MB and 40 megapixels) are
+  re-encoded to at most 512 pixels a side, as PNG with transparency or JPEG, without metadata, and served at
+  `/media/<id>`, cached for a year (a new upload gets a new id). Images live in the `media` table, are backed
+  up, and go when replaced, removed, or when their account is erased or their app deleted.
+- **Passkey-only accounts (done, U22):** a user removes their password on AC2 by signing in with a passkey on
+  its own (no username typed), which shows the passkey works without it; they are warned when they have only
+  one. They then sign in with passkeys only, and can set a password again at any time. The last passkey of
+  such an account cannot be removed. A reset link adds a new passkey on that device (S11), after a code from
+  the authenticator app or a recovery code when the account has one, so the email alone does not take an
+  account with two-factor; "Set a password instead" is the second choice. An administrator's two-factor reset
+  is refused until the account has a password (a temporary one, A6), and the seeded admin's first password
+  (P5) is never given back to an admin that went passkey-only. Emails E12 and E13.
+
+### Post-quantum cryptography (CNSA 2.0): in 1.0 (2026-12-03)
+On 2026-12-03 the NSA, CISA and ONCD urged National Security Systems to speed up the move to post-quantum
+cryptography, after AI labs privately reported findings about cryptography in use today. CNSA 2.0 is now
+the priority and a procurement requirement from 2027. The urgency is mostly about data that must stay secret
+for years ("harvest now, decrypt later"). CNSA 2.0's suite: ML-KEM-1024 for key establishment, ML-DSA-87 for
+signatures (LMS/XMSS for firmware and software), AES-256 and SHA-384. Hybrid (classical plus PQ) use is
+recommended until 2030, PQ only after.
+
+**Where Guardian uses cryptography, and what CNSA 2.0 asks of each:**
+
+| Use | Today | Quantum risk | Move to |
+|---|---|---|---|
+| Backups (`guardian backup`) | age, X25519 recipients | High: a backup copied today can be decrypted later | age's hybrid `age1pq1` recipients (ML-KEM-768 + X25519). Guardian already accepts them; ML-KEM-1024 is not offered by age |
+| Token signatures (ID, access, logout tokens; JWKS) | RS256 (default), ES256 per app | Forgery once a quantum computer exists; nothing to harvest | ML-DSA-87 (RFC 9964: `alg` `ML-DSA-87`, JWK `kty` `AKP`) as a third per-app choice; later the composite `ML-DSA-87-ES384` (IETF draft) |
+| TLS from Guardian (Postgres, SMTP, back-channel logouts) | Go 1.26: offers X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 by default, with TLS 1.3 | Harvestable traffic | A setting to prefer or require SecP384r1MLKEM1024; SMTP at TLS 1.3 where the server allows (PQ needs 1.3) |
+| TLS to Guardian | the operator's ingress | Harvestable traffic | Documented: an ingress with OpenSSL 3.5+ and the hybrid groups enabled |
+| Keyring (stored secrets) | AES-256-GCM | None (symmetric, 256-bit) | Nothing |
+| Token, code and link hashes, PKCE, puzzles | SHA-256 | Low (pre-image of 256-bit random values) | Nothing required; PKCE S256 is fixed by the standard |
+| Passwords | Argon2id | None | Nothing |
+| Authenticator apps (TOTP) | HMAC-SHA1 (what the apps support) | None in practice | Nothing |
+| Security keys and passkeys | the authenticator's choice (ES256, EdDSA, RS256) | Forgery later | Accept ML-DSA once authenticators and go-webauthn support it |
+| Release images and the chart | not signed yet | Forgery later | Sign releases; ML-DSA or LMS once the signing tools support it |
+
+What makes this manageable: apps already choose their signing algorithm, the JWKS publishes every
+algorithm's keys, keys rotate on a schedule, and the keyring rotates without downtime.
+
+**Decided (owner, 2026-12-03):** CNSA 2.0-ready (post-quantum offered everywhere, classical kept; no strict
+mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65). The inventory is now
+`docs/CRYPTOGRAPHY.md`.
+
+**Phases:**
+1. **Done 2026-12-03:** `age1pq1` backup keys recommended and tested; `TLS_POST_QUANTUM` (prefer or require
+   SecP384r1MLKEM1024 on Postgres, SMTP and back-channel logouts; the chart's `config.tlsPostQuantum`);
+   docs/CRYPTOGRAPHY.md. Planned as: document `age1pq1` recipients as the recommended backup keys (the chart's CronJob, the
+   runbook) and test a backup and restore with one; a setting for TLS key exchange (`TLS_PQ`: prefer, or
+   require, SecP384r1MLKEM1024) on Guardian's own connections; SMTP tries TLS 1.3 first; the ingress and
+   Postgres guidance; this inventory as `docs/CRYPTOGRAPHY.md`.
+2. **Done 2026-12-03:** ML-DSA-87 as a third per-app algorithm (tokens about 6.7 KB), on Go 1.27. Planned as:
+   move to Go 1.27 (whose `crypto/mldsa` has ML-DSA-87; 1.26 has it only
+   internally), a `jwt.SigningMethod` for `ML-DSA-87`, AKP keys in the JWKS, the `signing_alg` choice and the
+   rotation for it, and INTEGRATION.md. RS256 stays the default and stays published: OIDC requires it, and
+   few app libraries verify ML-DSA yet. Tokens grow: an ML-DSA-87 signature is 4,627 bytes (about 6.2 KB in
+   the token), so an access token in a header is about 7 KB, near common 8 KB header limits.
+3. **Later (1.x):** the composite `ML-DSA-87-ES384` once it is an RFC; ML-DSA-87 the default for new apps
+   once app libraries support it. A strict CNSA-only mode is not planned (owner: CNSA 2.0-ready).
+
 ## 6. After 1.0 (1.x candidates)
 
-- **Passkey-only accounts:** an account with no password, signing in only with passkeys (owner, 2026-11-20). Needs a "remove password" action, and password reset must not quietly add one back.
 - **A metric for group memberships about to expire** (owner held it back from the 1.0 metrics, 2026-11-21).
 - **Email aliases for groups** (owner, 2026-11-21): an address in the installation's domain that reaches a
   group's members, so someone can write to `grafana-admins@example.com` without knowing who they are.
@@ -439,12 +593,8 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **S3-compatible backup storage.**
 - **A bundled CloudNativePG option.**
 - **Invites,** and sign-up approval or closed modes, only if needed.
-- **Hosted app logos** (the second security review, 2026-11-30): logos and pictures load from any https host,
-  which sees who opens the consent page; an upload kept by Guardian avoids that.
-- **Alerts for a sign-in from a new device, and when someone becomes an administrator** (same review).
-- **Hosted profile pictures** (owner, 2026-12-01): like the logos, pictures uploaded to Guardian instead of
-  loaded from any https host. Today the admin account page loads the user's chosen picture, which tells the
-  picture's host (possibly the user) the administrator's address and when they looked.
+- **Alerts for a sign-in from a new device, and when someone becomes an administrator** (the second security
+  review, 2026-11-30).
 - **Notes from the re-review before 1.0** (2026-12-01), not vulnerabilities:
   - `login_after` (a forced fresh sign-in) is sealed but not bound to one authorization request: any sign-in
     in the last 30 minutes satisfies a later request carrying an older value. Apps must check `auth_time`
@@ -455,6 +605,9 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
     by others.
   - The bundled Postgres connection has TLS off; the NetworkPolicy lets only the release's pods reach it.
   - Any pod in the release's namespace can read `/metrics` (no personal data in it).
+  - The bundled Postgres makes Guardian's user a superuser (the image's default); an owner role without
+    superuser would limit what an SQL injection could do. No optional egress policy for the backend yet
+    (back-channel URIs are set by Guardian admins). Base images are pinned by tag, not digest.
   - Erasing an account strips a fixed list of keys from its audit entries; free text such as an
     administrator's reason for a two-factor reset, or a security key's name, can still hold personal details.
 - **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, theming beyond the built-in design, translations (strings are kept in one place so these can be added later).
@@ -489,3 +642,8 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
   10 back-channel logout URIs per app. Moved from 1.x into 1.0 so the schema needs no migration.
 - 2026-11-21: 0.6 built: requirement coverage enforced by a test, the gaps filled, the suite four times faster. UI browser tests stay out of the repository (owner).
 - 2026-11-30: the second security review reverses the 2026-11-19 choice of one timestamp: confirming it's you in the account area moves its own `session.confirmed_at`, and the OIDC `auth_time` moves only with a sign-in, so apps asking for a fresh sign-in get one.
+- 2026-12-03: post-quantum plan (CNSA 2.0) added after the NSA, CISA and ONCD guidance of the same day; waiting for the owner's decisions.
+- 2026-12-03: post-quantum decided: CNSA 2.0-ready, ML-DSA-87 tokens in 1.0; phase 1 built (`TLS_POST_QUANTUM`, post-quantum backup keys, docs/CRYPTOGRAPHY.md).
+- 2026-12-03: ML-DSA-87 tokens built (phase 2); Guardian now needs Go 1.27.
+- 2026-12-03: hosted logos and profile pictures and passkey-only accounts moved into 1.0 (owner); hosted images built.
+- 2026-12-03: passkey-only accounts built (U22).

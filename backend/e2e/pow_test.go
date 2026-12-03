@@ -82,24 +82,14 @@ func TestE2EProofOfWorkOnTheFormsBotsLike(t *testing.T) {
 	wantStatus(t, resp, http.StatusSeeOther) // with the answer, the right password signs in
 	drain(resp)
 
-	// The API's sign-up.
-	raw := newBrowser(t)
-	resp = raw.sendJSON("POST", "/api/v1/signup", map[string]any{"username": "bot", "password": "long-enough-pw-1", "pow_token": "x", "pow_number": "1"})
-	wantStatus(t, resp, http.StatusBadRequest)
-	if body := decodeMap(t, resp); body["error"] != "pow_failed" {
-		t.Errorf("API sign-up without a puzzle: %v", body)
-	}
-	raw.call("POST", "/api/v1/signup", map[string]any{"username": "kotts", "password": "long-enough-pw-1"}, http.StatusCreated) // solved by the helper
-
 	after := scrape(t)
 	for series, want := range map[string]float64{
-		`guardian_pow_checks_total{form="signup",result="missing"}`:    1,
-		`guardian_pow_checks_total{form="signup",result="invalid"}`:    2,
-		`guardian_pow_checks_total{form="signup",result="passed"}`:     1,
-		`guardian_pow_checks_total{form="forgot",result="missing"}`:    1,
-		`guardian_pow_checks_total{form="login",result="missing"}`:     1,
-		`guardian_pow_checks_total{form="login",result="passed"}`:      1,
-		`guardian_pow_checks_total{form="api_signup",result="passed"}`: 1,
+		`guardian_pow_checks_total{form="signup",result="missing"}`: 1,
+		`guardian_pow_checks_total{form="signup",result="invalid"}`: 2,
+		`guardian_pow_checks_total{form="signup",result="passed"}`:  1,
+		`guardian_pow_checks_total{form="forgot",result="missing"}`: 1,
+		`guardian_pow_checks_total{form="login",result="missing"}`:  1,
+		`guardian_pow_checks_total{form="login",result="passed"}`:   1,
 	} {
 		if got := after[series] - before[series]; got != want {
 			t.Errorf("%s went up by %v, want %v", series, got, want)

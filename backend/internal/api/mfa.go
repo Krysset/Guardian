@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"guardian/internal/logout"
 	"net/http"
 	"strings"
 	"time"
@@ -12,7 +13,6 @@ import (
 
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
-	"guardian/internal/oidc"
 	"guardian/internal/passkey"
 	db "guardian/internal/store"
 	"guardian/internal/web"
@@ -28,6 +28,26 @@ import (
 //	POST /me/mfa/keys/finish   -> {setup_token, credential, name}: 201 the key, or for the first method
 //	                              200 the recovery codes and a new setup_token
 //	POST /me/mfa/finish        -> {setup_token, recovery_code}: saved
+
+// factorGuard lets a change to the account's own second factors go ahead: it needs a recent confirm-it's-you,
+// and, once the account has a second factor, a session that passed it. A session signed in with the password
+// alone must not add, replace or remove factors (or renew recovery codes and use one): that would give it
+// two-factor, and with it administrator or owner rights, without the factor. The management UI sends such a
+// session to /mfa/stepup, as for any 403 mfa_required.
+func factorGuard(w http.ResponseWriter, r *http.Request) bool {
+	// Two-factor first, so the person is not asked to confirm it's them and then sent away to step up.
+	if !httpx.PassedMFA(r) {
+		has, err := db.HasSecondFactor(httpx.AccountID(r))
+		if err != nil {
+			accountFail(w, err)
+			return false
+		}
+		if has && !httpx.RequireMFASession(w, r) {
+			return false
+		}
+	}
+	return httpx.RequireReauth(w, r)
+}
 
 func mfaFail(w http.ResponseWriter, err error) {
 	switch {
@@ -53,7 +73,7 @@ func mfaFail(w http.ResponseWriter, err error) {
 }
 
 func startTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	if !httpx.RequireReauth(w, r) {
+	if !factorGuard(w, r) {
 		return
 	}
 	acct, err := db.GetAccount(httpx.AccountID(r))
@@ -74,7 +94,7 @@ func confirmTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		SetupToken string `json:"setup_token"`
 		Code       string `json:"code"`
 	}
-	if !httpx.DecodeJSON(w, r, &req) || !httpx.RequireReauth(w, r) {
+	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
 	codes, token, err := web.ConfirmTOTPSetup(httpx.AccountID(r), req.SetupToken, req.Code)
@@ -91,12 +111,15 @@ func finishSetup(w http.ResponseWriter, r *http.Request) {
 		SetupToken   string `json:"setup_token"`
 		RecoveryCode string `json:"recovery_code"`
 	}
-	if !httpx.DecodeJSON(w, r, &req) || !httpx.RequireReauth(w, r) {
+	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
 	acct, err := db.GetAccount(httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, err)
+		return
+	}
+	if hashingBusy(w) {
 		return
 	}
 	amr, err := web.FinishSetup(acct, req.SetupToken, req.RecoveryCode, httpx.ClientIP(r))
@@ -113,7 +136,7 @@ func finishSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func startKeySetup(w http.ResponseWriter, r *http.Request) {
-	if !httpx.RequireReauth(w, r) {
+	if !factorGuard(w, r) {
 		return
 	}
 	opts, token, err := passkey.BeginRegistration(httpx.AccountID(r))
@@ -130,7 +153,7 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 		Credential json.RawMessage `json:"credential"`
 		Name       string          `json:"name"`
 	}
-	if !httpx.DecodeJSON(w, r, &req) || !httpx.RequireReauth(w, r) {
+	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
 	name, ok := web.KeyName(req.Name)
@@ -146,6 +169,9 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 	k, err := passkey.FinishRegistration(acct.ID, req.SetupToken, req.Credential)
 	if err != nil {
 		mfaFail(w, err)
+		return
+	}
+	if hashingBusy(w) {
 		return
 	}
 	saved, codes, token, err := web.AddKey(acct, name, k, httpx.ClientIP(r))
@@ -192,7 +218,7 @@ func removeKey(w http.ResponseWriter, r *http.Request)  { removeFactor(w, r, chi
 // removeFactor removes the authenticator app or one security key; the recovery codes go with the last
 // method. An account that must use two-factor (administrators, group owners) keeps at least one.
 func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
-	if !httpx.RequireReauth(w, r) {
+	if !factorGuard(w, r) {
 		return
 	}
 	id := httpx.AccountID(r)
@@ -202,6 +228,11 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 		return
 	}
 	name, _, err := db.RemoveFactor(id, factor, reason != "")
+	if errors.Is(err, db.ErrLastPasskey) {
+		httpx.ErrorCode(w, http.StatusConflict, "last_passkey",
+			"This is your last passkey, and your account has no password. Add another passkey or set a password first.")
+		return
+	}
 	if errors.Is(err, db.ErrLastFactor) {
 		httpx.ErrorCode(w, http.StatusConflict, "mfa_required", reason+" Keep at least one two-factor method.")
 		return
@@ -222,7 +253,7 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 
 // renewRecoveryCodes makes new recovery codes; finishRecoveryCodes puts them in place once one is typed back.
 func renewRecoveryCodes(w http.ResponseWriter, r *http.Request) {
-	if !httpx.RequireReauth(w, r) {
+	if !factorGuard(w, r) {
 		return
 	}
 	id := httpx.AccountID(r)
@@ -246,7 +277,10 @@ func finishRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 		SetupToken   string `json:"setup_token"`
 		RecoveryCode string `json:"recovery_code"`
 	}
-	if !httpx.DecodeJSON(w, r, &req) || !httpx.RequireReauth(w, r) {
+	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
+		return
+	}
+	if hashingBusy(w) {
 		return
 	}
 	if err := web.FinishRecoveryCodes(httpx.AccountID(r), req.SetupToken, req.RecoveryCode, httpx.ClientIP(r)); err != nil {
@@ -278,6 +312,11 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
+	if !acct.HasPassword {
+		httpx.ErrorCode(w, http.StatusConflict, "passwordless",
+			"This account signs in with passkeys only, so resetting two-factor would lock it out. Set a temporary password first.")
+		return
+	}
 	n, err := db.RemoveMFA(acct.ID)
 	if err != nil {
 		accountFail(w, err)
@@ -292,7 +331,7 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
 		map[string]any{"account": acct.ID, "reason": req.Reason, "sessions_ended": true})
 	if acct.Email != "" {

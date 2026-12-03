@@ -14,6 +14,10 @@ on:
 # A newer push to the same pull request cancels the run it replaces. The group starts with this workflow's
 # own name (github.workflow would be "release" when the release workflow calls it), and runs on main and
 # tags are never cancelled.
+# Read-only: these jobs only check out, build and test.
+permissions:
+  contents: read
+
 concurrency:
   group: backend-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -43,8 +47,10 @@ jobs:
       DB_PASSWORD: guardian
       DB_NAME: guardian_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -57,6 +63,8 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Build the backend image
         run: docker build -t guardian-backend:ci backend

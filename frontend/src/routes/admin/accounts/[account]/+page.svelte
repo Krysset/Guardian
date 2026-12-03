@@ -3,15 +3,17 @@
      with expiry, recent activity, and delete or erase. -->
 <script lang="ts">
 	import Avatar from '#lib/components/Avatar.svelte';
+	import ImageUpload from '#lib/components/ImageUpload.svelte';
 	import { goto, refreshAll } from '$app/navigation';
-	import { api, ApiError, type Schema } from '#lib/api/client.ts';
+	import { api, ApiError, type Schema, isCancelled } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import { copyText, generatePassword } from '#lib/password.ts';
 	import { eventWords } from '#lib/events.ts';
 	import { dateInput, endOfDay, formatDate, formatWhen, maskEmail, messageOf } from '#lib/format.ts';
-	import { localeOptions, zoneOptions } from '#lib/locales.ts';
+	import LocaleZoneFields from '#lib/components/LocaleZoneFields.svelte';
+	import { changedFields, profileFields } from '#lib/profile.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -31,26 +33,20 @@
 	let note = $state<{ section: string; ok: boolean; text: string } | null>(null);
 	const say = (section: string, ok: boolean, text: string) => (note = { section, ok, text });
 	const fail = (section: string, e: unknown) => {
-		if (!(e instanceof ApiError && e.code === 'cancelled')) say(section, false, messageOf(e));
+		if (!isCancelled(e)) say(section, false, messageOf(e));
 	};
 
 	// Profile
-	type Fields = { username: string; display_name: string; given_name: string; family_name: string; picture_url: string; locale: string; zoneinfo: string; email: string };
-	const fromAccount = (a: Schema<'Account'>): Fields => ({
-		username: a.username,
-		display_name: a.display_name ?? '',
-		given_name: a.given_name ?? '',
-		family_name: a.family_name ?? '',
-		picture_url: a.picture_url ?? '',
-		locale: a.locale ?? '',
-		zoneinfo: a.zoneinfo ?? '',
-		email: a.email ?? ''
-	});
+	// An administrator also sets the address (it counts as confirmed).
+	const fromAccount = (a: Schema<'Account'>) => ({ ...profileFields(a), email: a.email ?? '' });
 	// svelte-ignore state_referenced_locally
 	let saved = $state(fromAccount(data.account));
 	// svelte-ignore state_referenced_locally
 	let form = $state(fromAccount(data.account));
 	let showEmail = $state(false);
+	// The picture is uploaded on its own, at once, not with the form.
+	// svelte-ignore state_referenced_locally
+	let picture = $state(data.account.picture_url ?? '');
 	// Another account opened from this page (a link in its activity, say): start from that one.
 	// svelte-ignore state_referenced_locally
 	let shownId = data.account.id;
@@ -59,22 +55,20 @@
 			shownId = data.account.id;
 			saved = fromAccount(data.account);
 			form = fromAccount(data.account);
+			picture = data.account.picture_url ?? '';
 			showEmail = false;
 			note = null;
 		}
 	});
-	const changes = $derived(Object.fromEntries(Object.entries(form).filter(([k, v]) => v.trim() !== saved[k as keyof Fields])));
+	const changes = $derived(changedFields(form, saved));
 	const dirty = $derived(Object.keys(changes).length > 0);
-	const locales = $derived(localeOptions(saved.locale));
-	const zones = $derived(zoneOptions(saved.zoneinfo));
 
 	async function saveProfile(event: SubmitEvent) {
 		event.preventDefault();
 		note = null;
 		if (!dirty) return;
 		try {
-			const body = Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v.trim()]));
-			const updated = await api.patch('/accounts/{account}', { path, body });
+			const updated = await api.patch('/accounts/{account}', { path, body: changes });
 			saved = fromAccount(updated);
 			form = fromAccount(updated);
 			say('profile', true, 'Saved.');
@@ -235,12 +229,13 @@
 <div class="ph">
 	<p class="crumb"><a href="/admin/accounts">Accounts</a> / {name}</p>
 	<div class="title">
-		<Avatar name={saved.display_name || name} picture={saved.picture_url} size={52} />
+		<Avatar name={saved.display_name || name} {picture} size={52} />
 		<div>
 			<h1>{name}</h1>
 			<div class="badges">
 				{#if account.status === 'active'}<span class="badge ok">Active</span>{:else}<span class="badge mute">Disabled</span>{/if}
 				{#if account.must_change_password}<span class="badge hl">Must choose a new password</span>{/if}
+				{#if account.has_password === false}<span class="badge">Passkeys only</span>{/if}
 				{#if account.is_admin}<span class="badge">Administrator</span>{/if}
 			</div>
 		</div>
@@ -267,21 +262,18 @@
 			{/if}
 			<p class="hint">An email set here counts as confirmed. Empty removes it.</p>
 		</div>
-		<div><label class="lbl" for="pic">Picture address</label><input class="in" id="pic" type="url" bind:value={form.picture_url} placeholder="https://…" /></div>
-		<div>
-			<label class="lbl" for="lc">Language</label>
-			<select class="in" id="lc" bind:value={form.locale}>
-				<option value="">Not set</option>
-				{#each locales as l (l.tag)}<option value={l.tag}>{l.name} · {l.tag}</option>{/each}
-			</select>
+		<div class="wide">
+			<span class="lbl">Picture</span>
+			<ImageUpload
+				bind:url={picture}
+				label="Picture"
+				fallback={name.slice(0, 1).toUpperCase()}
+				preview={false}
+				upload={async (file) => (await api.put('/accounts/{account}/picture', { path: { account: account.id }, file })).url}
+				remove={() => api.delete('/accounts/{account}/picture', { path: { account: account.id } })}
+			/>
 		</div>
-		<div>
-			<label class="lbl" for="tz">Time zone</label>
-			<select class="in" id="tz" bind:value={form.zoneinfo}>
-				<option value="">Not set</option>
-				{#each zones as z (z)}<option value={z}>{z}</option>{/each}
-			</select>
-		</div>
+		<LocaleZoneFields bind:locale={form.locale} bind:zoneinfo={form.zoneinfo} savedLocale={saved.locale} savedZone={saved.zoneinfo} />
 	</div>
 	{@render message('profile')}
 	<div class="actions">
@@ -314,11 +306,15 @@
 			<form class="row bottom" onsubmit={resetTwoFactor} novalidate>
 				<span class="grow">
 					<strong>Reset two-factor</strong>
-					<span class="hint block">Removes {twoFactorMethods(account.mfa)} and the recovery codes. {name} is emailed. A reason is required.</span>
+					{#if account.has_password === false}
+						<span class="hint block">{name} signs in with passkeys only, so their passkeys stay until they have a password. Set a temporary password above first.</span>
+					{:else}
+						<span class="hint block">Removes {twoFactorMethods(account.mfa)} and the recovery codes. {name} is emailed. A reason is required.</span>
+					{/if}
 					<label class="visually-hidden" for="reason">Reason</label>
 					<input class="in reason" id="reason" bind:value={reason} maxlength="500" placeholder="Reason, for example: lost their phone" />
 				</span>
-				<button class="btn alt" type="submit">Reset two-factor</button>
+				<button class="btn alt" type="submit" disabled={account.has_password === false}>Reset two-factor</button>
 			</form>
 		{/if}
 		<div class="row">

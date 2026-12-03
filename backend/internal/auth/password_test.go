@@ -148,24 +148,6 @@ func TestRandomTokenAndHashToken(t *testing.T) {
 	}
 }
 
-func TestNewUUIDIsV4(t *testing.T) {
-	re := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	seen := map[string]bool{}
-	for i := 0; i < 100; i++ {
-		id, err := NewUUID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !re.MatchString(id) {
-			t.Fatalf("not a v4 UUID: %s", id)
-		}
-		if seen[id] {
-			t.Fatal("duplicate uuid")
-		}
-		seen[id] = true
-	}
-}
-
 // Busy turns on once more hashes wait than the slots and the queue allow, so the sign-in pages refuse new
 // work instead of queueing it until everything times out.
 func TestBusyWhenTheHashQueueIsFull(t *testing.T) {

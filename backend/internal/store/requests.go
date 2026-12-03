@@ -218,7 +218,7 @@ func DecideGroupRequest(groupID, requestID, by string, approve bool, expiresAt *
 // owner group's active members, or Guardian admins when the group has no owner group.
 func GroupDeciders(groupID string) ([]Account, error) {
 	rows, err := GetDatabaseConnection().Query(`SELECT `+accountColumns+` FROM account a
-		WHERE a.status = 'active' AND a.deleted_at IS NULL AND a.email IS NOT NULL AND a.email_verified_at IS NOT NULL
+		WHERE a.status = 'active' AND a.deleted_at IS NULL AND a.email IS NOT NULL
 		  AND EXISTS (SELECT 1 FROM group_member m JOIN user_group g ON g.id = $1
 		      WHERE m.account_id = a.id AND `+activeMember+`
 		        AND m.group_id = COALESCE(g.owner_group_id, (SELECT id FROM user_group WHERE key = $2)))`, groupID, AdminGroupKey)

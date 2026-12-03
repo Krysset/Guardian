@@ -17,22 +17,17 @@ func homePage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
-	acct, err := db.GetAccount(sess.AccountID)
-	if err != nil {
-		Error(w, ServerError)
-		return
-	}
-	if acct.MustChangePassword {
+	if sess.MustChangePassword {
 		http.Redirect(w, r, MustChangePasswordURL(""), http.StatusFound)
 		return
 	}
-	apps, err := db.AppsForHome(acct.ID)
+	apps, err := db.AppsForHome(sess.AccountID)
 	if err != nil {
 		slog.Error("failed to list the apps for Home", "error", err)
 		Error(w, ServerError)
 		return
 	}
-	page := Page{Title: "Home", Username: acct.Username, CSRF: httpx.CSRFToken(w, r)}
+	page := Page{Title: "Home", Username: sess.Username, CSRF: httpx.CSRFToken(w, r)}
 	for _, a := range apps {
 		if a.Connected {
 			page.Connected = append(page.Connected, a.App)

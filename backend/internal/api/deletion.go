@@ -1,6 +1,7 @@
 package api
 
 import (
+	"guardian/internal/logout"
 	"net/http"
 	"strings"
 	"time"
@@ -8,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"guardian/internal/httpx"
-	"guardian/internal/oidc"
 	db "guardian/internal/store"
 )
 
@@ -41,7 +41,7 @@ func deleteMe(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	httpx.ClearSessionCookie(w)
 	d, _ := db.GetDeletedAccount(acct.ID)
 	db.Audit("account.deleted", acct.ID, "", httpx.ClientIP(r), map[string]any{"target": acct.ID, "by": "self", "erase_after": d.EraseAfter})
@@ -79,7 +79,7 @@ func deleteAccount(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices) // apps that support back-channel logout drop the user at once
+	logout.Send(notices) // apps that support back-channel logout drop the user at once
 	d, _ := db.GetDeletedAccount(id)
 	db.Audit("account.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "erase_after": d.EraseAfter})
 	httpx.NoContent(w)
@@ -95,8 +95,13 @@ func listDeletedAccounts(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, list(accounts))
 }
 
-// restoreAccount brings a deleted account back during its grace period (A8).
+// restoreAccount brings a deleted account back during its grace period (A8). A protected change: the account
+// gets its group memberships back, administrators' and owners' included, which adding them directly needs a
+// recent confirm-it's-you for.
 func restoreAccount(w http.ResponseWriter, r *http.Request) {
+	if !httpx.RequireReauth(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "account")
 	groups, err := db.RestoreAccount(id)
 	if err != nil {
@@ -144,7 +149,7 @@ func eraseAccount(w http.ResponseWriter, r *http.Request) {
 			accountFail(w, err)
 			return
 		}
-		oidc.SendLogoutNotices(notices)
+		logout.Send(notices)
 	}
 	if err := db.EraseAccount(id); err != nil {
 		accountFail(w, err)

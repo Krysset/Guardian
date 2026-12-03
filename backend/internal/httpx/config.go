@@ -72,3 +72,18 @@ func HSTS(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// MaxBody caps every request body on the public listener at MaxBodyBytes. Handlers set smaller caps where
+// they know their size; this one is for the rest, so no form or JSON body can hold megabytes in memory
+// (Go reads up to 10 MB of a form by default).
+func MaxBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// MaxBodyBytes is the largest request body the public listener reads (MaxBody).
+const MaxBodyBytes = 1 << 20

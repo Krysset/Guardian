@@ -21,7 +21,7 @@ Page ids: **S** sign-in pages, **H** home (`/`), **AC** account area (`/account`
 | S8 Already signed in | Who is signed in; go to the account area, or sign out. | U6 | User | 0.1 |
 | S9 Error | Broken requests from apps, expired forms and links, unknown pages, server errors. | V4 | Visitor | 0.1 |
 | S10 Forgot password | Ask for a reset link. | V5 | Visitor | 0.3 |
-| S11 Reset password | Set a new password from the link. | V5 | Visitor | 0.3 |
+| S11 Reset password | Set a new password from the link; an account without a password adds a passkey instead (1.0). | V5, U22 | Visitor | 0.3 |
 | S12 Email confirmation | The result of a confirmation link. | V6 | Visitor | 0.3 |
 | S13 Second factor | Authenticator code, or a recovery code; switch to a security key (0.5). | V7 | Visitor | 0.3 |
 | S14 Security key | Waiting for a security key or passkey (needs JavaScript). | V7, V8 | Visitor | 0.5 |
@@ -41,7 +41,7 @@ The account area opens on AC1 Profile.
 | Page | Purpose | Requirements | Who | Release |
 |---|---|---|---|---|
 | AC1 Profile | Name, picture, locale, time zone, username, email (masked until shown, with its confirmation state). | U7, U8, U9 | User | 0.4 |
-| AC2 Security | Password, two-factor methods, security keys and passkeys (0.5), recovery codes. | U10, U11 | User | 0.4 |
+| AC2 Security | Password (or passkeys only, 1.0), two-factor methods, security keys and passkeys (0.5), recovery codes. | U10, U11, U22 | User | 0.4 |
 | AC3 Sessions | Where they are signed in; sign out one or all. | U12 | User | 0.4 |
 | AC4 Connected apps | Apps they use, what each can see; remove access. | U13 | User | 0.4 |
 | AC5 Groups | Groups they are in (not hidden ones), the groups they own (with waiting requests), linking to AC6; their requests to join, and groups they may ask to join. | U18, O1, A33 | User | 0.4 |
@@ -87,6 +87,8 @@ Sent only to accounts with a confirmed address (except E1, which confirms it).
 | E9 You already have an account (sign-up with a taken address) | V3 | 1.0 |
 | E10 Daily summary | U21 | 1.0 |
 | E11 Someone tried to use your address (an address change to a taken address) | U9 | 1.0 |
+| E12 Your password was removed (the account now signs in with passkeys only) | U22 | 1.0 |
+| E13 A passkey was added with a reset link | U22, V5 | 1.0 |
 
 ## What each page contains
 
@@ -138,13 +140,15 @@ appear from that release; until then the page is drawn without them.
 **S2 Sign up**
 - Fields: username (with its rule: 3–64 letters, digits, `.`, `_`, `-`); password, twice; email (0.3:
   optional, or required when `REQUIRE_EMAIL` is set); a honeypot field that people never see.
-- Shows the three notices:
+- Shows the four notices:
   - without an email, only an administrator can reset a forgotten password;
   - Guardian is a hobby project under active development;
-  - use a password you use nowhere else.
+  - use a password you use nowhere else;
+  - apps reached through a group see the username, display name and groups; the email and the rest of the
+    profile only after a sign-in to them, or consent.
 - Actions: Create account. "Already have an account? Sign in".
 - Always carries a proof-of-work puzzle (V9), solved by the page's script while the form is filled in.
-- States: username taken; email already in use (0.3); password too short; passwords do not match; too many
+- States: username taken; password too short or too common; passwords do not match; too many
   sign-ups from this address; the page needs JavaScript (a note under the form, and the error if sent
   without it); the check failed or took too long, try again.
 - After sign-up the user is signed in and continues to the app they came from (or their account). With an
@@ -220,6 +224,10 @@ appear from that release; until then the page is drawn without them.
 - Actions: Save.
 - States: link expired or used (S9 variant).
 - Built in 0.3: after saving, every session of the account ends and S1 confirms the change.
+- Passkeys only (1.0, U22): an account without a password sees "Add a passkey" instead: the browser saves a
+  new passkey, and an account with two-factor also types a code from its authenticator app or a recovery code.
+  A wrong code uses up neither the link nor the code. "Set a password instead" shows the password form.
+  Afterwards every session ends, E13 is sent, and S1 says the passkey was added.
 
 **S12 Email confirmation** (0.3)
 - Opening the link confirms nothing (mail filters open links): it shows "Confirm your email address" with the
@@ -294,15 +302,19 @@ appear from that release; until then the page is drawn without them.
 ### Account area
 
 **AC1 Profile**
-- Fields: picture (an https address, with a preview); display name; given name; family name; username;
-  locale; time zone.
+- Fields: picture (uploaded at once with Upload or Change, and Remove; PNG, JPEG or GIF up to 5 MB, which
+  Guardian re-encodes and serves itself); display name; given name; family name; username; locale; time zone.
 - Shows the email (0.3), masked until shown, in one of these states: none (add one); confirmed (change,
   remove); a new address waiting for confirmation (resend the link, cancel).
 - Actions: Save. Changing the username or email asks to confirm it's you (AC8, 0.3).
-- States: username taken; picture address not https.
+- States: username taken; picture not an image, or too large.
 
 **AC2 Security**
 - **Password:** current password, and the new one twice; Change. Shows that other sessions are signed out.
+  - Passkeys only (1.0, U22): "Remove password" signs in with a passkey on its own (the browser offers the
+    account's passkeys, no username typed), then the password goes and E12 is sent. Offered once the account
+    has a passkey; warns when it has only one. Without a password the card says so and offers "Set a
+    password"; the last passkey cannot be removed, and AC8 offers no password.
 - **Two-factor** (0.3):
   - whether it is on, and whether it is required for you and why;
   - authenticator app: set up or remove;
@@ -438,7 +450,7 @@ appear from that release; until then the page is drawn without them.
 **AD8 App**
 - **Setup:** client id, discovery URL and issuer, each with copy; the redirect URIs.
 - **Settings:**
-  - name (read-only), display name, description, logo, homepage;
+  - name (read-only), display name, description, logo (uploaded once the app exists, like the picture on AC1), homepage;
   - redirect URIs and sign-out redirect URIs (list editors; for an app without a secret the hint names the
     native forms: `http://127.0.0.1/…` on any port, or `com.example.app:/callback`);
   - back-channel logout URIs (a list editor, up to 10; read-only for app admins);
@@ -555,6 +567,7 @@ Nothing since 0.4: every page gets its data from `/api/v1`.
 | U19 | H0 |
 | U20 | H0 |
 | U21 | AC9, E7, E10 |
+| U22 | AC2, S11, E12, E13 |
 | O1 | AC5 |
 | O2 | AC6 |
 | O3 | AC6 |

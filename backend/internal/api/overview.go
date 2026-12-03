@@ -3,12 +3,12 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"guardian/internal/logout"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	"guardian/internal/httpx"
-	"guardian/internal/oidc"
 	db "guardian/internal/store"
 )
 
@@ -39,7 +39,7 @@ func endAccountSessions(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("account.signed_out_everywhere", httpx.AccountID(r), "", httpx.ClientIP(r),
 		map[string]any{"account": acct.ID, "apps_notified": len(notices)})
 	httpx.NoContent(w)

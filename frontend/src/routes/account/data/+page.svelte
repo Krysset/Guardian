@@ -1,7 +1,7 @@
 <!-- AC7 Your data: download a copy, or delete the account (a protected change, AC8, confirmed by typing the
      username). -->
 <script lang="ts">
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api, ApiError, isCancelled } from '#lib/api/client.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import { messageOf } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -25,7 +25,7 @@
 			a.click();
 			setTimeout(() => URL.revokeObjectURL(href), 1000);
 		} catch (e) {
-			if (!(e instanceof ApiError && e.code === 'cancelled')) downloadError = messageOf(e);
+			if (!isCancelled(e)) downloadError = messageOf(e);
 		} finally {
 			downloading = false;
 		}
@@ -49,7 +49,7 @@
 			location.assign('/login');
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'last_admin') error = 'You are the only administrator. Make someone else an administrator first.';
-			else if (!(e instanceof ApiError && e.code === 'cancelled')) error = messageOf(e);
+			else if (!isCancelled(e)) error = messageOf(e);
 		} finally {
 			busy = false;
 		}

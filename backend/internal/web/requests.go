@@ -45,10 +45,6 @@ func AskToJoin(r *http.Request, accountID, groupID, message string) (db.GroupReq
 		return db.GroupRequest{}, err
 	}
 	db.Audit("group.request_made", accountID, "", httpx.ClientIP(r), map[string]any{"group": groupID, "request": q.ID})
-	who := q.Username
-	if q.DisplayName != "" {
-		who = q.DisplayName + " (" + q.Username + ")"
-	}
 	deciders, err := db.GroupDeciders(groupID)
 	if err != nil {
 		slog.Error("failed to find who decides a group request", "error", err)
@@ -61,8 +57,9 @@ func AskToJoin(r *http.Request, accountID, groupID, message string) (db.GroupReq
 		kind, link = KindGroupRequestUnowned, httpx.Issuer+"/admin/groups/"+groupID
 	}
 	for _, d := range deciders {
-		notify(d, kind, who+" asks to join "+q.GroupName, link, func() mail.Message {
-			return mail.GroupRequested(d.Email, who, q.GroupName, message, link, NotificationsURL(), q.CreatedAt, d.Zoneinfo)
+		// Named by username: the display name is the requester's own text (see mail.GroupRequested).
+		notify(d, kind, q.Username+" asks to join "+q.GroupName, link, func() mail.Message {
+			return mail.GroupRequested(d.Email, q.Username, q.DisplayName, q.GroupName, message, link, NotificationsURL(), q.CreatedAt, d.Zoneinfo)
 		})
 	}
 	return q, nil
@@ -84,7 +81,7 @@ func DecideRequest(r *http.Request, groupID, requestID, via string, approve bool
 	} else {
 		db.Audit("group.request_denied", by, "", httpx.ClientIP(r), meta)
 	}
-	if acct, err := db.GetAccount(q.AccountID); err == nil && acct.Email != "" && acct.EmailVerified {
+	if acct, err := db.GetAccount(q.AccountID); err == nil && acct.Email != "" {
 		mail.Enqueue(mail.GroupRequestDecided(acct.Email, q.GroupName, approve, httpx.Issuer+"/account/groups", time.Now(), acct.Zoneinfo))
 	}
 	return q, nil

@@ -2,7 +2,7 @@
      a session is a protected change (AC8). -->
 <script lang="ts">
 	import { refreshAll } from '$app/navigation';
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api, isCancelled } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import { formatLastActive, formatWhen, maskIP, messageOf } from '#lib/format.ts';
@@ -16,7 +16,6 @@
 	let error = $state('');
 	let done = $state('');
 
-	const cancelled = (e: unknown) => e instanceof ApiError && e.code === 'cancelled';
 
 	async function signOut(id: string, browser: string) {
 		error = done = '';
@@ -25,7 +24,7 @@
 			done = `${browser} is signed out.`;
 			await refreshAll();
 		} catch (e) {
-			if (!cancelled(e)) error = messageOf(e);
+			if (!isCancelled(e)) error = messageOf(e);
 		}
 	}
 
@@ -42,7 +41,7 @@
 			done = 'You are signed out everywhere else.';
 			await refreshAll();
 		} catch (e) {
-			if (!cancelled(e)) error = messageOf(e);
+			if (!isCancelled(e)) error = messageOf(e);
 		}
 	}
 </script>

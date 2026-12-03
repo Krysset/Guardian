@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"guardian/internal/logout"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -10,7 +11,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"guardian/internal/httpx"
-	"guardian/internal/oidc"
 	db "guardian/internal/store"
 	"guardian/internal/web"
 )
@@ -60,53 +60,16 @@ func groupAccess(w http.ResponseWriter, r *http.Request) (group db.Group, via st
 		groupFail(w, err)
 		return db.Group{}, "", false
 	}
-	admin, err := db.IsAdmin(httpx.AccountID(r))
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-		return db.Group{}, "", false
-	}
-	if admin {
-		if !httpx.RequireMFASession(w, r) {
-			return db.Group{}, "", false
-		}
-		return group, "admin", true
-	}
-	ownerKey, owns, err := db.OwnsGroup(httpx.AccountID(r), group.ID)
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-		return db.Group{}, "", false
-	}
-	if !owns {
-		httpx.Error(w, http.StatusForbidden, "Only administrators and the group's owners may do this")
-		return db.Group{}, "", false
-	}
-	if !httpx.RequireMFASession(w, r) {
-		return db.Group{}, "", false
-	}
-	return group, "owner:" + ownerKey, true
+	via, ok = delegated(w, r, func(account string) (string, bool, error) { return db.OwnsGroup(account, group.ID) },
+		"Only administrators and the group's owners may do this")
+	return group, via, ok
 }
 
 // listGroups returns every group to an administrator, and to anyone else the groups they own.
 func listGroups(w http.ResponseWriter, r *http.Request) {
-	admin, err := db.IsAdmin(httpx.AccountID(r))
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-		return
-	}
-	var groups []db.Group
-	if admin {
-		if !httpx.RequireMFASession(w, r) {
-			return
-		}
-		groups, err = db.ListGroups()
-	} else {
-		groups, err = db.ListGroupsOwnedBy(httpx.AccountID(r))
-	}
-	if err != nil {
+	listDelegated(w, r, db.ListGroups, db.ListGroupsOwnedBy, func(w http.ResponseWriter, _ error) {
 		httpx.Error(w, http.StatusInternalServerError, "Failed to list groups")
-		return
-	}
-	httpx.JSON(w, http.StatusOK, list(groups))
+	})
 }
 
 func getGroup(w http.ResponseWriter, r *http.Request) {
@@ -344,12 +307,12 @@ func addGroupMember(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "expires_at must be in the future")
 		return
 	}
+	if !rightsReauth(w, r, group) {
+		return
+	}
 	member, err := db.GetAccount(chi.URLParam(r, "account"))
 	if err != nil || member.Status != "active" {
 		httpx.Error(w, http.StatusNotFound, "Account not found")
-		return
-	}
-	if !rightsReauth(w, r, group) {
 		return
 	}
 	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt); err != nil {
@@ -384,7 +347,7 @@ func removeGroupMember(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("failed to look up apps to notify about a group change", "error", err)
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("group.member_removed", httpx.AccountID(r), "", httpx.ClientIP(r),
 		map[string]any{"group": group.ID, "key": group.Key, "account": member, "via": via, "apps_notified": len(notices)})
 	httpx.NoContent(w)

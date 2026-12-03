@@ -18,6 +18,7 @@ const (
 	ctxSessionID   contextKey = "session_id"
 	ctxConfirmedAt contextKey = "confirmed_at"
 	ctxAMR         contextKey = "amr"
+	ctxIsAdmin     contextKey = "is_admin"
 )
 
 // ReauthWindow is how long after signing in, or confirming who they are again, a user may make protected
@@ -144,6 +145,7 @@ func Authenticate(next http.Handler) http.Handler {
 		ctx = context.WithValue(ctx, ctxSessionID, sess.ID)
 		ctx = context.WithValue(ctx, ctxConfirmedAt, sess.ConfirmedAt)
 		ctx = context.WithValue(ctx, ctxAMR, sess.AMR)
+		ctx = context.WithValue(ctx, ctxIsAdmin, sess.IsAdmin)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -189,20 +191,17 @@ func RequireMFASession(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// RequireAdmin requires a signed-in member of the built-in guardian-admins group.
-func RequireAdmin(next http.Handler) http.Handler {
-	return Authenticate(AdminOnly(next))
+// IsAdmin reports whether the request's account is a member of the built-in guardian-admins group, as read
+// with its session in this request (Authenticate).
+func IsAdmin(r *http.Request) bool {
+	admin, _ := r.Context().Value(ctxIsAdmin).(bool)
+	return admin
 }
 
-// AdminOnly is RequireAdmin for routes that Authenticate already protects.
+// AdminOnly requires a member of the built-in guardian-admins group, on routes that Authenticate protects.
 func AdminOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ok, err := db.IsAdmin(AccountID(r))
-		if err != nil {
-			Error(w, http.StatusInternalServerError, "Internal Server Error")
-			return
-		}
-		if !ok {
+		if !IsAdmin(r) {
 			Error(w, http.StatusForbidden, "Your account may not do this")
 			return
 		}

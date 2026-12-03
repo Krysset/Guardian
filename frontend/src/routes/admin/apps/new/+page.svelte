@@ -20,7 +20,6 @@
 	let groupIds = $state<string[]>([]);
 	let settings = $state<AppSettingsValue>({
 		description: '',
-		logo_url: '',
 		homepage_url: '',
 		post_logout_redirect_uris: [],
 		backchannel_logout_uris: [],
@@ -60,7 +59,6 @@
 					access_rule: rule,
 					group_ids: groupIds,
 					description: optional(settings.description),
-					logo_url: optional(settings.logo_url),
 					homepage_url: optional(settings.homepage_url),
 					post_logout_redirect_uris: settings.post_logout_redirect_uris,
 					backchannel_logout_uris: settings.backchannel_logout_uris,
@@ -122,7 +120,7 @@
 	</section>
 
 	<details class="card">
-		<summary><span class="sec-h inline">More settings</span> <span class="hint">· homepage, logo, sign-out redirects, back-channel logout, consent, two-factor, token lifetime, scopes</span></summary>
+		<summary><span class="sec-h inline">More settings</span> <span class="hint">· homepage, sign-out redirects, back-channel logout, consent, two-factor, token lifetime, scopes</span></summary>
 		<div class="fields"><AppSettings bind:value={settings} scopes={data.scopes} appName={shownName} publicApp={type === 'public'} /></div>
 	</details>
 

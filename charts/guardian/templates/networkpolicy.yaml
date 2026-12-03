@@ -15,9 +15,13 @@ spec:
   policyTypes: [Ingress]
   ingress:
     # The public port: sign-in pages, OIDC and /api/v1, reached through the Gateway or Ingress, and by apps
-    # inside the cluster.
+    # inside the cluster; only from publicFrom when it is set.
     - ports:
         - port: 3001
+      {{- with .Values.networkPolicy.publicFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     # The internal port (/metrics, probes): this namespace, and whoever metricsFrom names.
     - ports:
         - port: 3002
@@ -61,7 +65,9 @@ spec:
   podSelector:
     matchLabels:
       {{- include "guardian.postgresSelector" . | nindent 6 }}
-  policyTypes: [Ingress]
+  # Postgres answers; it never needs to connect anywhere.
+  policyTypes: [Ingress, Egress]
+  egress: []
   ingress:
     - ports:
         - port: 5432

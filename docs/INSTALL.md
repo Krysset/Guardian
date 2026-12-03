@@ -91,10 +91,10 @@ httpRoute:
       namespace: gateway-system
       sectionName: https
 trustedProxyHops: 1                      # one proxy (the gateway) appends to X-Forwarded-For
-trustedProxies: ["10.42.0.0/16"]         # where that proxy connects from (your pod network, or its address)
+trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the whole pod network)
 ```
 
-- `issuerURL` must be `https://` outside local development: it turns on secure cookies.
+- `issuerURL` must be `https://`: Guardian refuses to start with an `http://` issuer unless the host is this machine (`localhost`), or `config.extraEnv.ALLOW_INSECURE_ISSUER` is `"true"` for a test network. It also turns on secure cookies.
 - Security keys and passkeys belong to the issuer's host name: moving Guardian to another host name means
   everyone adds their keys again (the authenticator app and recovery codes keep working).
 - `trustedProxyHops` must match the number of proxies in front of Guardian, or rate limits see the proxy's
@@ -191,16 +191,45 @@ requests it has (up to 15 seconds) and sends the emails still queued (up to 10 s
 grace period. `/readyz` also fails while the database is unreachable, so traffic goes to pods that can answer;
 `/healthz` does not, so pods are not restarted for it.
 
+## 6. Securing the installation
+
+Guardian decides who gets into your apps, so whatever controls it controls them too:
+
+- **Who can read Secrets or exec into pods in its namespace** has everything: the keyring (every signing key
+  and authenticator secret), the database password, and every `guardian` command (keys, two-factor resets,
+  restores). Give namespace access only to the people who administer Guardian, and count Argo CD's service
+  account among them.
+- **Only HTTPS may reach it.** The HTTPRoute example attaches to the Gateway's `https` listener; with an
+  Ingress, redirect HTTP to HTTPS in the controller (Traefik's `web` entrypoint serves plain HTTP otherwise).
+  Browsers remember HTTPS for Guardian (HSTS) only after a first HTTPS visit.
+- **NetworkPolicies work only with a network plugin that enforces them.** Without one, the bundled Postgres
+  (password only, no TLS) and the internal port 3002 are open to the whole cluster.
+- **`trustedProxies`** names only your gateway's or ingress controller's own addresses, never the whole pod
+  network. If you cannot narrow it, set `networkPolicy.publicFrom` so only the gateway's namespace (and the
+  app namespaces that call Guardian directly) reach the public port.
+- **The backup volume** holds the encrypted backups and plain deletion logs (account ids). Restrict who can
+  mount it and where its copies go, and keep the age private key and the keyring apart from it.
+- **An external database** account for Guardian owns its schema but is not a superuser.
+- **Post-quantum TLS.** Guardian's own connections offer post-quantum key exchange (`config.tlsPostQuantum`,
+  docs/CRYPTOGRAPHY.md); your gateway or ingress decides it for the connections to Guardian.
+- **`admin-initial-password`** is used once. After the first sign-in you may remove it from the Secret.
+
 ## Backup and restore
 
 Backups are taken on a schedule onto a volume, or by hand with `kubectl exec`, landing on your machine. They are encrypted with
 [age](https://age-encryption.org): the cluster only ever sees the public key, and the private key stays offline
-(in Bitwarden). Generate the key pair once, on your machine:
+(in Bitwarden). Generate the key pair once, on your machine, with age 1.3 or newer:
 
 ```
-age-keygen -o guardian-backup-key.txt      # the private key: store it offline, then delete this file
-age-keygen -y guardian-backup-key.txt      # prints the public key, age1...
+age-keygen -pq -o guardian-backup-key.txt  # the private key: store it offline, then delete this file
+age-keygen -y guardian-backup-key.txt      # prints the public key, age1pq1...
 ```
+
+`-pq` makes a post-quantum key (ML-KEM-768 with X25519): a backup copied today stays secret even against a
+future quantum computer, which matters more for backups than for anything else Guardian keeps
+(docs/CRYPTOGRAPHY.md). Its public key is long (about 2,000 characters); a classic `age1...` key still works.
+All the keys a backup is encrypted to must be of the same kind: age refuses to mix post-quantum and classic
+keys, since the classic one would undo the protection.
 
 ### Scheduled backups
 
@@ -212,7 +241,7 @@ to it, and only the newest `backup.keep` (default 14) stay.
 ```yaml
 backup:
   enabled: true
-  recipients: [age1...]                  # the public key from age-keygen -y
+  recipients: [age1pq1...]               # the public key from age-keygen -y
 ```
 
 The volume is in the cluster, so it does not survive losing the cluster: copy its files somewhere else as well
@@ -264,9 +293,13 @@ needs the same release (until 1.0) and the keyring keys the backup names (the ma
    ```
    The dry run does the whole restore in a transaction and rolls it back, so a dry run that succeeds means the
    real one will. `--confirm` is the issuer's host, typed back.
-   With the newest deletion log, add `--apply-deletions deletions.log` (copy the file into the pod first, for
-   example with `kubectl cp`): accounts erased after the backup was taken are erased again, in the same
+   With the newest deletion log, send it first on the same stream and add `--apply-deletions -` (the image
+   has no way to copy a file in): accounts erased after the backup was taken are erased again, in the same
    transaction, so erased people stay erased.
+   ```
+   cat deletions.log plain.gbk | kubectl -n auth exec -i deploy/guardian -- /guardian restore --execute \
+     --reason "lost the database" --confirm auth.example.com --apply-deletions - -
+   ```
 4. `kubectl -n auth rollout restart deploy/guardian`, so every replica loads the restored signing keys.
 
 ### After a restore
@@ -292,8 +325,11 @@ docker compose exec -T backend /guardian restore --execute --reason drill --conf
 docker compose restart backend
 ```
 
-The compose installation has another keyring and issuer, so add the backed-up installation's keys to
-`KEY_ENCRYPTION_KEYS` in `docker-compose.yml` for the drill, and add `--allow-other-issuer`. Then sign in with a real account.
+The compose installation has another keyring and issuer, so put the backed-up installation's keyring in a
+`.env` file next to `docker-compose.yml` (`KEY_ENCRYPTION_KEYS=k1:...`; `.env` is ignored by git, never
+write the keyring into `docker-compose.yml`), and add `--allow-other-issuer`. Then sign in with a real
+account. Afterwards, remove the keyring from `.env` and run `docker compose down -v`: the drill holds real
+personal data.
 
 ## Upgrades
 
@@ -339,12 +375,15 @@ secrets. The first key encrypts; every key decrypts. Guardian rereads the mounte
 rotating needs no restart, only a minute or two between steps for Kubernetes to update the file:
 
 1. **Add** the new key at the end: `k1:<old>,k2:<new>`. It decrypts only, so every replica learns it first.
-2. **Promote** it: `k2:<new>,k1:<old>`. New values are encrypted with `k2`, and Guardian re-encrypts the
-   stored values in the background (`guardian keys reencrypt --execute --reason ...` does it at once).
+2. **Promote** it: `k2:<new>,k1:<old>`. New values are encrypted with `k2`. Once every running replica
+   has read the new file (each reports its first key every minute), Guardian re-encrypts the stored values
+   in the background; until then it waits, so a replica still on `k1` cannot move them back.
+   `guardian keys reencrypt --execute --reason ...` does it at once, and refuses while a replica is behind.
 3. **Remove** the old key once `guardian_keyring_values{key_id="k1"}` (or `guardian keys list`) shows no
    values under it: `k2:<new>`. Keep the old key with any backups taken before step 2.
 
-Guardian refuses a keyring that lacks a key still in use, at start and on reload.
+Guardian refuses a keyring that lacks a key still in use, or that has a different key under a used id
+(it must open the values stored under that id), at start and on reload.
 
 **If a keyring key leaked**, rotate the keyring as above, then rotate the signing keys (`keys rotate --now
 --revoke-current`), and remove every authenticator app, whose secrets the leaked key protected:

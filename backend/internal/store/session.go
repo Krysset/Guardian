@@ -3,14 +3,24 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 )
 
-// touchInterval limits last_seen_at writes: a session is written at most this often, so the hot
-// read path is a pure SELECT.
-const touchInterval = 5 * time.Minute
+// last_seen_at is written sparingly, so that the hot read path is a plain SELECT: only once it is older than
+// touchEvery(idle), at most an hour. A session is then idle when last_seen_at is older than the idle timeout
+// plus that interval (idleSeconds), so a session in use never ends early, and one left alone may outlive its
+// idle timeout by at most half of it, and never by more than an hour.
+func touchEvery(idle time.Duration) time.Duration {
+	return min(time.Hour, idle/2)
+}
+
+// idleSeconds is the age of last_seen_at, in seconds, past which a session is idle (see touchEvery).
+func idleSeconds(idle time.Duration) float64 {
+	return (idle + touchEvery(idle)).Seconds()
+}
 
 // CreateSession stores a new SSO session. sessionHash is the hash of the cookie value. The session ends
 // maxLifetime from now at the latest, whatever the activity.
@@ -31,8 +41,12 @@ func CreateSession(accountID, sessionHash, ip, userAgent string, maxLifetime tim
 }
 
 // liveSession is the one definition of "this session can still be used": not revoked, before its
-// absolute end, used within the idle timeout ($2, in seconds), and its account is active.
-const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.confirmed_at, s.amr, s.expires_at, s.last_seen_at, a.must_change_password
+// absolute end, used within the idle timeout ($2, in seconds; see idleSeconds), and its account is active.
+// It also reads whether the account is a Guardian admin ($3 is the admin group's key).
+const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.confirmed_at, s.amr, s.expires_at, s.last_seen_at,
+	       a.must_change_password, a.username,
+	       EXISTS (SELECT 1 FROM group_member m JOIN user_group g ON g.id = m.group_id
+	               WHERE m.account_id = s.account_id AND g.key = $3 AND ` + activeMember + `)
 	FROM session s JOIN account a ON a.id = s.account_id
 	WHERE %s = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
 	  AND s.last_seen_at > now() - make_interval(secs => $2)
@@ -40,16 +54,61 @@ const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.confirmed_at, s.a
 
 func loadLiveSession(column, value string, idleTimeout time.Duration) (Session, error) {
 	var s Session
-	err := GetDatabaseConnection().QueryRow(fmt.Sprintf(liveSession, column), value, idleTimeout.Seconds()).
-		Scan(&s.ID, &s.AccountID, &s.AuthTime, &s.ConfirmedAt, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt, &s.MustChangePassword)
+	err := GetDatabaseConnection().QueryRow(fmt.Sprintf(liveSession, column), value, idleSeconds(idleTimeout), AdminGroupKey).
+		Scan(&s.ID, &s.AccountID, &s.AuthTime, &s.ConfirmedAt, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt, &s.MustChangePassword, &s.Username, &s.IsAdmin)
 	if err != nil {
 		return Session{}, err
 	}
-	// Using a session keeps it from going idle. The write is skipped when the last one was recent.
-	if time.Since(s.LastSeenAt) > touchInterval {
+	touch(s, idleTimeout)
+	return s, nil
+}
+
+// touch keeps a session that is used from going idle. The write is skipped when the last one was recent.
+func touch(s Session, idle time.Duration) {
+	if time.Since(s.LastSeenAt) > touchEvery(idle) {
 		GetDatabaseConnection().Exec(`UPDATE session SET last_seen_at = now() WHERE id = $1`, s.ID)
 	}
-	return s, nil
+}
+
+// Grant is a sign-in to an app as it stands now, read in one query for every token and /userinfo answer.
+type Grant struct {
+	Session Session
+	Account Account
+	Groups  []string // the keys of the account's active groups linked to the app
+	Consent []string // the scopes the account consented to for the app (nil if none)
+}
+
+// GetGrant reads the live session (see liveSession), its account, the account's groups linked to the app and
+// its consent to the app, in one round trip. sql.ErrNoRows: the session is not live.
+func GetGrant(sessionID, appID string, idleTimeout time.Duration) (Grant, error) {
+	if !IsUUID(sessionID) || !IsUUID(appID) {
+		return Grant{}, sql.ErrNoRows
+	}
+	var g Grant
+	s := &g.Session
+	acct, err := scanAccount(GetDatabaseConnection().QueryRow(
+		`SELECT a.*, s.id, s.account_id, s.auth_time, s.confirmed_at, s.amr, s.expires_at, s.last_seen_at,
+		        ARRAY(SELECT gr.key FROM group_member m
+		              JOIN user_group gr ON gr.id = m.group_id
+		              JOIN app_group ag ON ag.group_id = gr.id AND ag.app_id = $3
+		              WHERE m.account_id = s.account_id AND `+activeMember+` ORDER BY gr.key),
+		        (SELECT c.scopes FROM account_consent c WHERE c.account_id = s.account_id AND c.app_id = $3)
+		 FROM session s
+		 CROSS JOIN LATERAL (SELECT `+accountColumns+` FROM account
+		                     WHERE id = s.account_id AND status = 'active' AND deleted_at IS NULL) a
+		 WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+		   AND s.last_seen_at > now() - make_interval(secs => $2)`, sessionID, idleSeconds(idleTimeout), appID),
+		&s.ID, &s.AccountID, &s.AuthTime, &s.ConfirmedAt, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt,
+		scanArray(&g.Groups), scanArray(&g.Consent))
+	if err != nil {
+		return Grant{}, err
+	}
+	g.Account, s.MustChangePassword, s.Username = acct, acct.MustChangePassword, acct.Username
+	if g.Groups == nil {
+		g.Groups = []string{}
+	}
+	touch(*s, idleTimeout)
+	return g, nil
 }
 
 // GetSessionByHash returns the session for a cookie value's hash, only if it is live (see liveSession).
@@ -63,26 +122,28 @@ func GetLiveSession(sessionID string, idleTimeout time.Duration) (Session, error
 	if !IsUUID(sessionID) {
 		return Session{}, sql.ErrNoRows
 	}
-	return loadLiveSession("s.id::text", sessionID, idleTimeout)
+	return loadLiveSession("s.id", sessionID, idleTimeout) // by uuid, so the primary key is used
 }
 
 // RevokeSession ends a session and every refresh token issued under it, and returns the apps that
 // need a back-channel logout notification. Access tokens already issued under the session cannot be
 // refreshed any more and are refused by userinfo; they expire within the app's token lifetime.
 // Returns no targets if already revoked.
-func RevokeSession(sessionID string) ([]LogoutTarget, error) {
+func RevokeSession(sessionID string) ([]LogoutNotice, error) {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`UPDATE session SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, sessionID)
+	var accountID string
+	err = tx.QueryRow(`UPDATE session SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING account_id`,
+		sessionID).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, nil
 	}
 	if _, err := tx.Exec(`UPDATE refresh_token SET revoked_at = now() WHERE session_id = $1 AND revoked_at IS NULL`, sessionID); err != nil {
 		return nil, err
@@ -95,20 +156,20 @@ func RevokeSession(sessionID string) ([]LogoutTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	var targets []LogoutTarget
+	var notices []LogoutNotice
 	for rows.Next() {
-		var t LogoutTarget
-		if err := rows.Scan(&t.ClientID, &t.URI, &t.SigningAlg); err != nil {
+		n := LogoutNotice{AccountID: accountID, SessionID: sessionID}
+		if err := rows.Scan(&n.ClientID, &n.URI, &n.SigningAlg); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		targets = append(targets, t)
+		notices = append(notices, n)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return targets, tx.Commit()
+	return notices, tx.Commit()
 }
 
 // TrackSessionApp records that an app received tokens under this session.
@@ -124,7 +185,7 @@ func TrackSessionApp(sessionID, appID string) {
 func GetConsent(accountID, appID string) ([]string, error) {
 	var scopes []string
 	err := GetDatabaseConnection().QueryRow(
-		`SELECT scopes FROM account_consent WHERE account_id = $1 AND app_id = $2 AND revoked_at IS NULL`,
+		`SELECT scopes FROM account_consent WHERE account_id = $1 AND app_id = $2`,
 		accountID, appID).Scan(scanArray(&scopes))
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -136,7 +197,7 @@ func SaveConsent(accountID, appID string, scopes []string) error {
 	_, err := GetDatabaseConnection().Exec(
 		`INSERT INTO account_consent (account_id, app_id, scopes) VALUES ($1, $2, $3)
 		 ON CONFLICT (account_id, app_id)
-		 DO UPDATE SET scopes = EXCLUDED.scopes, granted_at = now(), revoked_at = NULL`,
+		 DO UPDATE SET scopes = EXCLUDED.scopes, granted_at = now()`,
 		accountID, appID, strArray(scopes))
 	return err
 }

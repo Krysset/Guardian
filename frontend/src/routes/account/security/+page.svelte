@@ -1,15 +1,15 @@
-<!-- AC2 Security: the password, the authenticator app, security keys and passkeys, and the recovery codes.
+<!-- AC2 Security: the password (or passkeys only, U22), the authenticator app, security keys and passkeys, and the recovery codes.
      Every change here is protected (AC8), except renaming a key. -->
 <script lang="ts">
 	import { refreshAll } from '$app/navigation';
 	import { tick } from 'svelte';
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api, isCancelled } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import RecoveryCodes from '#lib/components/RecoveryCodes.svelte';
 	import { formatDate, formatWhen, messageOf } from '#lib/format.ts';
-	import { createKey, keyError, keysSupported } from '#lib/webauthn.ts';
+	import { createKey, keyError, keysSupported, useKey } from '#lib/webauthn.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -19,8 +19,13 @@
 	const methods = $derived((mfa.totp ? 1 : 0) + keys.length);
 	const isOn = $derived(methods > 0);
 	const lastRequired = $derived(Boolean(mfa.required) && methods === 1);
+	// An account without a password signs in with passkeys only, and keeps its last key.
+	const hasPassword = $derived(data.me.has_password !== false);
+	// Any key may do: the server checks that it signs in on its own (synced passkeys and keys that keep the
+	// account on the device alike).
+	const passkeys = $derived(keys);
+	const lastKey = $derived(!hasPassword && keys.length === 1);
 
-	const cancelled = (e: unknown) => e instanceof ApiError && e.code === 'cancelled';
 
 	// Password
 	let password = $state('');
@@ -28,6 +33,36 @@
 	let pwError = $state<{ password?: string; password2?: string; form?: string }>({});
 	let pwDone = $state(false);
 	let pwBusy = $state(false);
+	let pwNote = $state('');
+
+	// Passkeys only: sign in with a passkey on its own, the way it will from now on, then the password goes.
+	async function removePassword() {
+		pwDone = false;
+		pwError = {};
+		const ok = await askConfirm({
+			title: 'Sign in with passkeys only?',
+			message:
+				passkeys.length === 1
+					? `Your password is removed, and “${passkeys[0].name}” is then your only way to sign in. If you lose it, ${data.me.email ? 'you need a reset link sent to your email address' : 'only an administrator can help, as you have no email address'}. Add a second passkey first if you can.`
+					: 'Your password is removed. You then sign in with one of your passkeys, and can set a password again at any time.',
+			confirm: 'Remove password',
+			danger: passkeys.length === 1
+		});
+		if (!ok) return;
+		pwBusy = true;
+		try {
+			const begun = await api.post('/me/password/remove', {});
+			const credential = await useKey(begun.options);
+			await api.post('/me/password/remove/finish', { body: { token: begun.token, credential } });
+			pwDone = true;
+			pwNote = 'Your password is removed. You sign in with a passkey from now on.';
+			await refreshAll();
+		} catch (e) {
+			if (!isCancelled(e)) pwError = { form: keyError(e) ?? messageOf(e) };
+		} finally {
+			pwBusy = false;
+		}
+	}
 
 	async function changePassword(event: SubmitEvent) {
 		event.preventDefault();
@@ -39,11 +74,13 @@
 		if (Object.keys(e).length) return;
 		pwBusy = true;
 		try {
-			await api.put('/me/password', { body: { new_password: password }, reason: 'change your password' });
+			await api.put('/me/password', { body: { new_password: password }, reason: hasPassword ? 'change your password' : 'set a password' });
 			password = password2 = '';
 			pwDone = true;
+			pwNote = hasPassword ? 'Your password is changed. Your other sessions are signed out.' : 'Your password is set. Your other sessions are signed out.';
+			await refreshAll();
 		} catch (err) {
-			if (!cancelled(err)) pwError = { form: messageOf(err) };
+			if (!isCancelled(err)) pwError = { form: messageOf(err) };
 		} finally {
 			pwBusy = false;
 		}
@@ -71,7 +108,7 @@
 			await tick();
 			codeInput?.focus();
 		} catch (e) {
-			if (!cancelled(e)) mfaError = messageOf(e);
+			if (!isCancelled(e)) mfaError = messageOf(e);
 		} finally {
 			mfaBusy = false;
 		}
@@ -108,7 +145,7 @@
 			const r = await api.post('/me/mfa/recovery-codes', { reason: 'make new recovery codes' });
 			setup = { step: 'codes', token: r.setup_token ?? '', codes: r.recovery_codes ?? [], kind: 'renew' };
 		} catch (e) {
-			if (!cancelled(e)) mfaError = messageOf(e);
+			if (!isCancelled(e)) mfaError = messageOf(e);
 		}
 	}
 
@@ -137,7 +174,7 @@
 			mfaDone = methods === 1 ? 'Two-factor is off.' : 'The authenticator app is removed.';
 			await refreshAll();
 		} catch (e) {
-			if (!cancelled(e)) mfaError = messageOf(e);
+			if (!isCancelled(e)) mfaError = messageOf(e);
 		}
 	}
 
@@ -173,7 +210,7 @@
 				await refreshAll();
 			}
 		} catch (e) {
-			if (!cancelled(e)) mfaError = keyError(e) ?? messageOf(e);
+			if (!isCancelled(e)) mfaError = keyError(e) ?? messageOf(e);
 		} finally {
 			mfaBusy = false;
 		}
@@ -200,13 +237,14 @@
 
 	async function removeKey(id: string, name: string) {
 		mfaError = mfaDone = '';
-		if (!(await askConfirm(removalWarning(`“${name}”`)))) return;
+		const warning = !hasPassword && keys.length === 2 ? { ...removalWarning(`“${name}”`), message: 'You then have one passkey left, and no password. Add another passkey so losing one does not lock you out.' } : removalWarning(`“${name}”`);
+		if (!(await askConfirm(warning))) return;
 		try {
 			await api.delete('/me/mfa/keys/{key}', { path: { key: id }, reason: 'remove a security key' });
 			mfaDone = methods === 1 ? 'Two-factor is off.' : `“${name}” is removed.`;
 			await refreshAll();
 		} catch (e) {
-			if (!cancelled(e)) mfaError = messageOf(e);
+			if (!isCancelled(e)) mfaError = messageOf(e);
 		}
 	}
 </script>
@@ -217,21 +255,37 @@
 
 <form class="card" onsubmit={changePassword} novalidate>
 	<h2 class="sec-h">Password</h2>
-	<p class="hint intro">Use one you do not use anywhere else.</p>
+	{#if hasPassword}
+		<p class="hint intro">Use one you do not use anywhere else.</p>
+	{:else}
+		<div class="note intro"><strong>You sign in with a passkey.</strong> Your account has no password. Set one if you want to sign in without your passkeys too.</div>
+	{/if}
 	<input class="visually-hidden" type="text" autocomplete="username" value={data.me.username} readonly tabindex="-1" aria-hidden="true" />
 	<div class="grid2">
 		<PasswordField id="np" label="New password" bind:value={password} error={pwError.password} />
 		<PasswordField id="np2" label="New password again" bind:value={password2} error={pwError.password2} />
 	</div>
-	<p class="hint">At least 10 characters. Changing it signs you out everywhere else.</p>
+	<p class="hint">At least 10 characters. {hasPassword ? 'Changing it' : 'Setting one'} signs you out everywhere else.</p>
 	{#if pwError.form}<p class="err-msg msg" role="alert">{pwError.form}</p>{/if}
-	{#if pwDone}<p class="ok-msg msg" role="status">Your password is changed. Your other sessions are signed out.</p>{/if}
-	<div class="end"><button class="btn" type="submit" disabled={pwBusy}>Change password</button></div>
+	{#if pwDone}<p class="ok-msg msg" role="status">{pwNote}</p>{/if}
+	<div class="end"><button class="btn" type="submit" disabled={pwBusy}>{hasPassword ? 'Change password' : 'Set password'}</button></div>
+	{#if hasPassword}
+		<div class="row passless">
+			<span class="what">
+				<span class="logo-t"><Icon name="key" /></span>
+				<span>
+					<strong>Sign in with passkeys only</strong>
+					<span class="hint block">{passkeys.length ? 'Remove your password; your browser asks for a passkey first.' : 'Add a passkey below first.'}</span>
+				</span>
+			</span>
+			<button class="btn alt" type="button" onclick={removePassword} disabled={pwBusy || !passkeys.length || !keysSupported()}>Remove password</button>
+		</div>
+	{/if}
 </form>
 
 <section class="card">
 	<h2 class="sec-h">Two-factor</h2>
-	<p class="hint intro">A second step after your password.</p>
+	<p class="hint intro">{hasPassword ? 'A second step after your password.' : 'Your passkeys, and other ways to confirm it’s you.'}</p>
 	{#if mfaDone}<p class="ok-msg msg" role="status">{mfaDone}</p>{/if}
 	{#if mfaError && !setup}<p class="err-msg msg" role="alert">{mfaError}</p>{/if}
 
@@ -314,7 +368,7 @@
 					</span>
 					<span class="buttons">
 						<button class="btn alt" type="button" onclick={() => ((renaming = k.id), (newName = k.name))}>Rename</button>
-						<button class="btn alt" type="button" onclick={() => removeKey(k.id, k.name)} disabled={lastRequired} title={lastRequired ? 'You must keep one two-factor method' : undefined}>Remove</button>
+						<button class="btn alt" type="button" onclick={() => removeKey(k.id, k.name)} disabled={lastRequired || lastKey} title={lastKey ? 'You have no password, so you keep your last passkey' : lastRequired ? 'You must keep one two-factor method' : undefined}>Remove</button>
 					</span>
 				{/if}
 			</div>
@@ -350,6 +404,9 @@
 	}
 	.msg {
 		margin: 14px 0 0;
+	}
+	.passless {
+		margin-top: 18px;
 	}
 	.end {
 		display: flex;

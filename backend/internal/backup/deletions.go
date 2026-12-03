@@ -57,6 +57,43 @@ func ReadDeletions(r io.Reader) ([]db.Deletion, error) {
 	return out, sc.Err()
 }
 
+// SplitDeletions reads a deletion log from the start of r and returns it with the rest of r: the backup
+// that follows it. It lets one stream carry both (`cat deletions.log plain.gbk | kubectl exec -i ...
+// guardian restore --apply-deletions - -`), since the server's image has no way to copy a file in. The log
+// ends at the first line that is neither blank nor an entry.
+func SplitDeletions(r io.Reader) ([]db.Deletion, io.Reader, error) {
+	br := bufio.NewReader(r)
+	first, err := br.ReadString('\n')
+	if strings.TrimSpace(first) != deletionsMagic {
+		return nil, nil, errors.New("stdin does not start with a Guardian deletion log (with --apply-deletions -, send the log, then the backup)")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []db.Deletion
+	for line := 2; ; line++ {
+		text, err := br.ReadString('\n')
+		trimmed := strings.TrimSpace(text)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "{") {
+			// The backup starts here: give the line back in front of the rest.
+			return out, io.MultiReader(strings.NewReader(text), br), nil
+		}
+		if trimmed != "" {
+			var d db.Deletion
+			if jerr := json.Unmarshal([]byte(trimmed), &d); jerr != nil || !db.IsUUID(d.AccountID) {
+				return nil, nil, fmt.Errorf("deletion log line %d is not an entry", line)
+			}
+			out = append(out, d)
+		}
+		if err == io.EOF {
+			return nil, nil, errors.New("the deletion log is not followed by a backup")
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+}
+
 // applyDeletions erases, inside tx, the accounts of the deletion log that the restored data still holds,
 // and records every entry in the restored deletion log. It returns how many accounts it erased.
 func applyDeletions(ctx context.Context, tx *sql.Tx, deletions []db.Deletion) (int, error) {

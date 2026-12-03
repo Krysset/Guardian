@@ -17,7 +17,7 @@ database:
     caSecret: guardian-ca
 migrations:
   mode: job
-trustedProxies: ["10.42.0.0/16", "192.168.1.10"]
+trustedProxies: ["192.168.1.10"]
 
 autoscaling:
   enabled: true
@@ -32,6 +32,7 @@ config:
     from: Guardian <no-reply@example.com>
     requireEmail: true
 networkPolicy:
+  publicFrom: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway-system } } }]
   metricsFrom:
     - namespaceSelector:
         matchLabels:

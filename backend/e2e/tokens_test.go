@@ -62,7 +62,7 @@ func TestE2EALateCopyOfARotatedTokenStillEndsTheSignIn(t *testing.T) {
 	r2 := refreshed(t, app, "", r1).Refresh
 	r3 := refreshed(t, app, "", r2).Refresh
 	// Weeks later, by the database's clock.
-	testutil.Exec(t, `UPDATE refresh_token SET replaced_at = replaced_at - interval '20 days' WHERE replaced_at IS NOT NULL`)
+	testutil.Exec(t, `UPDATE refresh_token SET rotated_at = rotated_at - interval '20 days' WHERE rotated_at IS NOT NULL`)
 	if status, body := refreshRequest(t, app, "", r1); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Fatalf("a late copy: %d %v", status, body)
 	}

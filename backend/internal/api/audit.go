@@ -42,25 +42,11 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = n
 	}
-	admin, err := db.IsAdmin(httpx.AccountID(r))
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to read the audit log")
+	if _, ok := delegated(w, r, func(account string) (string, bool, error) { return db.AppAdminVia(account, f.App) },
+		"Only administrators, and an app's admins for that app (?app=), may read the audit log"); !ok {
 		return
 	}
-	if !admin {
-		_, owns, err := db.AppAdminVia(httpx.AccountID(r), r.URL.Query().Get("app"))
-		if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Failed to read the audit log")
-			return
-		}
-		if !owns {
-			httpx.Error(w, http.StatusForbidden, "Only administrators, and an app's admins for that app (?app=), may read the audit log")
-			return
-		}
-	}
-	if !httpx.RequireMFASession(w, r) {
-		return
-	}
+	admin := httpx.IsAdmin(r)
 	if u := q.Get("username"); u != "" {
 		if f.About != "" {
 			httpx.Error(w, http.StatusBadRequest, "use about or username, not both")

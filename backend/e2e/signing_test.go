@@ -3,10 +3,12 @@ package e2e
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -59,7 +61,7 @@ func TestE2EAppsChooseTheirSigningAlgorithm(t *testing.T) {
 
 	resp := b.get("/.well-known/openid-configuration")
 	disc := decodeMap(t, resp)
-	if algs := groupList(map[string]any{"groups": disc["id_token_signing_alg_values_supported"]}); !slices.Equal(algs, []string{"RS256", "ES256"}) {
+	if algs := groupList(map[string]any{"groups": disc["id_token_signing_alg_values_supported"]}); !slices.Equal(algs, []string{"RS256", "ES256", "ML-DSA-87"}) {
 		t.Errorf("id_token_signing_alg_values_supported = %v", algs)
 	}
 
@@ -108,4 +110,75 @@ func TestE2EAppsChooseTheirSigningAlgorithm(t *testing.T) {
 	if err != nil || lt.Header["typ"] != "logout+jwt" {
 		t.Errorf("logout token: %v %v", err, lt)
 	}
+}
+
+// An app may choose post-quantum ML-DSA-87 (CNSA 2.0, RFC 9964): its ID, access and logout tokens are signed
+// with it, the key is published in the JWKS as an AKP key, and the tokens verify from that alone. The tokens
+// stay under the 8 KB that HTTP servers commonly allow for a header.
+//
+// Covers: A30, P3
+func TestE2EPostQuantumTokens(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	endpoint, logoutTokens := startReceiver(t)
+	app, secret := testutil.CreateApp(t, "quantum", testutil.AppOptions{FirstParty: true, SigningAlg: "ML-DSA-87", BackchannelURI: endpoint})
+	b := newBrowser(t)
+
+	verify := func(name, raw, typ string) {
+		t.Helper()
+		parts := strings.Split(raw, ".")
+		if len(parts) != 3 {
+			t.Fatalf("%s token is not a JWS", name)
+		}
+		var header map[string]string
+		h, _ := base64.RawURLEncoding.DecodeString(parts[0])
+		json.Unmarshal(h, &header)
+		if header["alg"] != "ML-DSA-87" || (typ != "" && header["typ"] != typ) {
+			t.Fatalf("%s token header = %v", name, header)
+		}
+		sig, _ := base64.RawURLEncoding.DecodeString(parts[2])
+		if err := mldsa.Verify(publishedAKPKey(t, b, header["kid"]), []byte(parts[0]+"."+parts[1]), sig, nil); err != nil {
+			t.Errorf("the %s token does not verify against the published key: %v", name, err)
+		}
+		if len(raw) > 8000 {
+			t.Errorf("the %s token is %d bytes", name, len(raw))
+		}
+	}
+	tok := b.signIn(app, secret, "alice", "openid")
+	verify("ID", tok.ID, "")
+	verify("access", tok.Access, "at+jwt")
+	if status, _ := userinfoStatus(t, tok.Access); status != http.StatusOK {
+		t.Errorf("userinfo with an ML-DSA-87 access token = %d", status)
+	}
+	verify("refreshed access", refreshed(t, app, secret, tok.Refresh).Access, "at+jwt")
+
+	drain(b.logout())
+	verify("logout", waitToken(t, logoutTokens), "logout+jwt")
+}
+
+// publishedAKPKey is the ML-DSA-87 key kid as the JWKS publishes it (RFC 9964).
+func publishedAKPKey(t *testing.T, b *browser, kid string) *mldsa.PublicKey {
+	t.Helper()
+	var jwks struct {
+		Keys []map[string]string `json:"keys"`
+	}
+	if err := json.Unmarshal([]byte(readBody(t, b.get("/jwks.json"))), &jwks); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range jwks.Keys {
+		if k["kid"] != kid {
+			continue
+		}
+		if k["kty"] != "AKP" || k["alg"] != "ML-DSA-87" || k["priv"] != "" {
+			t.Fatalf("published key %s = %v", kid, k)
+		}
+		raw, _ := base64.RawURLEncoding.DecodeString(k["pub"])
+		pub, err := mldsa.NewPublicKey(mldsa.MLDSA87(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pub
+	}
+	t.Fatalf("kid %s is not in the JWKS", kid)
+	return nil
 }

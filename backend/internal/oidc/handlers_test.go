@@ -66,7 +66,7 @@ func TestDiscoveryDocument(t *testing.T) {
 		t.Errorf("grant types = %v", got)
 	}
 	// RS256 first: OIDC requires it, and apps that say nothing get it.
-	if got := asStrings("id_token_signing_alg_values_supported"); strings.Join(got, ",") != "RS256,ES256" {
+	if got := asStrings("id_token_signing_alg_values_supported"); strings.Join(got, ",") != "RS256,ES256,ML-DSA-87" {
 		t.Errorf("signing algs = %v", got)
 	}
 	if m["backchannel_logout_supported"] != true || m["backchannel_logout_session_supported"] != true {

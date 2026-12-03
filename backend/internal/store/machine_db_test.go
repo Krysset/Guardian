@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -15,34 +14,30 @@ func TestMachineAccessIsOnlyForAppsWithASecret(t *testing.T) {
 	testutil.Reset(t)
 	app, _ := testutil.CreateApp(t, "billing", testutil.AppOptions{})
 	spa, _ := testutil.CreateApp(t, "spa", testutil.AppOptions{Public: true})
-	grants := func(id string) []string {
+	machine := func(id string) bool {
 		a, err := db.GetApp(id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return a.GrantTypes
+		return a.MachineAPI && a.AllowsGrant("client_credentials")
 	}
-	if slices.Contains(grants(app.ID), "client_credentials") {
+	if machine(app.ID) {
 		t.Fatal("machine access must be off until it is turned on")
 	}
-	for i := 0; i < 2; i++ { // turning it on twice leaves one entry
-		if err := db.SetMachineAccess(app.ID, true); err != nil {
-			t.Fatal(err)
-		}
+	on, off := true, false
+	if err := db.SetAppAccess(app.ID, "groups", nil, &on, nil); err != nil || !machine(app.ID) {
+		t.Fatalf("turning it on: %v", err)
 	}
-	if got := grants(app.ID); len(got) != 3 || !slices.Contains(got, "client_credentials") {
-		t.Errorf("grants after turning on = %v", got)
+	if err := db.SetAppAccess(app.ID, "groups", nil, nil, nil); err != nil || !machine(app.ID) {
+		t.Fatalf("an access change without it must keep it: %v", err)
 	}
-	if err := db.SetMachineAccess(app.ID, false); err != nil {
-		t.Fatal(err)
+	if err := db.SetAppAccess(app.ID, "groups", nil, &off, nil); err != nil || machine(app.ID) {
+		t.Fatalf("turning it off: %v", err)
 	}
-	if got := grants(app.ID); len(got) != 2 || slices.Contains(got, "client_credentials") {
-		t.Errorf("grants after turning off = %v", got)
+	if err := db.SetAppAccess(spa.ID, "groups", nil, &on, nil); err == nil || machine(spa.ID) {
+		t.Error("an app without a secret got machine access")
 	}
-	if err := db.SetMachineAccess(spa.ID, true); !errors.Is(err, sql.ErrNoRows) {
-		t.Errorf("an app without a secret got machine access: %v", err)
-	}
-	if err := db.SetMachineAccess(spa.ID, false); err != nil {
+	if err := db.SetAppAccess(spa.ID, "groups", nil, &off, nil); err != nil {
 		t.Errorf("turning machine access off must always work: %v", err)
 	}
 }
@@ -76,7 +71,7 @@ func TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers(t *testing.T) {
 	}
 	var names []string
 	for _, m := range members {
-		names = append(names, m.Username)
+		names = append(names, m.Account.Username)
 	}
 	if !slices.Equal(names, []string{"alice", "bob"}) {
 		t.Errorf("members = %v, want [alice bob] (no expired or deleted members)", names)

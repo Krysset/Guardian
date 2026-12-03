@@ -256,7 +256,7 @@ func CreateApp(t testing.TB, name string, o AppOptions) (db.App, string) {
 		t.Fatalf("create app %s: %v", name, err)
 	}
 	if o.MachineAPI {
-		if err := db.SetMachineAccess(app.ID, true); err != nil {
+		if _, err := db.GetDatabaseConnection().Exec(`UPDATE app SET machine_api = TRUE WHERE id = $1`, app.ID); err != nil {
 			t.Fatalf("machine access for %s: %v", name, err)
 		}
 		if app, err = db.GetApp(app.ID); err != nil {
@@ -384,4 +384,16 @@ func AccountID(t testing.TB, username string) string {
 		t.Fatalf("account %s: %v", username, err)
 	}
 	return acct.ID
+}
+
+// SetProfile sets an account's display name and, when email is not "", its (confirmed) address.
+func SetProfile(t testing.TB, accountID, displayName, email string) {
+	t.Helper()
+	u := db.AccountUpdate{DisplayName: &displayName}
+	if email != "" {
+		u.Email = &email
+	}
+	if _, _, err := db.UpdateAccount(accountID, u); err != nil {
+		t.Fatal(err)
+	}
 }

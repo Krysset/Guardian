@@ -11,9 +11,9 @@ import (
 )
 
 const accountColumns = `id, username, COALESCE(display_name, ''), COALESCE(given_name, ''), COALESCE(family_name, ''),
-	COALESCE(picture_url, ''), COALESCE(locale, ''), COALESCE(zoneinfo, ''),
-	COALESCE(email, ''), email_verified_at IS NOT NULL,
-	status, must_change_password, created_at, updated_at, last_login_at`
+	COALESCE('/media/' || picture_id, ''), COALESCE(locale, ''), COALESCE(zoneinfo, ''),
+	COALESCE(email, ''), email IS NOT NULL,
+	status, must_change_password, created_at, updated_at, last_login_at, password_hash IS NOT NULL`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -21,7 +21,7 @@ func scanAccount(s scanner, extra ...any) (Account, error) {
 	var a Account
 	var lastLogin sql.NullTime
 	dest := []any{&a.ID, &a.Username, &a.DisplayName, &a.GivenName, &a.FamilyName, &a.PictureURL, &a.Locale, &a.Zoneinfo,
-		&a.Email, &a.EmailVerified, &a.Status, &a.MustChangePassword, &a.CreatedAt, &a.UpdatedAt, &lastLogin}
+		&a.Email, &a.EmailVerified, &a.Status, &a.MustChangePassword, &a.CreatedAt, &a.UpdatedAt, &lastLogin, &a.HasPassword}
 	dest = append(dest, extra...)
 	err := s.Scan(dest...)
 	// Times leave the API in UTC, whatever time zone the server runs in.
@@ -103,28 +103,6 @@ func CreateAccount(username, passwordHash string) (Account, error) {
 		return Account{}, err
 	}
 	return GetAccount(id)
-}
-
-// UpdateProfile writes the user-editable profile fields. Changing the email clears its verification.
-func UpdateProfile(a Account) (Account, error) {
-	_, err := GetDatabaseConnection().Exec(
-		`UPDATE account SET
-			display_name = NULLIF($2, ''), given_name = NULLIF($3, ''), family_name = NULLIF($4, ''),
-			picture_url = NULLIF($5, ''), locale = NULLIF($6, ''), zoneinfo = NULLIF($7, ''),
-			email_verified_at = CASE WHEN email IS DISTINCT FROM NULLIF($8, '') THEN NULL ELSE email_verified_at END,
-			email = NULLIF($8, ''), updated_at = now()
-		 WHERE id = $1 AND deleted_at IS NULL`,
-		a.ID, a.DisplayName, a.GivenName, a.FamilyName, a.PictureURL, a.Locale, a.Zoneinfo, a.Email)
-	if err != nil {
-		return Account{}, err
-	}
-	return GetAccount(a.ID)
-}
-
-func UpdateUsername(id, newUsername string) error {
-	_, err := GetDatabaseConnection().Exec(
-		`UPDATE account SET username = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL`, id, newUsername)
-	return err
 }
 
 // UpdatePasswordHash sets the account's own new password, and ends its unused reset links.
@@ -220,18 +198,24 @@ func logoutNotices(q queryer, query string, args ...any) ([]LogoutNotice, error)
 	return out, rows.Err()
 }
 
+// seededAdminWaiting finds the seeded admin account while it still waits for its first password: no
+// password, never signed in, no security key. An admin that removed its password to sign in with passkeys
+// only is not waiting, and is never given one at the next start.
+const seededAdminWaiting = `username = 'admin' AND password_hash IS NULL AND last_login_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM account_mfa f WHERE f.account_id = account.id)`
+
 // AdminPasswordUnset reports whether the seeded admin account still waits for its first password.
 func AdminPasswordUnset() (bool, error) {
 	var unset bool
 	err := GetDatabaseConnection().QueryRow(
-		`SELECT EXISTS (SELECT 1 FROM account WHERE username = 'admin' AND password_hash IS NULL)`).Scan(&unset)
+		`SELECT EXISTS (SELECT 1 FROM account WHERE ` + seededAdminWaiting + `)`).Scan(&unset)
 	return unset, err
 }
 
 // SetAdminPasswordIfUnset gives the seeded admin account its first password. Returns true if it changed anything.
 func SetAdminPasswordIfUnset(hash string) (bool, error) {
 	res, err := GetDatabaseConnection().Exec(
-		`UPDATE account SET password_hash = $1 WHERE username = 'admin' AND password_hash IS NULL`, hash)
+		`UPDATE account SET password_hash = $1 WHERE `+seededAdminWaiting, hash)
 	if err != nil {
 		return false, err
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"guardian/internal/logout"
 	"log/slog"
 	"net/http"
 	"time"
@@ -11,7 +12,6 @@ import (
 
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
-	"guardian/internal/oidc"
 	db "guardian/internal/store"
 	"guardian/internal/web"
 )
@@ -91,7 +91,7 @@ func endMySession(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("session.revoked", id, "", httpx.ClientIP(r), map[string]any{"session": sessionID, "apps_notified": len(notices)})
 	if sessionID == httpx.SessionID(r) {
 		httpx.ClearSessionCookie(w)
@@ -110,7 +110,7 @@ func endMyOtherSessions(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("session.revoked_others", id, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
 	httpx.NoContent(w)
 }
@@ -156,7 +156,7 @@ func removeMyApp(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	oidc.SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("app.access_removed", id, appID, httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
 	httpx.NoContent(w)
 }
@@ -229,12 +229,14 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "expires_at must be in the future")
 		return
 	}
+	// Before the lookup, so the answer never differs by whether the account exists until the change is
+	// allowed to happen.
+	if !rightsReauth(w, r, group) {
+		return
+	}
 	member, _, err := db.GetAccountForLogin(req.Login)
 	if err != nil || member.Status != "active" {
 		httpx.Error(w, http.StatusNotFound, "No user found")
-		return
-	}
-	if !rightsReauth(w, r, group) {
 		return
 	}
 	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt); err != nil {

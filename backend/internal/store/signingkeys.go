@@ -8,16 +8,15 @@ import (
 
 // Signing keys and their lifecycle: pending -> active -> retiring -> retired. The decisions (when to
 // rotate) are in the auth package; this file only moves rows, each move in one transaction under an
-// advisory lock, so several replicas can run the same schedule safely.
+// advisory lock (signingKeyLock), so several replicas can run the same schedule safely; the schedule itself
+// runs on one replica at a time (AdvanceSigningKeys).
 //
 // Every algorithm in SigningAlgs has its own active key and its own rotation: an app's tokens are signed
 // with the algorithm the app chose (app.signing_alg), and both keys are always published.
 
 // SigningAlgs are the algorithms Guardian signs with. RS256 comes first: OIDC requires it, and it is the
-// default for apps.
-var SigningAlgs = []string{"RS256", "ES256"}
-
-const signingKeyLock = 727275
+// default for apps. ML-DSA-87 is the post-quantum one (CNSA 2.0, RFC 9964).
+var SigningAlgs = []string{"RS256", "ES256", "ML-DSA-87"}
 
 const signingKeyColumns = `kid, alg, public_jwk, COALESCE(private_key_encrypted, ''), status, created_at, activated_at, retire_at, retired_at`
 
@@ -129,7 +128,9 @@ func AdvanceSigningKeys(s KeySchedule, generate func(alg string) (SigningKey, er
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := lockSigningKeys(tx); err != nil {
+	// Another replica is moving the keys right now: it does this round for everyone.
+	var got bool
+	if err := tx.QueryRow(`SELECT pg_try_advisory_xact_lock($1)`, signingKeyLock).Scan(&got); err != nil || !got {
 		return nil, err
 	}
 	var steps []RotationStep
@@ -185,9 +186,10 @@ func AdvanceSigningKeys(s KeySchedule, generate func(alg string) (SigningKey, er
 }
 
 // activate makes kid the active key of its algorithm; the previous one starts retiring. It stays published
-// until the longest token lifetime of any app, plus skew, has passed.
+// until the longest token lifetime of any app, plus skew, has passed, so apps can still check its tokens; it
+// never signs again, so its private key goes now instead of lingering where a leaked keyring could open it.
 func activate(tx *sql.Tx, kid, alg string, skew time.Duration) error {
-	if _, err := tx.Exec(`UPDATE signing_key SET status = 'retiring',
+	if _, err := tx.Exec(`UPDATE signing_key SET status = 'retiring', private_key_encrypted = NULL,
 			retire_at = now() + make_interval(secs => $1 + COALESCE((SELECT max(access_token_ttl_seconds) FROM app), 300))
 		WHERE status = 'active' AND alg = $2`, skew.Seconds(), alg); err != nil {
 		return err
@@ -223,9 +225,9 @@ func AddPendingSigningKey(k SigningKey) error {
 // ErrKeyPending means a new key is already waiting to take over.
 var ErrKeyPending = errors.New("a new signing key is already pending")
 
-// EmergencyRotate is the emergency path: k signs at once, and the current key of its algorithm is retired
-// at once (no longer published, its private key wiped), so tokens it signed stop verifying wherever the
-// JWKS is fetched again. A pending key of that algorithm is retired too. It returns the retired keys.
+// EmergencyRotate is the emergency path: k signs at once, and every other key of its algorithm that apps
+// accept (active, pending and retiring) is retired at once (no longer published, its private key wiped), so
+// tokens they signed stop verifying wherever the JWKS is fetched again. It returns the retired keys.
 func EmergencyRotate(k SigningKey) ([]string, error) {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
@@ -235,8 +237,10 @@ func EmergencyRotate(k SigningKey) ([]string, error) {
 	if err := lockSigningKeys(tx); err != nil {
 		return nil, err
 	}
+	// Every key of the algorithm that apps still accept goes: the retiring one too, whose tokens a leak may
+	// have let someone forge.
 	rows, err := tx.Query(`UPDATE signing_key SET status = 'retired', retired_at = now(), private_key_encrypted = NULL
-		WHERE status IN ('active', 'pending') AND alg = $1 RETURNING kid`, k.Alg)
+		WHERE status IN ('active', 'pending', 'retiring') AND alg = $1 RETURNING kid`, k.Alg)
 	if err != nil {
 		return nil, err
 	}

@@ -41,14 +41,16 @@ func Router() http.Handler {
 
 	r.Group(func(r chi.Router) {
 		r.Use(httpx.RequireSameOrigin)
-		r.Post("/signup", signup) // open, rate limited per IP, with proof of work
-		r.Get("/signup/challenge", signupChallenge)
 
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.Authenticate)
 			r.Get("/me", getMe)
 			r.Patch("/me", updateMe)
+			r.Put("/me/picture", putMyPicture)
+			r.Delete("/me/picture", removeMyPicture)
 			r.Put("/me/password", changeMyPassword)
+			r.Post("/me/password/remove", startPasswordRemoval)
+			r.Post("/me/password/remove/finish", finishPasswordRemoval)
 			r.Put("/me/email", changeMyEmail)
 			r.Delete("/me/email", removeMyEmail)
 			r.Delete("/me/email/pending", cancelPendingEmail)
@@ -94,6 +96,8 @@ func Router() http.Handler {
 			r.Get("/apps", listApps)
 			r.Get("/apps/{app}", getApp)
 			r.Patch("/apps/{app}", updateApp)
+			r.Put("/apps/{app}/logo", putAppLogo)
+			r.Delete("/apps/{app}/logo", removeAppLogo)
 			r.Put("/apps/{app}/access", setAppAccess)
 			r.Post("/apps/{app}/secret", rotateAppSecret)
 			r.Get("/audit", listAudit)
@@ -112,6 +116,8 @@ func Router() http.Handler {
 				r.Post("/accounts", createAccount)
 				r.Get("/accounts/{account}", getAccount)
 				r.Patch("/accounts/{account}", updateAccount)
+				r.Put("/accounts/{account}/picture", putAccountPicture)
+				r.Delete("/accounts/{account}/picture", removeAccountPicture)
 				r.Delete("/accounts/{account}", deleteAccount)
 				r.Put("/accounts/{account}/password", setAccountPassword)
 				r.Post("/accounts/{account}/mfa/reset", resetAccountMFA)
@@ -135,6 +141,49 @@ func list[T any](items []T) map[string]any {
 		items = []T{}
 	}
 	return map[string]any{"items": items}
+}
+
+// delegated decides whether the caller may act on one app or group: as a Guardian admin, or through the
+// owner group that owner finds for the account (its key goes to the audit log). Either way the session must
+// have passed two-factor (O4, A24). It returns "admin" or "owner:<key>"; when it refuses, it has answered.
+func delegated(w http.ResponseWriter, r *http.Request, owner func(accountID string) (key string, owns bool, err error),
+	refusal string) (via string, ok bool) {
+	via = "admin"
+	if !httpx.IsAdmin(r) {
+		key, owns, err := owner(httpx.AccountID(r))
+		if err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+			return "", false
+		}
+		if !owns {
+			httpx.Error(w, http.StatusForbidden, refusal)
+			return "", false
+		}
+		via = "owner:" + key
+	}
+	return via, httpx.RequireMFASession(w, r)
+}
+
+// listDelegated answers a list of every item to a Guardian admin, and to anyone else the items mine returns
+// for their account (those they administer or own). Delegated rights need two-factor, so the list does too,
+// except an empty one: someone who administers nothing gets it either way.
+func listDelegated[T any](w http.ResponseWriter, r *http.Request, all func() ([]T, error),
+	mine func(accountID string) ([]T, error), fail func(http.ResponseWriter, error)) {
+	var items []T
+	var err error
+	if httpx.IsAdmin(r) {
+		if !httpx.RequireMFASession(w, r) {
+			return
+		}
+		items, err = all()
+	} else if items, err = mine(httpx.AccountID(r)); err == nil && len(items) > 0 && !httpx.RequireMFASession(w, r) {
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, list(items))
 }
 
 // pageLimit reads ?limit= (default 50, at most 200). On a bad value it writes the error and returns false.

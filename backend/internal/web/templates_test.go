@@ -200,9 +200,9 @@ func TestFooterLinksAreOptional(t *testing.T) {
 }
 
 func TestStaticFiles(t *testing.T) {
-	for name, version := range assetVersions {
+	for name, a := range assets {
 		rec := httptest.NewRecorder()
-		serveStatic(rec, httptest.NewRequest("GET", "/static/"+name+"?v="+version, nil))
+		serveStatic(rec, httptest.NewRequest("GET", "/static/"+name+"?v="+a.version, nil))
 		if rec.Code != 200 || rec.Body.Len() == 0 {
 			t.Errorf("%s: status %d", name, rec.Code)
 		}
@@ -218,6 +218,26 @@ func TestStaticFiles(t *testing.T) {
 	if strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
 		t.Error("an unversioned request must not be cached for a year")
 	}
+	// The stylesheet's own links are versioned, so fonts and images are cached for a year too.
+	if css := rec.Body.String(); !strings.Contains(css, "url(background.jpg?v="+assets["background.jpg"].version+")") ||
+		!strings.Contains(css, "url(figtree-latin.woff2?v=") {
+		t.Error("the stylesheet's links are not versioned")
+	}
+	// Unchanged: 304. Gzip when the browser accepts it.
+	req := httptest.NewRequest("GET", "/static/guardian.css", nil)
+	req.Header.Set("If-None-Match", rec.Header().Get("ETag"))
+	rec = httptest.NewRecorder()
+	serveStatic(rec, req)
+	if rec.Code != http.StatusNotModified {
+		t.Errorf("If-None-Match with the current ETag: %d", rec.Code)
+	}
+	req = httptest.NewRequest("GET", "/static/guardian.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip, br")
+	rec = httptest.NewRecorder()
+	serveStatic(rec, req)
+	if rec.Header().Get("Content-Encoding") != "gzip" || rec.Body.Len() >= len(assets["guardian.js"].body) {
+		t.Errorf("guardian.js was not gzipped: %v", rec.Header())
+	}
 	for _, p := range []string{"/static/../templates.go", "/static/nope.css", "/static/"} {
 		rec := httptest.NewRecorder()
 		serveStatic(rec, httptest.NewRequest("GET", p, nil))
@@ -227,7 +247,7 @@ func TestStaticFiles(t *testing.T) {
 	}
 	for _, name := range []string{"guardian.css", "guardian.js", "background.jpg", "logo-mask.svg", "favicon.svg",
 		"figtree-latin.woff2", "figtree-latin-ext.woff2", "figtree-OFL.txt"} {
-		if assetVersions[name] == "" {
+		if assets[name] == nil {
 			t.Errorf("static file %s is missing", name)
 		}
 	}

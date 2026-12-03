@@ -18,15 +18,15 @@ func setValid(t *testing.T) {
 	for k, v := range map[string]string{
 		"DB_HOST": "db", "DB_USER": "guardian", "DB_NAME": "guardian", "DB_PASSWORD": "",
 		"DB_PORT": "", "DB_SSLMODE": "", "DB_SSLROOTCERT": "", "DB_MAX_CONNS": "", "DB_MIGRATE": "",
-		"ISSUER_URL": "https://auth.example.com", "KEY_ENCRYPTION_KEYS": "k1:" + validKey,
-		"KEY_ENCRYPTION_KEYS_FILE": "", "KEY_ENCRYPTION_KEY": "", "SIGNING_KEY_LIFETIME": "",
+		"ISSUER_URL": "https://auth.example.com", "ALLOW_INSECURE_ISSUER": "", "KEY_ENCRYPTION_KEYS": "k1:" + validKey,
+		"KEY_ENCRYPTION_KEYS_FILE": "", "SIGNING_KEY_LIFETIME": "",
 		"PUBLIC_ADDR": "", "INTERNAL_ADDR": "", "ALLOWED_ORIGINS": "",
 		"SESSION_IDLE_TIMEOUT": "", "SESSION_MAX_LIFETIME": "", "DELETION_GRACE_PERIOD": "", "AUDIT_RETENTION": "",
 		"REFRESH_REUSE_GRACE": "", "TRUSTED_PROXY_CIDRS": "", "TRUSTED_PROXY_HOPS": "", "ADMIN_INITIAL_PASSWORD": "",
 		"LOGIN_FAILURE_WINDOW": "", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "", "LOGIN_MAX_FAILURES_PER_IP": "",
 		"LOG_FORMAT": "", "LOG_LEVEL": "",
 		"SMTP_HOST": "", "SMTP_PORT": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": "", "SMTP_SECURITY": "",
-		"MAIL_FROM": "", "REQUIRE_EMAIL": "",
+		"MAIL_FROM": "", "REQUIRE_EMAIL": "", "TLS_POST_QUANTUM": "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -154,19 +154,26 @@ func TestIdleTimeoutCannotExceedTheMaximumLifetime(t *testing.T) {
 }
 
 func TestIssuerURLMustBeAPlainHTTPURL(t *testing.T) {
-	for _, bad := range []string{"auth.example.com", "ftp://auth.example.com", "https://", "https://a.example?x=1", "https://a.example#f"} {
+	for _, bad := range []string{"auth.example.com", "ftp://auth.example.com", "https://", "https://a.example?x=1", "https://a.example#f",
+		"http://auth.example.com", "http://192.168.1.10:3001"} {
 		setValid(t)
 		t.Setenv("ISSUER_URL", bad)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ISSUER_URL") {
 			t.Errorf("ISSUER_URL=%q: err = %v, want an ISSUER_URL error", bad, err)
 		}
 	}
-	for _, good := range []string{"http://localhost:3001", "https://example.com/auth"} {
+	for _, good := range []string{"http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001", "http://guardian.localhost", "https://example.com/auth"} {
 		setValid(t)
 		t.Setenv("ISSUER_URL", good)
 		if _, err := Load(); err != nil {
 			t.Errorf("ISSUER_URL=%q: %v", good, err)
 		}
+	}
+	setValid(t)
+	t.Setenv("ISSUER_URL", "http://guardian.test")
+	t.Setenv("ALLOW_INSECURE_ISSUER", "true")
+	if _, err := Load(); err != nil {
+		t.Errorf("an http:// host allowed on purpose: %v", err)
 	}
 }
 
@@ -190,11 +197,6 @@ func TestTheKeyringComesFromAFileOrTheEnvironment(t *testing.T) {
 		t.Errorf("a missing file: %v", err)
 	}
 	t.Setenv("KEY_ENCRYPTION_KEYS_FILE", "")
-	t.Setenv("KEY_ENCRYPTION_KEY", validKey)
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "KEY_ENCRYPTION_KEYS=k1:") {
-		t.Errorf("the old variable must say what replaced it: %v", err)
-	}
-	t.Setenv("KEY_ENCRYPTION_KEY", "")
 	t.Setenv("KEY_ENCRYPTION_KEYS", "k1:"+validKey)
 	t.Setenv("SIGNING_KEY_LIFETIME", "1h")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "SIGNING_KEY_LIFETIME") {
@@ -253,5 +255,36 @@ func TestMailIsOffWithoutAHostAndCheckedWithOne(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("no complaint about %s: %v", want, err)
 		}
+	}
+}
+
+// Post-quantum key exchange is preferred by default; requiring it needs TLS on every connection Guardian
+// opens.
+//
+// Covers: P3
+func TestPostQuantumTLSSetting(t *testing.T) {
+	setValid(t)
+	if cfg, err := Load(); err != nil || cfg.PostQuantumTLS != "prefer" {
+		t.Fatalf("default: %q, %v", cfg.PostQuantumTLS, err)
+	}
+	t.Setenv("TLS_POST_QUANTUM", "require")
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "DB_SSLMODE") {
+		t.Errorf("require with a plain database connection: %v", err)
+	}
+	t.Setenv("DB_SSLMODE", "verify-full")
+	t.Setenv("SMTP_HOST", "mail.example.com")
+	t.Setenv("MAIL_FROM", "no-reply@example.com")
+	t.Setenv("SMTP_SECURITY", "none")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "SMTP_SECURITY") {
+		t.Errorf("require with plain SMTP: %v", err)
+	}
+	t.Setenv("SMTP_SECURITY", "tls")
+	if cfg, err := Load(); err != nil || cfg.PostQuantumTLS != "require" {
+		t.Errorf("require with TLS everywhere: %q, %v", cfg.PostQuantumTLS, err)
+	}
+	t.Setenv("TLS_POST_QUANTUM", "always")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TLS_POST_QUANTUM") {
+		t.Errorf("an unknown value: %v", err)
 	}
 }

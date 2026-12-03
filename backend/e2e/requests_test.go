@@ -69,7 +69,9 @@ func TestE2EDefaultGroups(t *testing.T) {
 	root.call("PATCH", "/api/v1/groups/"+everyone, map[string]any{"join_by_default": true}, 200)
 
 	created := root.call("POST", "/api/v1/accounts", map[string]any{"username": "made", "password": testutil.DefaultPassword}, 201)
-	newBrowser(t).call("POST", "/api/v1/signup", map[string]any{"username": "self", "password": "long-enough-pw-1"}, 201)
+	self := signUp(t, "self", "long-enough-pw-1")
+	wantStatus(t, self, http.StatusSeeOther)
+	drain(self)
 	resp := signupForm(newBrowser(t), "byform", "", "")
 	drain(resp)
 	for _, who := range []string{str(created["id"]), testutil.AccountID(t, "self"), testutil.AccountID(t, "byform")} {

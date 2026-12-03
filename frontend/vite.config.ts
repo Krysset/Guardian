@@ -13,7 +13,7 @@ export default defineConfig({
 			compilerOptions: {
 				runes: ({ filename }) => (filename.split(/[/\\]/).includes('node_modules') ? undefined : true)
 			},
-			adapter: adapter({ fallback: '200.html' }),
+			adapter: adapter({ fallback: '200.html', precompress: true }), // .gz and .br next to each file, for nginx's gzip_static
 			// The fallback page starts the app with an inline script; its hash goes into a CSP <meta> tag, so the
 			// page needs no 'unsafe-inline'. nginx sends the rest of the headers.
 			csp: {
@@ -22,7 +22,8 @@ export default defineConfig({
 					'default-src': ['none'],
 					'script-src': ['self'],
 					'style-src': ['self'],
-					'img-src': ['self', 'https:', 'data:'],
+					// Pictures and logos are uploaded to Guardian (/media/), so no other host is asked for an image.
+					'img-src': ['self', 'data:'],
 					'font-src': ['self'],
 					'connect-src': ['self'],
 					'base-uri': ['none'],

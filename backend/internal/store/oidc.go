@@ -1,8 +1,15 @@
 package store
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -49,8 +56,8 @@ func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
 	err = GetDatabaseConnection().QueryRow(
 		`WITH used AS (SELECT app_id, account_id, refresh_family FROM authorization_code
 		               WHERE code_hash = $1 AND app_id = $2 AND used_at IS NOT NULL),
-		      revoked AS (UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
-		                  WHERE family_id = (SELECT refresh_family FROM used) AND revoked_at IS NULL)
+		      revoked AS (UPDATE refresh_token SET revoked_at = now()
+		                  WHERE id = (SELECT refresh_family FROM used) AND revoked_at IS NULL)
 		 SELECT app_id, account_id FROM used`, codeHash, appID).Scan(&c.AppID, &c.AccountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthCode{}, ErrInvalidGrant
@@ -67,20 +74,88 @@ func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
 // is not replaced at each refresh, so several replicas of an app, or a retry after a lost answer, can
 // use it at the same time. What a refresh may return is decided at refresh time, from the session,
 // the account, the app and the groups as they are then.
+//
+// An app without a secret gets rotating tokens: "rt1.<sign-in id>.<seq>.<MAC>", the MAC (HMAC-SHA256) of
+// "<sign-in id>.<seq>" under the sign-in's own key. One row per sign-in holds the key (sealed with the
+// keyring) and the current seq, so a refresh changes that row in place and stores no token; and every token
+// the sign-in ever had can still be recognised, so an old copy that comes back ends the sign-in, while a
+// made-up one is merely unknown.
 
-// SaveRefreshToken stores the refresh token of a new sign-in, in familyID: the family the authorization
-// code was given when it was redeemed, so the token can be found again if the code comes back ("" for a
-// family of its own).
+// SaveRefreshToken stores the stable refresh token of a new sign-in, as the sign-in familyID: the id the
+// authorization code was given when it was redeemed, so the token can be found again if the code comes back
+// ("" for a new id).
 func SaveRefreshToken(tokenHash, familyID, appID, accountID, sessionID string, scopes []string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`INSERT INTO refresh_token (token_hash, family_id, app_id, account_id, session_id, scopes)
+		`INSERT INTO refresh_token (token_hash, id, app_id, account_id, session_id, scopes)
 		 VALUES ($1, COALESCE(NULLIF($2, '')::uuid, gen_random_uuid()), $3, $4, $5, $6)`,
 		tokenHash, familyID, appID, accountID, sessionID, strArray(scopes))
 	return err
 }
 
-// GetRefreshToken returns the app's refresh token with this hash if it has not been revoked. Whether its
-// session is still live is for the caller to check (GetLiveSession).
+// RefreshKeys seal and open a rotating sign-in's key with the keyring, bound to its row (aad).
+type RefreshKeys struct {
+	Seal func(key []byte, aad string) (string, error)
+	Open func(sealed, aad string) ([]byte, error)
+}
+
+// RefreshKeyAAD binds a sign-in's sealed key to its row, as keyring values are.
+func RefreshKeyAAD(id string) string { return "refresh_token.key_sealed:" + id }
+
+// rotatingToken is token number seq of the sign-in id, under its key.
+func rotatingToken(id string, seq int, key []byte) string {
+	return "rt1." + id + "." + strconv.Itoa(seq) + "." + base64.RawURLEncoding.EncodeToString(rotatingMAC(id, seq, key))
+}
+
+func rotatingMAC(id string, seq int, key []byte) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(id + "." + strconv.Itoa(seq)))
+	return m.Sum(nil)
+}
+
+// parseRotatingToken splits a rotating token. ok is false for anything else (a stable token, or garbage).
+func parseRotatingToken(token string) (id string, seq int, mac []byte, ok bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 4 || parts[0] != "rt1" || !IsUUID(parts[1]) {
+		return "", 0, nil, false
+	}
+	seq, err := strconv.Atoi(parts[2])
+	if err != nil || seq < 0 || strconv.Itoa(seq) != parts[2] {
+		return "", 0, nil, false
+	}
+	mac, err = base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(mac) != sha256.Size {
+		return "", 0, nil, false
+	}
+	return strings.ToLower(parts[1]), seq, mac, true
+}
+
+// NewRotatingRefresh starts the rotating refresh tokens of a new sign-in, as familyID ("" for a new id), and
+// returns its first token.
+func NewRotatingRefresh(familyID, appID, accountID, sessionID string, scopes []string, keys RefreshKeys) (string, error) {
+	if familyID == "" {
+		var err error
+		if familyID, err = newUUID(); err != nil {
+			return "", err
+		}
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return "", err
+	}
+	sealed, err := keys.Seal(key, RefreshKeyAAD(familyID))
+	if err != nil {
+		return "", err
+	}
+	if _, err := GetDatabaseConnection().Exec(
+		`INSERT INTO refresh_token (id, key_sealed, app_id, account_id, session_id, scopes) VALUES ($1, $2, $3, $4, $5, $6)`,
+		familyID, sealed, appID, accountID, sessionID, strArray(scopes)); err != nil {
+		return "", err
+	}
+	return rotatingToken(familyID, 0, key), nil
+}
+
+// GetRefreshToken returns the app's stable refresh token with this hash if it has not been revoked. Whether
+// its session is still live is for the caller to check.
 func GetRefreshToken(tokenHash, appID string) (RefreshToken, error) {
 	var rt RefreshToken
 	err := GetDatabaseConnection().QueryRow(
@@ -93,31 +168,32 @@ func GetRefreshToken(tokenHash, appID string) (RefreshToken, error) {
 	return rt, err
 }
 
-// ErrRefreshTokenReused: a rotating refresh token was used again after its grace period, so its family
-// was revoked.
+// ErrRefreshTokenReused: a rotating refresh token was used again after it was replaced (and past the grace
+// period), so its sign-in's refresh tokens were revoked.
 var ErrRefreshTokenReused = errors.New("refresh token reused")
 
 // Rotation is what RotateRefreshToken did.
 type Rotation struct {
-	Token RefreshToken // the token the app holds now (its account, session and scopes)
-	// Plain is the refresh token to give the app: the new one, or within the grace period the one an
-	// earlier use of the same old token was already given.
+	Token RefreshToken // the sign-in (its account, session and scopes)
+	// Plain is the refresh token to give the app: the next one, or within the grace period the one an earlier
+	// use of the same old token was already given.
 	Plain string
 	// Repeat is true when Plain was given before (a retry within the grace period).
 	Repeat bool
 }
 
-// RotateRefreshToken replaces a rotating refresh token (apps without a secret) with newPlain, in one
-// transaction, and returns the token to give the app.
-//   - A live token is replaced: newPlain joins its family, and the old one remembers newPlain, sealed, so a
-//     retry within grace gets the same one.
-//   - A token replaced less than grace ago gives back that same successor (if its family is still alive).
-//   - An unknown or revoked token is ErrInvalidGrant (a family that ended, or a session that did).
-//   - A token replaced longer ago revokes its whole family and returns ErrRefreshTokenReused.
-//
-// seal and open encrypt the successor (the keyring); a successor that cannot be opened is ErrInvalidGrant.
-func RotateRefreshToken(oldHash, appID, newPlain, newHash string, grace time.Duration,
-	seal func(string) (string, error), open func(string) (string, error)) (Rotation, error) {
+// RotateRefreshToken replaces a rotating refresh token (apps without a secret) with the next one of its
+// sign-in, in one transaction, and returns the token to give the app.
+//   - The current token is replaced by the next.
+//   - The one before, within grace of being replaced, gives back the current one again (a retry).
+//   - Any other genuine token of the sign-in (older, or the one before after grace) revokes the sign-in's
+//     refresh tokens and returns ErrRefreshTokenReused: two parties hold them.
+//   - Anything else (made up, another app's, a revoked sign-in) is ErrInvalidGrant.
+func RotateRefreshToken(token, appID string, grace time.Duration, keys RefreshKeys) (Rotation, error) {
+	id, seq, mac, ok := parseRotatingToken(token)
+	if !ok || !IsUUID(appID) {
+		return Rotation{}, ErrInvalidGrant
+	}
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return Rotation{}, err
@@ -125,90 +201,103 @@ func RotateRefreshToken(oldHash, appID, newPlain, newHash string, grace time.Dur
 	defer tx.Rollback()
 
 	var rt RefreshToken
-	var family string
-	var replaced, revoked sql.NullTime
-	var successor sql.NullString
-	var withinGrace bool // by the database's clock, like replaced_at
+	var sealed sql.NullString
+	var current int
+	var revoked bool
+	var withinGrace bool // by the database's clock, like rotated_at
 	err = tx.QueryRow(
-		`SELECT id, app_id, account_id, session_id, scopes, family_id, replaced_at, revoked_at, successor_sealed,
-		        COALESCE(replaced_at >= now() - make_interval(secs => $3), FALSE)
-		 FROM refresh_token WHERE token_hash = $1 AND app_id = $2 FOR UPDATE`, oldHash, appID, grace.Seconds()).
-		Scan(&rt.ID, &rt.AppID, &rt.AccountID, &rt.SessionID, scanArray(&rt.Scopes), &family, &replaced, &revoked, &successor, &withinGrace)
+		`SELECT id, app_id, account_id, session_id, scopes, key_sealed, seq, revoked_at IS NOT NULL,
+		        COALESCE(rotated_at >= now() - make_interval(secs => $3), FALSE)
+		 FROM refresh_token WHERE id = $1 AND app_id = $2 FOR UPDATE`, id, appID, grace.Seconds()).
+		Scan(&rt.ID, &rt.AppID, &rt.AccountID, &rt.SessionID, scanArray(&rt.Scopes), &sealed, &current, &revoked, &withinGrace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rotation{}, ErrInvalidGrant
 	}
 	if err != nil {
 		return Rotation{}, err
 	}
-
-	switch {
-	case withinGrace && successor.Valid:
-		// A retry: give back the same successor, while its family lives.
-		plain, err := open(successor.String)
-		if err != nil {
-			return Rotation{}, ErrInvalidGrant
-		}
-		var alive bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM refresh_token WHERE family_id = $1 AND revoked_at IS NULL)`,
-			family).Scan(&alive); err != nil {
-			return Rotation{}, err
-		}
-		if !alive {
-			return Rotation{}, ErrInvalidGrant
-		}
-		return Rotation{Token: rt, Plain: plain, Repeat: true}, nil
-
-	case revoked.Valid:
+	if !sealed.Valid || seq > current {
 		return Rotation{}, ErrInvalidGrant
-
-	case replaced.Valid:
-		// Used again after its grace period: two parties hold this sign-in's tokens. End all of them.
-		if _, err := tx.Exec(`UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
-			WHERE family_id = $1 AND revoked_at IS NULL`, family); err != nil {
+	}
+	key, err := keys.Open(sealed.String, RefreshKeyAAD(id))
+	if err != nil {
+		return Rotation{}, err
+	}
+	if !hmac.Equal(mac, rotatingMAC(id, seq, key)) {
+		return Rotation{}, ErrInvalidGrant
+	}
+	switch {
+	case revoked:
+		return Rotation{}, ErrInvalidGrant
+	case seq == current-1 && withinGrace:
+		return Rotation{Token: rt, Plain: rotatingToken(id, current, key), Repeat: true}, nil
+	case seq < current:
+		if _, err := tx.Exec(`UPDATE refresh_token SET revoked_at = now() WHERE id = $1`, id); err != nil {
 			return Rotation{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return Rotation{}, err
 		}
 		return Rotation{Token: rt}, ErrRefreshTokenReused
-
 	}
-
-	sealed, err := seal(newPlain)
-	if err != nil {
-		return Rotation{}, err
-	}
-	if _, err := tx.Exec(`UPDATE refresh_token SET replaced_at = now(), successor_sealed = $2 WHERE id = $1`, rt.ID, sealed); err != nil {
-		return Rotation{}, err
-	}
-	if _, err := tx.Exec(
-		`INSERT INTO refresh_token (token_hash, family_id, app_id, account_id, session_id, scopes)
-		 VALUES ($1, $2, $3, $4, $5, $6)`, newHash, family, rt.AppID, rt.AccountID, rt.SessionID, strArray(rt.Scopes)); err != nil {
-		return Rotation{}, err
-	}
-	// Successors only matter within the grace period; clear the ones past it now rather than at the hourly
-	// clean-up.
-	if _, err := tx.Exec(`UPDATE refresh_token SET successor_sealed = NULL
-		WHERE successor_sealed IS NOT NULL AND replaced_at < now() - make_interval(secs => $1)`, grace.Seconds()); err != nil {
+	if _, err := tx.Exec(`UPDATE refresh_token SET seq = seq + 1, rotated_at = now() WHERE id = $1`, id); err != nil {
 		return Rotation{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Rotation{}, err
 	}
-	return Rotation{Token: rt, Plain: newPlain}, nil
+	return Rotation{Token: rt, Plain: rotatingToken(id, current+1, key)}, nil
 }
 
-// RevokeRefreshToken ends one refresh token of the app (RFC 7009). It reports whether a token was revoked.
-func RevokeRefreshToken(tokenHash, appID string) (bool, error) {
-	// A rotating token ends its whole family (the sign-in), whichever of its tokens was sent.
-	res, err := GetDatabaseConnection().Exec(
-		`UPDATE refresh_token SET revoked_at = now(), successor_sealed = NULL
-		 WHERE family_id = (SELECT family_id FROM refresh_token WHERE token_hash = $1 AND app_id = $2)
-		   AND revoked_at IS NULL`,
-		tokenHash, appID)
+// RevokeRefreshToken ends the app's sign-in that a refresh token belongs to (RFC 7009): any genuine token of
+// a rotating sign-in, or the stable token (tokenHash is its hash). It reports whether a sign-in was revoked.
+func RevokeRefreshToken(token, tokenHash, appID string, keys RefreshKeys) (bool, error) {
+	if !IsUUID(appID) {
+		return false, nil
+	}
+	id, seq, mac, ok := parseRotatingToken(token)
+	if !ok {
+		res, err := GetDatabaseConnection().Exec(
+			`UPDATE refresh_token SET revoked_at = now() WHERE token_hash = $1 AND app_id = $2 AND revoked_at IS NULL`,
+			tokenHash, appID)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	}
+	var sealed sql.NullString
+	var current int
+	err := GetDatabaseConnection().QueryRow(
+		`SELECT key_sealed, seq FROM refresh_token WHERE id = $1 AND app_id = $2 AND revoked_at IS NULL`, id, appID).
+		Scan(&sealed, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !sealed.Valid || seq > current {
+		return false, err
+	}
+	key, err := keys.Open(sealed.String, RefreshKeyAAD(id))
+	if err != nil {
+		return false, err
+	}
+	if !hmac.Equal(mac, rotatingMAC(id, seq, key)) {
+		return false, nil
+	}
+	res, err := GetDatabaseConnection().Exec(`UPDATE refresh_token SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, id)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// newUUID is a random (version 4) UUID.
+func newUUID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
 }

@@ -37,6 +37,8 @@ export type Options<O> = {
 	path?: PathParams<O>;
 	query?: QueryParams<O>;
 	body?: BodyOf<O>;
+	/** A file sent as the request body itself (an image upload), with its own type. */
+	file?: Blob;
 	/** What the change is, for the "Confirm it's you" dialog: "change your email address". */
 	reason?: string;
 };
@@ -50,6 +52,11 @@ export class ApiError extends Error {
 	) {
 		super(message);
 	}
+}
+
+/** The person closed the "Confirm it's you" dialog: nothing went wrong, so nothing is shown. */
+export function isCancelled(e: unknown): boolean {
+	return e instanceof ApiError && e.code === 'cancelled';
 }
 
 const base = '/api/v1';
@@ -91,6 +98,9 @@ async function send(method: Method, template: string, opts: Options<unknown>, fe
 	if (opts.body !== undefined) {
 		init.headers = { ...init.headers, 'Content-Type': 'application/json' };
 		init.body = JSON.stringify(opts.body);
+	} else if (opts.file !== undefined) {
+		init.headers = { ...init.headers, 'Content-Type': opts.file.type || 'application/octet-stream' };
+		init.body = opts.file;
 	}
 	const target = url(template, opts.path as unknown as Record<string, unknown>, opts.query as unknown as Record<string, unknown>);
 

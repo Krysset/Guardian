@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +53,7 @@ func RevokeOtherSessions(accountID, keepSessionID string) ([]LogoutNotice, error
 // AccountUpdate lists the account fields to change; nil fields are left alone. An empty string clears an
 // optional field.
 type AccountUpdate struct {
-	Username, DisplayName, GivenName, FamilyName, PictureURL, Locale, Zoneinfo *string
+	Username, DisplayName, GivenName, FamilyName, Locale, Zoneinfo *string
 	// Email is only for administrators: an address an administrator sets counts as verified. Users set
 	// their own address through email verification (release 0.3).
 	Email *string
@@ -98,33 +97,18 @@ func UpdateAccount(id string, u AccountUpdate) (Account, []LogoutNotice, error) 
 		}
 	}
 
-	sets := []string{"updated_at = now()"}
-	args := []any{id}
-	set := func(column string, v *string, nullable bool) {
-		if v == nil {
-			return
-		}
-		args = append(args, *v)
-		p := "$" + strconv.Itoa(len(args))
-		if nullable {
-			p = "NULLIF(" + p + ", '')"
-		}
-		sets = append(sets, column+" = "+p)
-	}
-	set("username", u.Username, false)
-	set("display_name", u.DisplayName, true)
-	set("given_name", u.GivenName, true)
-	set("family_name", u.FamilyName, true)
-	set("picture_url", u.PictureURL, true)
-	set("locale", u.Locale, true)
-	set("zoneinfo", u.Zoneinfo, true)
-	if u.Email != nil {
-		set("email", u.Email, true)
-		sets = append(sets, fmt.Sprintf("email_verified_at = CASE WHEN $%d = '' THEN NULL ELSE now() END", len(args)))
-	}
-	set("status", u.Status, false)
-
-	res, err := tx.Exec(`UPDATE account SET `+strings.Join(sets, ", ")+` WHERE id = $1 AND deleted_at IS NULL`, args...)
+	// A nil field keeps its value (SQL NULL); "" clears an optional one.
+	res, err := tx.Exec(`UPDATE account SET updated_at = now(),
+			username     = COALESCE($2, username),
+			display_name = CASE WHEN $3::text IS NULL THEN display_name ELSE NULLIF($3, '') END,
+			given_name   = CASE WHEN $4::text IS NULL THEN given_name ELSE NULLIF($4, '') END,
+			family_name  = CASE WHEN $5::text IS NULL THEN family_name ELSE NULLIF($5, '') END,
+			locale       = CASE WHEN $6::text IS NULL THEN locale ELSE NULLIF($6, '') END,
+			zoneinfo     = CASE WHEN $7::text IS NULL THEN zoneinfo ELSE NULLIF($7, '') END,
+			email        = CASE WHEN $8::text IS NULL THEN email ELSE NULLIF($8, '') END,
+			status       = COALESCE($9, status)
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		id, u.Username, u.DisplayName, u.GivenName, u.FamilyName, u.Locale, u.Zoneinfo, u.Email, u.Status)
 	if err != nil {
 		return Account{}, nil, err
 	}
@@ -154,8 +138,8 @@ func UpdateAccount(id string, u AccountUpdate) (Account, []LogoutNotice, error) 
 func CreateAccountWithEmail(username, passwordHash, email string) (Account, error) {
 	var id string
 	err := GetDatabaseConnection().QueryRow(withDefaultGroups(
-		`INSERT INTO account (username, password_hash, email, email_verified_at, must_change_password)
-		 VALUES ($1, $2, NULLIF($3, ''), CASE WHEN $3 = '' THEN NULL ELSE now() END, true) RETURNING id`),
+		`INSERT INTO account (username, password_hash, email, must_change_password)
+		 VALUES ($1, $2, NULLIF($3, ''), true) RETURNING id`),
 		username, passwordHash, email).Scan(&id)
 	if err != nil {
 		return Account{}, err
@@ -294,13 +278,14 @@ func AccountGroups(accountID string) ([]Membership, error) {
 // AppUpdate lists the app settings to change; nil fields are left alone. The name, client id and client
 // type never change, and access (rule, groups, machine API) has its own call.
 type AppUpdate struct {
-	PrettyName, Description, LogoURL, HomepageURL, SigningAlg, OwnerGroupID, RefreshMode *string
-	RedirectURIs, PostLogoutRedirectURIs, BackchannelLogoutURIs, Scopes                  *[]string
-	IsFirstParty, Enabled, RequireMFA                                                    *bool
-	AccessTokenTTL                                                                       *int
+	PrettyName, Description, HomepageURL, SigningAlg, OwnerGroupID, RefreshMode *string
+	RedirectURIs, PostLogoutRedirectURIs, BackchannelLogoutURIs, Scopes         *[]string
+	IsFirstParty, Enabled, RequireMFA                                           *bool
+	AccessTokenTTL                                                              *int
 }
 
-// UpdateApp applies u in one transaction. A missing app is sql.ErrNoRows.
+// UpdateApp applies u in one transaction. A missing app is sql.ErrNoRows. A nil field keeps its value (SQL
+// NULL, kept by COALESCE); "" clears an optional text field.
 func UpdateApp(id string, u AppUpdate) (App, error) {
 	if !IsUUID(id) {
 		return App{}, sql.ErrNoRows
@@ -311,62 +296,24 @@ func UpdateApp(id string, u AppUpdate) (App, error) {
 	}
 	defer tx.Rollback()
 
-	sets := []string{"id = id"} // app has no updated_at column; this keeps the statement valid
-	args := []any{id}
-	add := func(column string, v any, wrap string) {
-		args = append(args, v)
-		p := "$" + strconv.Itoa(len(args))
-		if wrap != "" {
-			p = fmt.Sprintf(wrap, p)
-		}
-		sets = append(sets, column+" = "+p)
-	}
-	if u.PrettyName != nil {
-		add("pretty_name", *u.PrettyName, "")
-	}
-	if u.Description != nil {
-		add("description", *u.Description, "")
-	}
-	if u.LogoURL != nil {
-		add("logo_url", *u.LogoURL, "NULLIF(%s, '')")
-	}
-	if u.HomepageURL != nil {
-		add("homepage_url", *u.HomepageURL, "NULLIF(%s, '')")
-	}
-	if u.BackchannelLogoutURIs != nil {
-		add("backchannel_logout_uris", strArray(*u.BackchannelLogoutURIs), "")
-	}
-	if u.RefreshMode != nil {
-		// Only apps without a secret choose (rotating or none); the grant follows the mode.
-		add("refresh_mode", *u.RefreshMode, "")
-		sets = append(sets, "grant_types = CASE WHEN $"+strconv.Itoa(len(args))+
-			"::text = 'none' THEN ARRAY['authorization_code'] ELSE ARRAY['authorization_code', 'refresh_token'] END")
-	}
-	if u.RedirectURIs != nil {
-		add("redirect_uris", strArray(*u.RedirectURIs), "")
-	}
-	if u.PostLogoutRedirectURIs != nil {
-		add("post_logout_redirect_uris", strArray(*u.PostLogoutRedirectURIs), "")
-	}
-	if u.IsFirstParty != nil {
-		add("is_first_party", *u.IsFirstParty, "")
-	}
-	if u.RequireMFA != nil {
-		add("require_mfa", *u.RequireMFA, "")
-	}
-	if u.Enabled != nil {
-		add("enabled", *u.Enabled, "")
-	}
-	if u.AccessTokenTTL != nil {
-		add("access_token_ttl_seconds", *u.AccessTokenTTL, "")
-	}
-	if u.SigningAlg != nil {
-		add("signing_alg", *u.SigningAlg, "")
-	}
-	if u.OwnerGroupID != nil {
-		add("owner_group_id", *u.OwnerGroupID, "NULLIF(%s, '')::uuid")
-	}
-	res, err := tx.Exec(`UPDATE app SET `+strings.Join(sets, ", ")+` WHERE id = $1`, args...)
+	res, err := tx.Exec(`UPDATE app SET
+			pretty_name               = COALESCE($2, pretty_name),
+			description               = COALESCE($3, description),
+			homepage_url              = CASE WHEN $4::text IS NULL THEN homepage_url ELSE NULLIF($4, '') END,
+			backchannel_logout_uris   = COALESCE($5::text[], backchannel_logout_uris),
+			refresh_mode              = COALESCE($6, refresh_mode),
+			redirect_uris             = COALESCE($7::text[], redirect_uris),
+			post_logout_redirect_uris = COALESCE($8::text[], post_logout_redirect_uris),
+			is_first_party            = COALESCE($9, is_first_party),
+			require_mfa               = COALESCE($10, require_mfa),
+			enabled                   = COALESCE($11, enabled),
+			access_token_ttl_seconds  = COALESCE($12, access_token_ttl_seconds),
+			signing_alg               = COALESCE($13, signing_alg),
+			owner_group_id            = CASE WHEN $14::text IS NULL THEN owner_group_id ELSE NULLIF($14, '')::uuid END
+		 WHERE id = $1`,
+		id, u.PrettyName, u.Description, u.HomepageURL, u.BackchannelLogoutURIs, u.RefreshMode,
+		u.RedirectURIs, u.PostLogoutRedirectURIs, u.IsFirstParty, u.RequireMFA, u.Enabled, u.AccessTokenTTL,
+		u.SigningAlg, u.OwnerGroupID)
 	if err != nil {
 		return App{}, err
 	}
@@ -379,7 +326,7 @@ func UpdateApp(id string, u AppUpdate) (App, error) {
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO app_scope (app_id, scope_name) SELECT $1::uuid, name FROM scope
-			 WHERE name = ANY($2) AND (app_id IS NULL OR app_id = $1::uuid)`, id, strArray(*u.Scopes)); err != nil {
+			 WHERE name = ANY($2)`, id, strArray(*u.Scopes)); err != nil {
 			return App{}, err
 		}
 	}
@@ -399,12 +346,11 @@ func RotateAppSecret(appID, secretHash string, grace time.Duration) error {
 	defer tx.Rollback()
 	if _, err := tx.Exec(
 		`UPDATE app_secret SET expires_at = now() + make_interval(secs => $2)
-		 WHERE app_id = $1 AND revoked_at IS NULL
-		   AND (expires_at IS NULL OR expires_at > now() + make_interval(secs => $2))`,
+		 WHERE app_id = $1 AND (expires_at IS NULL OR expires_at > now() + make_interval(secs => $2))`,
 		appID, grace.Seconds()); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO app_secret (app_id, secret_hash, label) VALUES ($1, $2, 'rotated')`, appID, secretHash); err != nil {
+	if _, err := tx.Exec(`INSERT INTO app_secret (app_id, secret_hash) VALUES ($1, $2)`, appID, secretHash); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -463,14 +409,34 @@ func ListAudit(f AuditFilter) ([]AuditEntry, error) {
 	if f.AccountID != "" {
 		where = append(where, "l.actor_account_id = "+arg(f.AccountID)+"::uuid")
 	}
+	// "About an account" and "about an app" each match an id in one of a few places. Each place has its own
+	// index, so the entries are found as one branch per place (UNION ALL), each already in order and cut to
+	// the page, instead of an OR that would walk the whole log for an account with few entries.
+	arms := []string{""}
+	cross := func(alternatives ...string) {
+		var next []string
+		for _, a := range arms {
+			for _, b := range alternatives {
+				next = append(next, a+" AND "+b)
+			}
+		}
+		arms = next
+	}
 	if f.About != "" {
-		p := arg(f.About)
-		// One parameter used as text twice, so Postgres infers one type for it.
-		where = append(where, "(l.actor_account_id = "+p+"::text::uuid OR l.metadata->>'account' = "+p+"::text OR l.metadata->>'target' = "+p+"::text)")
+		p := arg(f.About) // used as text in every place, so Postgres infers one type for it
+		cross("l.actor_account_id = "+p+"::text::uuid", "l.metadata->>'account' = "+p+"::text", "l.metadata->>'target' = "+p+"::text")
 	}
 	if f.App != "" {
 		p := arg(f.App)
-		where = append(where, "(l.actor_app_id = "+p+"::text::uuid OR l.metadata->>'app' = "+p+"::text)")
+		cross("l.actor_app_id = "+p+"::text::uuid", "l.metadata->>'app' = "+p+"::text")
+	}
+	limit := arg(f.Limit)
+	if len(arms) > 1 {
+		branches := make([]string, len(arms))
+		for i, a := range arms {
+			branches[i] = "(SELECT l.id FROM audit_log l WHERE " + strings.Join(where, " AND ") + a + " ORDER BY l.id DESC LIMIT " + limit + ")"
+		}
+		where = []string{"l.id IN (" + strings.Join(branches, " UNION ALL ") + ")"}
 	}
 	rows, err := GetDatabaseConnection().Query(
 		`SELECT l.id, l.occurred_at, l.event_type, COALESCE(l.actor_account_id::text, ''), COALESCE(l.actor_app_id::text, ''),
@@ -481,7 +447,7 @@ func ListAudit(f AuditFilter) ([]AuditEntry, error) {
 		 LEFT JOIN account t ON t.id = `+uuidOrNull("COALESCE(l.metadata->>'target', l.metadata->>'account')")+`
 		 LEFT JOIN app p ON p.id = COALESCE(l.actor_app_id, `+uuidOrNull("l.metadata->>'app'")+`)
 		 LEFT JOIN user_group g ON g.id = `+uuidOrNull("l.metadata->>'group'")+`
-		 WHERE `+strings.Join(where, " AND ")+` ORDER BY l.id DESC LIMIT `+arg(f.Limit), args...)
+		 WHERE `+strings.Join(where, " AND ")+` ORDER BY l.id DESC LIMIT `+limit, args...)
 	if err != nil {
 		return nil, err
 	}

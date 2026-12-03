@@ -77,7 +77,8 @@ func TestRotatingTheKeyring(t *testing.T) {
 }
 
 func TestParseKeyringRefusesBadInput(t *testing.T) {
-	for _, spec := range []string{"", "  ,  ", "k1", "k1:short", "K1:" + keyB64(1), "k1:" + keyB64(1) + ",k1:" + keyB64(2), ":" + keyB64(1)} {
+	for _, spec := range []string{"", "  ,  ", "k1", "k1:short", "K1:" + keyB64(1), "k1:" + keyB64(1) + ",k1:" + keyB64(2), ":" + keyB64(1),
+		keyB64(1) + ":k1", keyB64(1)} {
 		if _, err := ParseKeyring(spec); err == nil {
 			t.Errorf("accepted %q", spec)
 		} else if strings.Contains(err.Error(), keyB64(1)) {

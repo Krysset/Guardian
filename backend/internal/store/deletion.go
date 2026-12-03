@@ -141,8 +141,12 @@ func EraseAccountTx(tx execQuerier, id string) error {
 		// Sessions, tokens, two-factor, consents, memberships and app records go with the account (CASCADE).
 		`DELETE FROM account WHERE id = $1`,
 		`UPDATE audit_log SET ip_address = NULL, metadata = metadata - $2::text[]
-		 WHERE actor_account_id = $1 OR target_id = $1::text OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text`,
+		 WHERE actor_account_id = $1 OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text`,
 		`INSERT INTO deletion_log (account_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+	}
+	// Its picture first (the account's reference is cleared by the foreign key).
+	if _, err := tx.Exec(`DELETE FROM media WHERE id = (SELECT picture_id FROM account WHERE id = $1)`, id); err != nil {
+		return err
 	}
 	for i, q := range stmts {
 		var err error
@@ -228,7 +232,7 @@ func ExportAccountData(id string) (map[string]any, error) {
 			JOIN user_group g ON g.id = q.group_id WHERE q.account_id = $1 ORDER BY q.created_at DESC`},
 		{"notification_settings", `SELECT kind, delivery FROM notification_setting WHERE account_id = $1 ORDER BY kind`},
 		{"notifications_waiting", `SELECT kind, title, created_at FROM notification_pending WHERE account_id = $1 ORDER BY created_at`},
-		{"consents", `SELECT a.pretty_name AS app, c.scopes, c.granted_at, c.revoked_at FROM account_consent c
+		{"consents", `SELECT a.pretty_name AS app, c.scopes, c.granted_at FROM account_consent c
 			JOIN app a ON a.id = c.app_id WHERE c.account_id = $1 ORDER BY a.pretty_name`},
 		{"apps_used", `SELECT a.pretty_name AS app, u.first_signed_in_at, u.last_signed_in_at FROM app_user u
 			JOIN app a ON a.id = u.app_id WHERE u.account_id = $1 ORDER BY a.pretty_name`},
@@ -238,7 +242,7 @@ func ExportAccountData(id string) (map[string]any, error) {
 		// person's address out: it is their data, not this account's.
 		{"audit_log", `SELECT occurred_at, event_type,
 				CASE WHEN actor_account_id = $1 THEN host(ip_address) END AS ip_address, metadata FROM audit_log
-			WHERE actor_account_id = $1 OR target_id = $1::text OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text
+			WHERE actor_account_id = $1 OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text
 			ORDER BY occurred_at DESC LIMIT 5000`},
 	}
 	for _, q := range queries {

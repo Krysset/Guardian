@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -119,7 +120,8 @@ func loadKeySet() (keySet, error) {
 	return set, nil
 }
 
-// algOf is the algorithm a public key signs with here: RS256 for RSA, ES256 for P-256.
+// algOf is the algorithm a public key signs with here: RS256 for RSA, ES256 for P-256, ML-DSA-87 for
+// ML-DSA-87.
 func algOf(pub crypto.PublicKey) string {
 	switch p := pub.(type) {
 	case *rsa.PublicKey:
@@ -128,13 +130,24 @@ func algOf(pub crypto.PublicKey) string {
 		if p.Curve == elliptic.P256() {
 			return "ES256"
 		}
+	case *mldsa.PublicKey:
+		if p.Parameters() == mldsa.MLDSA87() {
+			return MLDSA87
+		}
 	}
 	return ""
 }
 
+// signingMethods are the JWT signing methods of the algorithms in db.SigningAlgs.
+var signingMethods = map[string]jwt.SigningMethod{
+	"RS256": jwt.SigningMethodRS256,
+	"ES256": jwt.SigningMethodES256,
+	MLDSA87: signingMethodMLDSA87{},
+}
+
 func signingKeyAAD(kid string) string { return AAD("signing_key", "private_key_encrypted", kid) }
 
-// Sign signs claims with alg (RS256 or ES256, the app's choice; anything else signs with RS256). typ
+// Sign signs claims with alg (RS256, ES256 or ML-DSA-87, the app's choice; anything else signs with RS256). typ
 // overrides the JWT "typ" header when non-empty (e.g. "at+jwt" for access tokens, "logout+jwt" for
 // back-channel logout tokens).
 func (k *Keys) Sign(alg string, claims jwt.MapClaims, typ string) (string, error) {
@@ -143,11 +156,7 @@ func (k *Keys) Sign(alg string, claims jwt.MapClaims, typ string) (string, error
 	if !ok {
 		alg, key = "RS256", set.active["RS256"]
 	}
-	method := jwt.SigningMethod(jwt.SigningMethodRS256)
-	if alg == "ES256" {
-		method = jwt.SigningMethodES256
-	}
-	t := jwt.NewWithClaims(method, claims)
+	t := jwt.NewWithClaims(signingMethods[alg], claims)
 	t.Header["kid"] = key.kid
 	if typ != "" {
 		t.Header["typ"] = typ
@@ -172,8 +181,8 @@ func (k *Keys) Keyfunc(t *jwt.Token) (any, error) {
 // JWKS returns the JSON served at jwks_uri.
 func (k *Keys) JWKS() []byte { return k.current().jwks }
 
-// NewSigningKey makes a new signing key for alg (RSA-2048 for RS256, P-256 for ES256), its private half
-// encrypted with the keyring.
+// NewSigningKey makes a new signing key for alg (RSA-2048 for RS256, P-256 for ES256, ML-DSA-87), its
+// private half encrypted with the keyring.
 func NewSigningKey(alg string) (db.SigningKey, error) {
 	var priv crypto.Signer
 	var err error
@@ -182,6 +191,8 @@ func NewSigningKey(alg string) (db.SigningKey, error) {
 		priv, err = rsa.GenerateKey(rand.Reader, 2048)
 	case "ES256":
 		priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case MLDSA87:
+		priv, err = mldsa.GenerateKey(mldsa.MLDSA87())
 	default:
 		return db.SigningKey{}, fmt.Errorf("unknown signing algorithm %q", alg)
 	}
@@ -210,6 +221,9 @@ func NewSigningKey(alg string) (db.SigningKey, error) {
 		p.X.FillBytes(x)
 		p.Y.FillBytes(y)
 		jwk["kty"], jwk["crv"], jwk["x"], jwk["y"] = "EC", "P-256", b64(x), b64(y)
+	case *mldsa.PublicKey:
+		// RFC 9964: the "Algorithm Key Pair" type, the public key as FIPS 204 encodes it.
+		jwk["kty"], jwk["pub"] = "AKP", b64(p.Bytes())
 	}
 	raw, err := json.Marshal(jwk)
 	if err != nil {
@@ -220,7 +234,7 @@ func NewSigningKey(alg string) (db.SigningKey, error) {
 
 func jwkToPublicKey(raw []byte) (crypto.PublicKey, error) {
 	var j struct {
-		Kty, Crv, N, E, X, Y string
+		Kty, Crv, N, E, X, Y, Alg, Pub string
 	}
 	if err := json.Unmarshal(raw, &j); err != nil {
 		return nil, err
@@ -256,6 +270,15 @@ func jwkToPublicKey(raw []byte) (crypto.PublicKey, error) {
 			return nil, err
 		}
 		return pub, nil
+	case "AKP":
+		if j.Alg != MLDSA87 {
+			return nil, fmt.Errorf("unsupported algorithm %q", j.Alg)
+		}
+		pub, err := dec(j.Pub)
+		if err != nil {
+			return nil, err
+		}
+		return mldsa.NewPublicKey(mldsa.MLDSA87(), pub)
 	}
 	return nil, fmt.Errorf("unsupported key type %q", j.Kty)
 }

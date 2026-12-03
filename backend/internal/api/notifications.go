@@ -41,10 +41,7 @@ func notificationsOf(w http.ResponseWriter, accountID string) (notificationsView
 	if err != nil {
 		return fail(err)
 	}
-	v := notificationsView{SummaryHour: hour, Settings: []notificationSetting{}}
-	if acct.EmailVerified {
-		v.Email = acct.Email
-	}
+	v := notificationsView{SummaryHour: hour, Settings: []notificationSetting{}, Email: acct.Email}
 	for _, k := range kinds {
 		d, ok := chosen[k.Key]
 		if !ok {

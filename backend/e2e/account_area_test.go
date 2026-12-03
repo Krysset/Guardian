@@ -10,14 +10,6 @@ import (
 // The routes behind Home and the account area (0.4 part 2): Home's apps, connected apps, sessions, the
 // email address, and groups with their owners' page.
 
-func names(list []any, field string) []string {
-	var out []string
-	for _, v := range list {
-		out = append(out, str(v.(map[string]any)[field]))
-	}
-	return out
-}
-
 // Covers: U13, U20
 func TestE2EHomeAndConnectedApps(t *testing.T) {
 	newTestEnv(t)

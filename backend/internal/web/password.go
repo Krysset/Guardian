@@ -18,12 +18,7 @@ func passwordPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
-	acct, err := db.GetAccount(sess.AccountID)
-	if err != nil {
-		Error(w, ServerError)
-		return
-	}
-	if !acct.MustChangePassword {
+	if !sess.MustChangePassword {
 		http.Redirect(w, r, continueTo(returnTo), http.StatusFound)
 		return
 	}
@@ -57,6 +52,13 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
 		return
 	}
+	// Checking against the temporary password and hashing the new one use the hasher sign-in shares.
+	if auth.Busy() {
+		httpx.CountRefused("busy")
+		page.Error = "Too many people are signing in right now. Try again in a moment."
+		show(http.StatusServiceUnavailable)
+		return
+	}
 	password, password2 := r.PostFormValue("password"), r.PostFormValue("password2")
 	if msg := PasswordProblem(password, acct.Username); msg != "" {
 		page.FieldErrors["password"] = msg
@@ -69,16 +71,26 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		show(http.StatusBadRequest)
 		return
 	}
-	hash, err := auth.HashPassword(password)
-	if err == nil {
-		err = db.UpdatePasswordHash(acct.ID, hash) // also clears must_change_password
-	}
-	if err != nil {
+	if err := SetOwnPassword(acct, password, httpx.ClientIP(r), map[string]any{"replaced_temporary": true}); err != nil {
 		slog.Error("failed to save a new password", "error", err)
 		Error(w, ServerError)
 		return
 	}
-	db.Audit("password.changed", acct.ID, "", httpx.ClientIP(r), map[string]any{"replaced_temporary": true})
-	NotifyPasswordChanged(acct)
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
+}
+
+// SetOwnPassword saves a new password the account chose itself, already checked against the rules: hashed,
+// stored (which ends a temporary password and unused reset links), audited with detail, and the account
+// told by email.
+func SetOwnPassword(acct db.Account, password, ip string, detail map[string]any) error {
+	hash, err := auth.HashPassword(password)
+	if err == nil {
+		err = db.UpdatePasswordHash(acct.ID, hash)
+	}
+	if err != nil {
+		return err
+	}
+	db.Audit("password.changed", acct.ID, "", ip, detail)
+	NotifyPasswordChanged(acct)
+	return nil
 }

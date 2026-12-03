@@ -4,46 +4,6 @@
  */
 
 export interface paths {
-    "/signup": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create an account
-         * @description Open to everyone, limited to 10 sign-ups per client IP per hour. Takes no email address: a sign-up with one goes through the sign-up page, which waits for the confirmation link in the same browser. With REQUIRE_EMAIL set, this route refuses every request (error email_required). It needs the answer to a proof-of-work puzzle from GET /signup/challenge (error pow_failed otherwise).
-         */
-        post: operations["signup"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/signup/challenge": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * A proof-of-work puzzle for sign-up
-         * @description Find the number from 0 to max whose SHA-256, of the salt followed by the number in decimal, is the challenge (hex). Send it with the token to POST /signup within 30 minutes. Each puzzle is accepted once.
-         */
-        get: operations["signupChallenge"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/me": {
         parameters: {
             query?: never;
@@ -140,7 +100,7 @@ export interface paths {
         put?: never;
         /**
          * Start setting up an authenticator app
-         * @description A protected change (see POST /me/reauth). Returns a new secret, its QR code and a setup_token; nothing is saved yet. Continue with POST /me/mfa/totp/confirm within 15 minutes. An account that has an app replaces it when the setup is finished.
+         * @description A protected change (see POST /me/reauth). Returns a new secret, its QR code and a setup_token; nothing is saved yet. Continue with POST /me/mfa/totp/confirm within 15 minutes. An account that has an app replaces it when the setup is finished. Every route under /me/mfa that adds, replaces or removes a method, or renews the recovery codes, needs a session that passed two-factor once the account has a second factor (403 mfa_required; the management UI sends the browser to /mfa/stepup).
          */
         post: operations["startTOTPSetup"];
         /**
@@ -308,6 +268,67 @@ export interface paths {
         put: operations["changeMyPassword"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/password/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start removing the signed-in account's password
+         * @description The account then signs in with passkeys only. Returns the options for navigator.credentials.get with no keys listed, so the browser offers the account's passkeys the way it will at sign-in, and a token. Send the answer to POST /me/password/remove/finish.
+         */
+        post: operations["startPasswordRemoval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/password/remove/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the signed-in account's password
+         * @description The passkey must sign in to this account on its own. The password is then removed (as is a temporary one), and the account is told by email. Attempts count against the limit of POST /me/reauth.
+         */
+        post: operations["finishPasswordRemoval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload the signed-in account's profile picture
+         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+         */
+        put: operations["putMyPicture"];
+        post?: never;
+        /** Remove the signed-in account's profile picture */
+        delete: operations["removeMyPicture"];
         options?: never;
         head?: never;
         patch?: never;
@@ -702,7 +723,7 @@ export interface paths {
         put?: never;
         /**
          * Restore a deleted account
-         * @description During the grace period only. The account is active again and gets back its group memberships, except in groups deleted since and memberships that expired since. It signs in again; its sessions stay ended.
+         * @description During the grace period only. The account is active again and gets back its group memberships, except in groups deleted since and memberships that expired since. It signs in again; its sessions stay ended. A protected change (403 reauth_required): the memberships may give rights.
          */
         post: operations["restoreAccount"];
         delete?: never;
@@ -728,6 +749,29 @@ export interface paths {
          */
         post: operations["eraseAccount"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/accounts/{account}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: components["parameters"]["AccountID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload someone's profile picture
+         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+         */
+        put: operations["putAccountPicture"];
+        post?: never;
+        /** Remove someone's profile picture */
+        delete: operations["removeAccountPicture"];
         options?: never;
         head?: never;
         patch?: never;
@@ -786,7 +830,7 @@ export interface paths {
         };
         /**
          * List groups
-         * @description Administrators get every group; anyone else gets the groups they own.
+         * @description Administrators get every group; anyone else gets the groups they own. Both need a session that passed two-factor (403 mfa_required), except for someone who owns nothing (an empty list).
          */
         get: operations["listGroups"];
         put?: never;
@@ -984,7 +1028,7 @@ export interface paths {
         };
         /**
          * List apps
-         * @description Guardian admins get every app; anyone else the apps they are an admin of (members of the app's owner group), possibly none.
+         * @description Guardian admins get every app; anyone else the apps they are an admin of (members of the app's owner group), possibly none. Both need a session that passed two-factor (403 mfa_required), except for someone who administers nothing (an empty list).
          */
         get: operations["listApps"];
         put?: never;
@@ -1049,10 +1093,38 @@ export interface paths {
          *     confidential apps may have it. A group bound to another app cannot be linked (409, group_bound). A
          *     refused request changes nothing. The app's admins may change the rule, and link or unlink only groups
          *     they own (403, not_group_owner); turning the machine API on or off is for Guardian admins.
+         *     member_details (optional, Guardian admins only) makes the machine API give every listed member's full
+         *     claims, also of people who never signed in to the app; without it they show only sub, username,
+         *     display name and groups. Turning machine_api or member_details on is a protected change (403
+         *     reauth_required).
          */
         put: operations["setAppAccess"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The app's id (not its client id). */
+                app: components["parameters"]["AppID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload an app's logo (administrators and the app's admins)
+         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+         */
+        put: operations["putAppLogo"];
+        post?: never;
+        /** Remove an app's logo (administrators and the app's admins) */
+        delete: operations["removeAppLogo"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1255,6 +1327,7 @@ export interface components {
             display_name?: string;
             given_name?: string;
             family_name?: string;
+            /** @description Where the uploaded picture is served (/media/<id>, relative to the issuer); set with PUT /me/picture. */
             picture_url?: string;
             locale?: string;
             zoneinfo?: string;
@@ -1264,6 +1337,8 @@ export interface components {
             /** @enum {string} */
             status: "pending" | "active" | "disabled" | "locked";
             must_change_password: boolean;
+            /** @description False: the account signs in with passkeys only. */
+            has_password?: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1347,6 +1422,7 @@ export interface components {
             id: string;
             display_name: string;
             description: string;
+            /** @description Where the uploaded logo is served (/media/<id>, relative to the issuer). */
             logo_url?: string;
             homepage_url: string;
         };
@@ -1375,6 +1451,7 @@ export interface components {
             name: string;
             display_name: string;
             description: string;
+            /** @description Where the uploaded logo is served (/media/<id>, relative to the issuer). */
             logo_url?: string;
             homepage_url?: string;
             scopes: string[];
@@ -1430,8 +1507,6 @@ export interface components {
             display_name?: string;
             given_name?: string;
             family_name?: string;
-            /** @description An https URL, or "" to remove it. */
-            picture_url?: string;
             locale?: string;
             zoneinfo?: string;
         };
@@ -1512,18 +1587,18 @@ export interface components {
             name: string;
             pretty_name: string;
             description: string;
+            /** @description Where the uploaded logo is served (/media/<id>, relative to the issuer). */
             logo_url?: string;
             homepage_url?: string;
             /** Format: uuid */
             client_id: string;
             /** @enum {string} */
             client_type: "confidential" | "public";
-            token_endpoint_auth_method?: string;
-            grant_types: string[];
+            /** @description The app gets its own tokens (client_credentials) for the machine API. Only apps with a secret. Every app uses the authorization code with PKCE, and refresh tokens unless refresh_mode is none. */
+            machine_api: boolean;
             redirect_uris: string[];
             post_logout_redirect_uris: string[];
             backchannel_logout_uris?: string[];
-            require_pkce: boolean;
             is_first_party: boolean;
             access_token_ttl_seconds: number;
             /**
@@ -1543,13 +1618,15 @@ export interface components {
              * @description The app's owner group: its members are the app's admins.
              */
             owner_group_id?: string;
+            /** @description The machine API gives every listed member's full claims, also of people who never signed in to the app. Set by Guardian admins. */
+            member_details: boolean;
         };
         /**
-         * @description The algorithm of the app's tokens (ID, access and logout tokens). RS256 is what OIDC apps expect when they say nothing; ES256 gives smaller tokens and faster signing, for apps whose library handles it. Both keys are always published, so a change takes effect at the next token.
+         * @description The algorithm of the app's tokens (ID, access and logout tokens). RS256 is what OIDC apps expect when they say nothing; ES256 gives smaller tokens and faster signing; ML-DSA-87 is post-quantum (CNSA 2.0, RFC 9964) and makes tokens of about 6.7 KB. Choose the last two for apps whose library handles them. Every algorithm's keys are always published, so a change takes effect at the next token.
          * @default RS256
          * @enum {string}
          */
-        SigningAlg: "RS256" | "ES256";
+        SigningAlg: "RS256" | "ES256" | "ML-DSA-87";
         AuditEntry: {
             /** Format: int64 */
             id: number;
@@ -1592,6 +1669,36 @@ export interface components {
         };
     };
     responses: {
+        /** @description Stored; the image's new address, relative to the issuer. */
+        ImageStored: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    /** @example /media/3q2-7wPkXyRZ0rWvA1b2C3d4E5f6G7h8 */
+                    url: string;
+                };
+            };
+        };
+        /** @description More than 5 MB or 40 megapixels (error image_too_large). */
+        ImageTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Not a PNG, JPEG or GIF image (error unsupported_image). */
+        ImageUnsupported: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description The request is malformed or a field is invalid (error invalid_request). */
         BadRequest: {
             headers: {
@@ -1677,93 +1784,20 @@ export interface components {
         Cursor: string;
         Limit: number;
     };
-    requestBodies: never;
+    requestBodies: {
+        Image: {
+            content: {
+                "image/png": string;
+                "image/jpeg": string;
+                "image/gif": string;
+            };
+        };
+    };
     headers: never;
     pathItems: never;
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    signup: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    username: components["schemas"]["Username"];
-                    password: components["schemas"]["Password"];
-                    /** @description The token of a puzzle from GET /signup/challenge. */
-                    pow_token: string;
-                    /** @description The number, in decimal, such that the hex SHA-256 of salt + number is the challenge. */
-                    pow_number: string;
-                };
-            };
-        };
-        responses: {
-            /** @description The new account. */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Account"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            403: components["responses"]["CrossOrigin"];
-            409: components["responses"]["Conflict"];
-            /** @description Too many sign-ups from this address (error rate_limited). Retry-After says when to try again. */
-            429: {
-                headers: {
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Too many passwords are being checked right now (error busy). Retry-After says when to try again. */
-            503: {
-                headers: {
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    signupChallenge: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The puzzle. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        algorithm: "SHA-256";
-                        salt: string;
-                        challenge: string;
-                        max: number;
-                        token: string;
-                    };
-                };
-            };
-        };
-    };
     getMe: {
         parameters: {
             query?: never;
@@ -2203,7 +2237,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             404: components["responses"]["NotFound"];
-            /** @description It is the last method of an account that must use two-factor (error mfa_required). */
+            /** @description It is the last method of an account that must use two-factor (error mfa_required), or the last security key of an account without a password (error last_passkey). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2343,6 +2377,130 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+        };
+    };
+    startPasswordRemoval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ceremony. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        options: components["schemas"]["WebAuthnOptions"];
+                        token: string;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The account has no password (error no_password). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    finishPasswordRemoval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    token: string;
+                    credential: components["schemas"]["WebAuthnCredential"];
+                };
+            };
+        };
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The ceremony expired (setup_expired) or the passkey is not one of this account's (key_not_recognised). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The account has no password or no passkey (error no_password or no_passkey). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Too many attempts (error rate_limited). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    putMyPicture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Image"];
+        responses: {
+            200: components["responses"]["ImageStored"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["ImageTooLarge"];
+            415: components["responses"]["ImageUnsupported"];
+        };
+    };
+    removeMyPicture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed (or there was none). */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     changeMyEmail: {
@@ -3062,6 +3220,48 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    putAccountPicture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: components["parameters"]["AccountID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Image"];
+        responses: {
+            200: components["responses"]["ImageStored"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["ImageTooLarge"];
+            415: components["responses"]["ImageUnsupported"];
+        };
+    };
+    removeAccountPicture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: components["parameters"]["AccountID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed (or there was none). */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     setAccountPassword: {
         parameters: {
             query?: never;
@@ -3120,7 +3320,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description The account has no two-factor methods (error no_totp). */
+            /** @description The account has no two-factor methods (error no_totp), or no password (error passwordless: set a temporary password first, so the user can still sign in). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3594,7 +3794,6 @@ export interface operations {
                     name: string;
                     pretty_name: string;
                     description?: string;
-                    logo_url?: components["schemas"]["URL"];
                     homepage_url?: components["schemas"]["URL"];
                     /**
                      * @default confidential
@@ -3716,8 +3915,6 @@ export interface operations {
                     pretty_name?: string;
                     description?: string;
                     /** @description An https URL, or "" to remove it. */
-                    logo_url?: string;
-                    /** @description An https URL, or "" to remove it. */
                     homepage_url?: string;
                     redirect_uris?: components["schemas"]["RedirectURI"][];
                     post_logout_redirect_uris?: components["schemas"]["RedirectURI"][];
@@ -3767,6 +3964,7 @@ export interface operations {
                     access_rule: components["schemas"]["AccessRule"];
                     group_ids?: string[];
                     machine_api?: boolean;
+                    member_details?: boolean;
                 };
             };
         };
@@ -3785,6 +3983,50 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    putAppLogo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The app's id (not its client id). */
+                app: components["parameters"]["AppID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Image"];
+        responses: {
+            200: components["responses"]["ImageStored"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["ImageTooLarge"];
+            415: components["responses"]["ImageUnsupported"];
+        };
+    };
+    removeAppLogo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The app's id (not its client id). */
+                app: components["parameters"]["AppID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed (or there was none). */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     rotateAppSecret: {

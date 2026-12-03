@@ -136,10 +136,14 @@ func RemoveFactor(accountID, id string, required bool) (name string, left int, e
 		return "", 0, err
 	}
 	defer tx.Rollback()
-	// Lock the account's methods, so two removals at once cannot both think another one is left.
-	var factors int
-	if err := tx.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM account_mfa WHERE account_id = $1
-		AND type IN ('totp', 'webauthn') FOR UPDATE) f`, accountID).Scan(&factors); err != nil {
+	// Lock the account and its methods, so two removals at once cannot both think another one is left.
+	var passwordless bool
+	if err := tx.QueryRow(`SELECT password_hash IS NULL FROM account WHERE id = $1 FOR UPDATE`, accountID).Scan(&passwordless); err != nil {
+		return "", 0, err
+	}
+	var factors, keys int
+	if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE type = 'webauthn') FROM (SELECT type FROM account_mfa
+		WHERE account_id = $1 AND type IN ('totp', 'webauthn') FOR UPDATE) f`, accountID).Scan(&factors, &keys); err != nil {
 		return "", 0, err
 	}
 	var row *sql.Row
@@ -158,11 +162,19 @@ func RemoveFactor(accountID, id string, required bool) (name string, left int, e
 		return "", 0, err
 	}
 	left = factors - 1
+	// Without a password, the last key is the only way in.
+	if passwordless && id != "totp" && keys == 1 {
+		return "", 0, ErrLastPasskey
+	}
 	if left == 0 {
 		if required {
 			return "", 0, ErrLastFactor
 		}
 		if _, err := tx.Exec(`DELETE FROM account_mfa WHERE account_id = $1 AND type = 'recovery_code'`, accountID); err != nil {
+			return "", 0, err
+		}
+		// Without a second factor, a reset link alone would take the account.
+		if _, err := tx.Exec(voidResetLinks, accountID); err != nil {
 			return "", 0, err
 		}
 	}

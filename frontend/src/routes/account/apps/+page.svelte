@@ -2,7 +2,7 @@
      protected change, AC8). -->
 <script lang="ts">
 	import { refreshAll } from '$app/navigation';
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api, isCancelled } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import AppLogo from '#lib/components/AppLogo.svelte';
 	import { formatDate, formatWhen, messageOf } from '#lib/format.ts';
@@ -28,7 +28,7 @@
 			done = `${name} no longer has access.`;
 			await refreshAll();
 		} catch (e) {
-			if (!(e instanceof ApiError && e.code === 'cancelled')) error = messageOf(e);
+			if (!isCancelled(e)) error = messageOf(e);
 		}
 	}
 </script>

@@ -16,7 +16,7 @@ import (
 // so a new route is refused to ordinary users unless it is added here on purpose.
 var (
 	// No session needed: open sign-up (rate limited per address).
-	openRoutes = map[string]bool{"POST /signup": true, "GET /signup/challenge": true}
+	openRoutes = map[string]bool{}
 	// Any signed-in user: their own account, groups (the handlers let a group's owners in, and only them),
 	// and apps and their audit entries (the handlers let an app's admins in, and only them).
 	userRoutes = map[string]bool{
@@ -25,7 +25,8 @@ var (
 		"DELETE /groups/{group}/members/{account}": true,
 		"GET /groups/{group}/requests":             true, "POST /groups/{group}/requests/{request}": true,
 		"GET /apps": true, "GET /apps/{app}": true, "PATCH /apps/{app}": true, "PUT /apps/{app}/access": true,
-		"POST /apps/{app}/secret": true, "GET /audit": true, "GET /scopes": true,
+		"POST /apps/{app}/secret": true, "PUT /apps/{app}/logo": true, "DELETE /apps/{app}/logo": true,
+		"GET /audit": true, "GET /scopes": true,
 	}
 )
 

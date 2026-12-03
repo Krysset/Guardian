@@ -1,5 +1,7 @@
 package store
 
+import "time"
+
 // The values the encryption keyring protects. Each is stored as "v1:<key id>:...", with the table, column
 // and row as associated data (auth.AAD). Re-encryption reads them all and rewrites those under an older key.
 
@@ -9,12 +11,47 @@ type EncryptedValue struct {
 	Value              string
 }
 
-// EncryptedValues returns every keyring value in the database.
-func EncryptedValues() ([]EncryptedValue, error) {
-	rows, err := GetDatabaseConnection().Query(`
-		SELECT 'signing_key', 'private_key_encrypted', kid, private_key_encrypted FROM signing_key WHERE private_key_encrypted IS NOT NULL
+// encryptedValues is every keyring value in the database: table, column, row, value, and the id of the key
+// it is encrypted with ("" for a value that is not a keyring value).
+const encryptedValues = `SELECT t, c, r, v, CASE WHEN v LIKE 'v1:%' THEN split_part(v, ':', 2) ELSE '' END AS key_id FROM (
+		SELECT 'signing_key' AS t, 'private_key_encrypted' AS c, kid AS r, private_key_encrypted AS v
+		FROM signing_key WHERE private_key_encrypted IS NOT NULL
 		UNION ALL
-		SELECT 'account_mfa', 'secret', account_id::text, secret FROM account_mfa WHERE type = 'totp'`)
+		SELECT 'account_mfa', 'secret', account_id::text, secret FROM account_mfa WHERE type = 'totp'
+		UNION ALL
+		SELECT 'refresh_token', 'key_sealed', id::text, key_sealed FROM refresh_token WHERE key_sealed IS NOT NULL) x`
+
+// EncryptedValuesNotUnder returns the keyring values not encrypted with keyID: those re-encryption moves.
+func EncryptedValuesNotUnder(keyID string) ([]EncryptedValue, error) {
+	return queryEncryptedValues(`SELECT t, c, r, v FROM (`+encryptedValues+`) e WHERE key_id <> $1`, keyID)
+}
+
+// OneEncryptedValuePerKey returns one keyring value per key id, to check a keyring against.
+func OneEncryptedValuePerKey() ([]EncryptedValue, error) {
+	return queryEncryptedValues(`SELECT DISTINCT ON (key_id) t, c, r, v FROM (` + encryptedValues + `) e ORDER BY key_id`)
+}
+
+// ValuesPerKeyID counts the keyring values per key id, in the database: no value leaves it.
+func ValuesPerKeyID() (map[string]int, error) {
+	rows, err := GetDatabaseConnection().Query(`SELECT key_id, count(*) FROM (` + encryptedValues + `) e GROUP BY key_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+func queryEncryptedValues(q string, args ...any) ([]EncryptedValue, error) {
+	rows, err := GetDatabaseConnection().Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -34,8 +71,11 @@ func EncryptedValues() ([]EncryptedValue, error) {
 // read (another replica may have re-encrypted it, or the row changed).
 func ReplaceEncryptedValue(v EncryptedValue, newValue string) (bool, error) {
 	q := `UPDATE signing_key SET private_key_encrypted = $3 WHERE kid = $1 AND private_key_encrypted = $2`
-	if v.Table == "account_mfa" {
-		q = `UPDATE account_mfa SET secret = $3 WHERE account_id::text = $1 AND type = 'totp' AND secret = $2`
+	switch v.Table {
+	case "account_mfa":
+		q = `UPDATE account_mfa SET secret = $3 WHERE account_id = $1::uuid AND type = 'totp' AND secret = $2`
+	case "refresh_token":
+		q = `UPDATE refresh_token SET key_sealed = $3 WHERE id = $1::uuid AND key_sealed = $2`
 	}
 	res, err := GetDatabaseConnection().Exec(q, v.Row, v.Value, newValue)
 	if err != nil {
@@ -79,9 +119,50 @@ func RemoveAllTOTP() (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	// Accounts left without a second factor lose their recovery codes and their open reset links (a link
+	// alone would take the account).
+	if _, err := tx.Exec(`UPDATE account_token t SET used_at = now()
+		WHERE t.purpose = 'password_reset' AND t.used_at IS NULL AND NOT EXISTS (
+			SELECT 1 FROM account_mfa k WHERE k.account_id = t.account_id AND k.type = 'webauthn')`); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec(`DELETE FROM account_mfa c WHERE c.type = 'recovery_code' AND NOT EXISTS (
 		SELECT 1 FROM account_mfa k WHERE k.account_id = c.account_id AND k.type = 'webauthn')`); err != nil {
 		return 0, err
 	}
 	return int(n), tx.Commit()
+}
+
+// ReplicaStaleAfter is how long a replica that stopped reporting still counts for ReportPrimaryKey.
+const ReplicaStaleAfter = 3 * time.Minute
+
+// ReportPrimaryKey records that replica encrypts with keyID, and reports whether every replica seen within
+// ReplicaStaleAfter encrypts with that same key, so values may be moved to it.
+func ReportPrimaryKey(replica, keyID string) (agreed bool, err error) {
+	if _, err := GetDatabaseConnection().Exec(`INSERT INTO keyring_replica (replica, primary_key, seen_at) VALUES ($1, $2, now())
+		ON CONFLICT (replica) DO UPDATE SET primary_key = EXCLUDED.primary_key, seen_at = now()`, replica, keyID); err != nil {
+		return false, err
+	}
+	err = GetDatabaseConnection().QueryRow(`SELECT NOT EXISTS (SELECT 1 FROM keyring_replica
+		WHERE primary_key <> $1 AND seen_at > now() - make_interval(secs => $2))`, keyID, ReplicaStaleAfter.Seconds()).Scan(&agreed)
+	return agreed, err
+}
+
+// ReplicaPrimaryKeys returns the keyring key each replica seen within ReplicaStaleAfter encrypts with.
+func ReplicaPrimaryKeys() (map[string]string, error) {
+	rows, err := GetDatabaseConnection().Query(`SELECT replica, primary_key FROM keyring_replica
+		WHERE seen_at > now() - make_interval(secs => $1) ORDER BY replica`, ReplicaStaleAfter.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var r, k string
+		if err := rows.Scan(&r, &k); err != nil {
+			return nil, err
+		}
+		out[r] = k
+	}
+	return out, rows.Err()
 }

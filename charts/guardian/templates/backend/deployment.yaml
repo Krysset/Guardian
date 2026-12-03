@@ -47,11 +47,13 @@ spec:
             # (Kubernetes updates the file within a minute or two; Guardian rereads it every minute).
             - name: KEY_ENCRYPTION_KEYS_FILE
               value: /etc/guardian/keyring/keys
+            # Used once, for the seeded admin's first password; the key may be removed from the Secret after.
             - name: ADMIN_INITIAL_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ required "secrets.existingSecret is required" .Values.secrets.existingSecret }}
                   key: {{ .Values.secrets.keys.adminInitialPassword }}
+                  optional: true
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -94,7 +96,7 @@ spec:
             {{- include "guardian.dbCAMount" . | indent 12 }}
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir: { sizeLimit: 64Mi }
         {{- include "guardian.keyringVolume" . | nindent 8 }}
         {{- include "guardian.dbCAVolume" . | indent 8 }}
       {{- with .Values.nodeSelector }}

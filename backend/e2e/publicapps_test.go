@@ -85,9 +85,9 @@ func TestE2ERotatingRefreshTokens(t *testing.T) {
 	if status, _ := refresh(again.Refresh); status != http.StatusOK {
 		t.Error("a new sign-in after the chain ended cannot refresh")
 	}
-	// The successor is only kept for the grace period.
-	if n := testutil.Count(t, `SELECT count(*) FROM refresh_token WHERE successor_sealed IS NOT NULL AND replaced_at < now() - interval '1 second'`); n > 1 {
-		t.Errorf("%d replaced tokens still keep their successor", n)
+	// Each sign-in is one row, however often it refreshed: no token is kept per refresh.
+	if n := testutil.Count(t, `SELECT count(*) FROM refresh_token WHERE account_id = $1`, user.ID); n != 2 {
+		t.Errorf("%d refresh rows for two sign-ins", n)
 	}
 }
 

@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -55,6 +57,14 @@ func TestKeyringRotationReencryptsEverything(t *testing.T) {
 	}
 	acct := testutil.CreateAccount(t, "zora")
 	secret := testutil.EnableTOTP(t, acct.ID)
+	// A sign-in of an app without a secret: its refresh tokens are made with a key under the keyring.
+	app, _ := testutil.CreateApp(t, "mastro", testutil.AppOptions{Public: true})
+	sess, _ := testutil.Session(t, acct.ID)
+	refreshKeys := db.RefreshKeys{Seal: auth.Encrypt, Open: auth.Decrypt}
+	refresh, err := db.NewRotatingRefresh("", app.ID, acct.ID, sess.ID, []string{"openid"}, refreshKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
 	token, err := keys.Sign("ES256", jwt.MapClaims{"sub": "x"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -67,13 +77,14 @@ func TestKeyringRotationReencryptsEverything(t *testing.T) {
 		var out []string
 		for _, id := range []string{"k1", "k2", "k3"} {
 			if c[id] > 0 {
-				out = append(out, id+"="+string(rune('0'+c[id])))
+				out = append(out, id+"="+strconv.Itoa(c[id]))
 			}
 		}
 		return strings.Join(out, " ")
 	}
-	if got := counts(); got != "k1=3" {
-		t.Fatalf("values per key = %s, want both signing keys and the authenticator secret under k1", got)
+	all := strconv.Itoa(len(db.SigningAlgs) + 2) // every signing key, the authenticator secret, the refresh key
+	if counts() != "k1="+all {
+		t.Fatalf("values per key = %s, want every signing key, the authenticator secret and the refresh key under k1", counts())
 	}
 
 	file := filepath.Join(t.TempDir(), "keys")
@@ -87,13 +98,20 @@ func TestKeyringRotationReencryptsEverything(t *testing.T) {
 	// 1. Add k2 at the end: it may decrypt, nothing moves.
 	write(spec("k1", "k2"))
 	auth.MaintainKeys(keys, sched, file)
-	if auth.CurrentKeyring().Primary().ID != "k1" || counts() != "k1=3" {
+	if auth.CurrentKeyring().Primary().ID != "k1" || counts() != "k1="+all {
 		t.Fatalf("after adding k2: primary %s, %s", auth.CurrentKeyring().Primary().ID, counts())
 	}
-	// 2. Promote k2: re-encryption moves every value to it.
+	// 2. Promote k2. While another replica still encrypts with k1 (the Secret has not reached it yet),
+	// nothing moves: it would move the values back. Once it has moved on too, every value goes to k2.
+	testutil.Exec(t, `INSERT INTO keyring_replica (replica, primary_key) VALUES ('lagging-pod', 'k1')`)
 	write(spec("k2", "k1"))
 	auth.MaintainKeys(keys, sched, file)
-	if auth.CurrentKeyring().Primary().ID != "k2" || counts() != "k2=3" {
+	if auth.CurrentKeyring().Primary().ID != "k2" || counts() != "k1="+all {
+		t.Fatalf("re-encrypted while a replica still used k1: %s", counts())
+	}
+	testutil.Exec(t, `UPDATE keyring_replica SET primary_key = 'k2' WHERE replica = 'lagging-pod'`)
+	auth.MaintainKeys(keys, sched, file)
+	if auth.CurrentKeyring().Primary().ID != "k2" || counts() != "k2="+all {
 		t.Fatalf("after promoting k2: primary %s, %s", auth.CurrentKeyring().Primary().ID, counts())
 	}
 	// 3. A keyring without the key in use is refused; the previous one stays.
@@ -104,6 +122,11 @@ func TestKeyringRotationReencryptsEverything(t *testing.T) {
 	}
 	if err := auth.CheckKeyring(ring(t, spec("k3"))); err == nil || !strings.Contains(err.Error(), "k2") {
 		t.Errorf("CheckKeyring: %v", err)
+	}
+	// A different key under the right id is refused too: it would not open what k2 encrypted.
+	other := "k2:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	if err := auth.CheckKeyring(ring(t, other)); err == nil || !strings.Contains(err.Error(), "do not open") {
+		t.Errorf("CheckKeyring with another key named k2: %v", err)
 	}
 	// 4. Drop k1: everything still works.
 	write(spec("k2"))
@@ -117,6 +140,9 @@ func TestKeyringRotationReencryptsEverything(t *testing.T) {
 	f, _ := db.GetTOTP(acct.ID)
 	if got, err := auth.Decrypt(f.SealedSecret, auth.AAD("account_mfa", "secret", acct.ID)); err != nil || string(got) != secret {
 		t.Errorf("the authenticator secret after the rotation: %v", err)
+	}
+	if _, err := db.RotateRefreshToken(refresh, app.ID, time.Minute, refreshKeys); err != nil {
+		t.Errorf("a refresh token made before the rotation: %v", err)
 	}
 	if fresh, err := auth.LoadKeys(); err != nil || fresh.ActiveKID("ES256") != keys.ActiveKID("ES256") {
 		t.Errorf("loading the keys again: %v", err)

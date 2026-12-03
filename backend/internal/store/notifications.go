@@ -112,7 +112,7 @@ func SummaryCandidates() ([]SummaryCandidate, error) {
 			COALESCE(s.summary_hour, $1),
 			(SELECT min(p.created_at) FROM notification_pending p WHERE p.account_id = a.id)
 		FROM account a LEFT JOIN notification_schedule s ON s.account_id = a.id
-		WHERE a.status = 'active' AND a.deleted_at IS NULL AND a.email IS NOT NULL AND a.email_verified_at IS NOT NULL
+		WHERE a.status = 'active' AND a.deleted_at IS NULL AND a.email IS NOT NULL
 		  AND EXISTS (SELECT 1 FROM notification_pending p WHERE p.account_id = a.id)`, DefaultSummaryHour)
 	if err != nil {
 		return nil, err

@@ -64,6 +64,14 @@ func populate(t *testing.T) {
 	alice := testutil.CreateAccount(t, "alice")
 	bob := testutil.CreateAccount(t, "bob")
 	testutil.Exec(t, `UPDATE account SET email = 'alice@example.com', display_name = 'Alice Ö', last_login_at = now() WHERE id = $1`, alice.ID)
+	// A picture: binary data, every byte value, referred to by the account.
+	pixels := make([]byte, 256)
+	for i := range pixels {
+		pixels[i] = byte(i)
+	}
+	if _, err := db.SetImage("account", alice.ID, "image/png", pixels); err != nil {
+		t.Fatal(err)
+	}
 	owners := testutil.Group(t, "owners", "")
 	staff := testutil.Group(t, "staff", owners)
 	// An owner group that sorts after the group it owns, whatever the generated ids.
@@ -80,10 +88,10 @@ func populate(t *testing.T) {
 	if err := db.SaveConsent(alice.ID, app.ID, []string{"openid", "groups"}); err != nil {
 		t.Fatal(err)
 	}
-	testutil.Exec(t, `INSERT INTO scope (name, description, claims, app_id) VALUES ('billing:read', 'Your invoices', ARRAY['inv'], $1)`, app.ID)
+	testutil.Exec(t, `INSERT INTO scope (name, description, claims) VALUES ('billing:read', 'Your invoices', ARRAY['inv'])`)
 	testutil.Exec(t, `INSERT INTO app_user (app_id, account_id) VALUES ($1, $2)`, app.ID, alice.ID)
-	testutil.Exec(t, `INSERT INTO signing_key (kid, public_jwk, private_key_encrypted, status, retire_at)
-		VALUES ('k1', '{"kty":"RSA","n":"abc"}', 'v1:k1:c2VhbGVk', 'retiring', now())`)
+	testutil.Exec(t, `INSERT INTO signing_key (kid, public_jwk, private_key_encrypted, status)
+		VALUES ('k1', '{"kty":"RSA","n":"abc"}', 'v1:k1:c2VhbGVk', 'pending')`)
 	testutil.Exec(t, `INSERT INTO account_mfa (account_id, type, name, credential_id, credential, sign_count)
 		VALUES ($1, 'webauthn', 'YubiKey', '\x00ff10'::bytea, '{"publicKey": "3q0"}'::jsonb, 7)`, alice.ID)
 	testutil.Exec(t, `INSERT INTO audit_log (event_type, actor_account_id, ip_address, metadata)
@@ -327,5 +335,36 @@ func TestRestoreAppliesANewerDeletionLog(t *testing.T) {
 		if _, err := ReadDeletions(strings.NewReader(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+// A backup can be encrypted to a post-quantum key (age1pq1…), so a copy taken today stays secret against a
+// future quantum computer; it restores like any other.
+//
+// Covers: P2
+func TestBackupToAPostQuantumKey(t *testing.T) {
+	testutil.RequireTestDB(t)
+	ctx := context.Background()
+	conn := db.GetDatabaseConnection()
+	fresh(t)
+	populate(t)
+	recipient, identity := newPQKey(t)
+	if !strings.HasPrefix(recipient, "age1pq1") {
+		t.Fatalf("not a post-quantum recipient: %.20s", recipient)
+	}
+	var out bytes.Buffer
+	if err := Backup(ctx, conn, BackupOptions{Options: opts(true), Recipients: recipient, WithAudit: true}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(bytes.NewReader(out.Bytes()), strings.NewReader(identity), &bytes.Buffer{}); err != nil {
+		t.Fatalf("verify with the post-quantum identity: %v", err)
+	}
+	fresh(t)
+	if err := Restore(ctx, conn, RestoreOptions{Options: opts(true), Confirm: "auth.test", Identities: strings.NewReader(identity)},
+		bytes.NewReader(out.Bytes()), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'alice'`); n != 1 {
+		t.Error("the restore did not bring the accounts back")
 	}
 }

@@ -84,7 +84,7 @@ func TestAnAppOnlySeesTheGroupsLinkedToIt(t *testing.T) {
 	if got := appGroups(t, alice, wiki); len(got) != 0 {
 		t.Errorf("after removal wiki still sees %v", got)
 	}
-	if err := db.SetAppAccess(wiki.ID, "anyone", []string{hr}); err != nil {
+	if err := db.SetAppAccess(wiki.ID, "anyone", []string{hr}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := appGroups(t, alice, wiki); !slices.Equal(got, []string{"hr-sensitive"}) {
@@ -157,14 +157,14 @@ func TestAppAccessRule(t *testing.T) {
 		t.Error("an app with the groups rule and no linked group must admit nobody")
 	}
 
-	if err := db.SetAppAccess(closed.ID, "groups", []string{team}); err != nil {
+	if err := db.SetAppAccess(closed.ID, "groups", []string{team}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !mayUse(t, member, closed) || mayUse(t, outsider, closed) {
 		t.Error("with the groups rule only members of a linked group may sign in")
 	}
 
-	if err := db.SetAppAccess(closed.ID, "anyone", []string{team}); err != nil {
+	if err := db.SetAppAccess(closed.ID, "anyone", []string{team}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !mayUse(t, member, closed) || !mayUse(t, outsider, closed) {
@@ -173,13 +173,13 @@ func TestAppAccessRule(t *testing.T) {
 
 	// linking a group that does not exist is refused, and nothing changes
 	unknown := "00000000-0000-0000-0000-000000000000"
-	if err := db.SetAppAccess(closed.ID, "groups", []string{unknown}); !errors.Is(err, db.ErrGroupNotFound) {
+	if err := db.SetAppAccess(closed.ID, "groups", []string{unknown}, nil, nil); !errors.Is(err, db.ErrGroupNotFound) {
 		t.Errorf("unknown group: %v, want ErrGroupNotFound", err)
 	}
 	if fresh, _ := db.GetApp(closed.ID); fresh.AccessRule != "anyone" || !slices.Equal(fresh.GroupIDs, []string{team}) {
 		t.Errorf("a failed change must leave the app untouched, got %q %v", fresh.AccessRule, fresh.GroupIDs)
 	}
-	if err := db.SetAppAccess(unknown, "anyone", nil); !errors.Is(err, sql.ErrNoRows) {
+	if err := db.SetAppAccess(unknown, "anyone", nil, nil, nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("unknown app: %v, want sql.ErrNoRows", err)
 	}
 	if _, err := db.AddApp(db.App{Name: "typo", PrettyName: "Typo", Description: "d", ClientType: "public",
@@ -477,7 +477,7 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 	if !g.SingleApp || g.BoundAppID != grafana.ID || g.BoundAt == nil || !slices.Equal(g.AppIDs, []string{grafana.ID}) {
 		t.Fatalf("bound group = %+v", g)
 	}
-	if err := db.SetAppAccess(wiki.ID, "groups", []string{bound}); !errors.Is(err, db.ErrGroupBound) {
+	if err := db.SetAppAccess(wiki.ID, "groups", []string{bound}, nil, nil); !errors.Is(err, db.ErrGroupBound) {
 		t.Errorf("linking a bound group to another app: %v", err)
 	}
 	if _, err := db.AddApp(db.App{Name: "other", PrettyName: "Other", ClientType: "public", RedirectURIs: []string{"https://o.test/cb"},
@@ -485,10 +485,10 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 		t.Errorf("a new app linked to a bound group: %v", err)
 	}
 	// its own app may unlink and link it again
-	if err := db.SetAppAccess(grafana.ID, "groups", nil); err != nil {
+	if err := db.SetAppAccess(grafana.ID, "groups", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAppAccess(grafana.ID, "groups", []string{bound}); err != nil {
+	if err := db.SetAppAccess(grafana.ID, "groups", []string{bound}, nil, nil); err != nil {
 		t.Errorf("linking a bound group to its own app: %v", err)
 	}
 	// a binding never moves
@@ -498,7 +498,7 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 
 	// an existing group can be bound only while it is linked to no other app
 	plain := testutil.Group(t, "readers", "")
-	if err := db.SetAppAccess(wiki.ID, "groups", []string{plain}); err != nil {
+	if err := db.SetAppAccess(wiki.ID, "groups", []string{plain}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.BindGroup(plain, grafana.ID); !errors.Is(err, db.ErrLinkedElsewhere) {
@@ -533,7 +533,7 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 	if !g.SingleApp || g.BoundAppID != "" || g.BoundAppDeletedAt == nil || g.MemberCount != 1 || len(g.AppIDs) != 0 {
 		t.Errorf("after deleting its app: %+v", g)
 	}
-	if err := db.SetAppAccess(wiki.ID, "groups", []string{bound}); !errors.Is(err, db.ErrGroupBound) {
+	if err := db.SetAppAccess(wiki.ID, "groups", []string{bound}, nil, nil); !errors.Is(err, db.ErrGroupBound) {
 		t.Errorf("linking an orphaned single-app group: %v", err)
 	}
 	if err := db.BindGroup(bound, wiki.ID); !errors.Is(err, db.ErrAlreadyBound) {

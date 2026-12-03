@@ -31,7 +31,7 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
 | `guardian_rate_limited_total` | `endpoint`: login, register, reauth, mfa, mail, forgot, reset, honeypot, group_request, busy | Requests refused by a rate limiter, and honeypot hits (bots). `busy` is a sign-in refused because too many passwords were already waiting to be checked. |
 | `guardian_csrf_refusals_total` | `check`: form, origin | Requests refused as possibly cross-site (below). |
 | `guardian_passkey_clone_warnings_total` | none | Security key uses refused because the key may have been copied (below). |
-| `guardian_pow_checks_total` | `form`: signup, forgot, login, api_signup. `result`: passed, missing, invalid | Proof-of-work answers checked (below). |
+| `guardian_pow_checks_total` | `form`: signup, forgot, login. `result`: passed, missing, invalid | Proof-of-work answers checked (below). |
 | `guardian_signups_total` | `result`: awaiting_email, confirmed, active | Self-service sign-ups (below). |
 | `guardian_mail_sent_total` | `result`: sent, failed, dropped | Emails: sent, given up after retries, or dropped because the queue was full. |
 | `guardian_backchannel_logouts_total` | `result`: sent, failed, dropped | Back-channel logout notices to apps: delivered, given up after 3 retries, or dropped because the queue was full. |
@@ -41,8 +41,8 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
 **Token refusal reasons.**
 
 - Expected; they are how sign-outs and access changes reach apps:
-  - `session_ended`: the sign-in session ended (signed out, timed out, revoked);
-  - `account_unavailable`: the account was disabled or deleted;
+  - `session_ended`: the sign-in session ended (signed out, timed out, revoked), or its account was disabled
+    or deleted;
   - `access_lost`: the account is no longer in any of the app's groups.
 - Worth a look:
   - `wrong_secret`: a known app without its secret, or with a wrong or retired one;

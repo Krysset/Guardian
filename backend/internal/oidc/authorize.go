@@ -26,6 +26,9 @@ type authRequest struct {
 	MaxAge      int // -1 when absent
 	Scopes      []string
 	ACRValues   []string // what the app asked for this sign-in; "mfa" makes it need two-factor
+	// HintSub is the sub of a valid id_token_hint ("" without one): a silent request (prompt=none) for
+	// another user than the browser's session answers login_required.
+	HintSub string
 }
 
 // authError with Redirect=false must be shown to the user (client_id / redirect_uri can't be trusted);
@@ -71,6 +74,23 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	if q.Get("response_type") != "code" {
 		return fail("unsupported_response_type", "Only response_type=code is supported")
 	}
+	// Request objects are not supported; say so rather than ignore what they hold (OIDC Core 6.1, 6.2).
+	if q.Get("request") != "" {
+		return fail("request_not_supported", "Request objects are not supported")
+	}
+	if q.Get("request_uri") != "" {
+		return fail("request_uri_not_supported", "request_uri is not supported")
+	}
+	if m := q.Get("response_mode"); m != "" && m != "query" {
+		return fail("invalid_request", "Only response_mode=query is supported")
+	}
+	if slices.Contains(req.Prompts, "none") && len(req.Prompts) > 1 {
+		return fail("invalid_request", "prompt=none cannot be combined with other values")
+	}
+	// A hint that cannot be checked (another issuer, a retired key) is ignored, as OIDC allows.
+	if claims, ok := parseIDTokenHint(q.Get("id_token_hint")); ok {
+		req.HintSub, _ = claims["sub"].(string)
+	}
 	if !slices.Contains(req.Scopes, "openid") {
 		return fail("invalid_scope", "The openid scope is required")
 	}
@@ -80,14 +100,24 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 			return fail("invalid_scope", "Scope not allowed for this application: "+sc)
 		}
 	}
-	if req.Challenge != "" {
-		if q.Get("code_challenge_method") != "S256" || len(req.Challenge) != 43 {
-			return fail("invalid_request", "Only code_challenge_method=S256 is supported")
-		}
-	} else if app.RequirePKCE || app.ClientType == "public" {
+	// PKCE is required of every app.
+	if req.Challenge == "" {
 		return fail("invalid_request", "PKCE is required: send code_challenge and code_challenge_method=S256")
 	}
+	if q.Get("code_challenge_method") != "S256" || len(req.Challenge) != 43 {
+		return fail("invalid_request", "Only code_challenge_method=S256 is supported")
+	}
 	return req, nil
+}
+
+// authorizePost answers an authorization request sent as a form (OIDC Core 3.1.2.1 allows POST) by sending
+// the browser to the same request as a GET, so one handler, and one set of checks, serves both.
+func authorizePost(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		web.Error(w, web.BrokenLink)
+		return
+	}
+	http.Redirect(w, r, "/authorize?"+r.PostForm.Encode(), http.StatusSeeOther)
 }
 
 func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, desc string) {
@@ -216,6 +246,15 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// silent: with prompt=none, every step that would need the person answers the app with an error instead.
+	silent := slices.Contains(req.Prompts, "none")
+	refuseSilently := func(code, desc string) bool {
+		if silent {
+			redirectWithError(w, r, req.RedirectURI, req.State, code, desc)
+		}
+		return silent
+	}
+
 	sess, loggedIn := httpx.SessionFromRequest(r)
 	forceLogin := slices.Contains(req.Prompts, "login") ||
 		(loggedIn && req.MaxAge >= 0 && time.Since(sess.AuthTime) > time.Duration(req.MaxAge)*time.Second)
@@ -224,9 +263,13 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 			forceLogin = false // signed in after Guardian asked: the fresh sign-in the app wanted
 		}
 	}
+	// A silent renewal for one user must not quietly return another: on a shared browser the session may
+	// have changed hands since the app's last sign-in (OIDC Core 3.1.2.1).
+	if loggedIn && req.HintSub != "" && req.HintSub != sess.AccountID && refuseSilently("login_required", "") {
+		return
+	}
 	if !loggedIn || forceLogin {
-		if slices.Contains(req.Prompts, "none") {
-			redirectWithError(w, r, req.RedirectURI, req.State, "login_required", "")
+		if refuseSilently("login_required", "") {
 			return
 		}
 		// Come back to the same request after signing in, marked with when the sign-in was asked for.
@@ -240,15 +283,9 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	acct, err := db.GetAccount(sess.AccountID)
-	if err != nil {
-		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
-		return
-	}
 	// An account with a temporary password must choose its own before it may sign in to anything.
-	if acct.MustChangePassword {
-		if slices.Contains(req.Prompts, "none") {
-			redirectWithError(w, r, req.RedirectURI, req.State, "interaction_required", "")
+	if sess.MustChangePassword {
+		if refuseSilently("interaction_required", "") {
 			return
 		}
 		http.Redirect(w, r, web.MustChangePasswordURL("/authorize?"+r.URL.RawQuery), http.StatusFound)
@@ -258,8 +295,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	// An app that requires two-factor, or asks for it for this sign-in (acr_values=mfa), gets a session that
 	// passed it, now or earlier. Other acr values are met by any session, as OIDC allows.
 	if (req.App.RequireMFA || slices.Contains(req.ACRValues, ACRMFA)) && !httpx.TwoFactor(sess.AMR) {
-		if slices.Contains(req.Prompts, "none") {
-			redirectWithError(w, r, req.RedirectURI, req.State, "interaction_required", "")
+		if refuseSilently("interaction_required", "") {
 			return
 		}
 		web.StepUp(w, r, sess.AccountID, "/authorize?"+r.URL.RawQuery, req.App.PrettyName)
@@ -275,9 +311,12 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if !allowed {
 		appAccessDenied.WithLabelValues(req.App.Name).Inc()
-		db.Audit("authorize.denied", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"reason": "access_rule"})
-		if slices.Contains(req.Prompts, "none") {
-			redirectWithError(w, r, req.RedirectURI, req.State, "access_denied", "The account has no access to this app")
+		// Audited once an hour per account and app: an account could otherwise fill the audit log by asking
+		// again and again.
+		if n, err := db.RateLimitHit("audit-denied:"+sess.AccountID+":"+req.App.ID, time.Hour); err == nil && n == 1 {
+			db.Audit("authorize.denied", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"reason": "access_rule"})
+		}
+		if refuseSilently("access_denied", "The account has no access to this app") {
 			return
 		}
 		// The app's groups that may be asked for (A33). The notice says what the last "Ask to join" did.
@@ -289,18 +328,22 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		notice := web.RequestNotice(q.Get("requested"))
 		q.Del("requested")
 		web.Render(w, http.StatusForbidden, "noaccess", web.Page{
-			Title: "No access to " + req.App.PrettyName, App: req.App, Username: acct.Username,
+			Title: "No access to " + req.App.PrettyName, App: req.App, Username: sess.Username,
 			CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + q.Encode(), Requestable: requestable, Notice: notice,
 		})
 		return
 	}
 
-	granted, err := db.GetConsent(sess.AccountID, req.App.ID)
-	if err != nil {
-		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
-		return
+	// A first-party app is never asked about, so its consent is not read.
+	needConsent := false
+	if !req.App.IsFirstParty {
+		granted, err := db.GetConsent(sess.AccountID, req.App.ID)
+		if err != nil {
+			redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
+			return
+		}
+		needConsent = !subset(req.Scopes, granted) || slices.Contains(req.Prompts, "consent")
 	}
-	needConsent := !req.App.IsFirstParty && (!subset(req.Scopes, granted) || slices.Contains(req.Prompts, "consent"))
 	// A native app's code goes to whichever program on the device listens on the loopback port or claims the
 	// scheme, and a malicious one can start the sign-in itself (PKCE does not help: it made the challenge).
 	// So the person confirms every such sign-in with a click (RFC 8252 section 8.6), and is shown where it
@@ -308,17 +351,16 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	native := req.App.ClientType == "public" && httpx.NativeRedirect(req.RedirectURI)
 	needConfirm := native && !confirmed(r.URL.Query().Get(confirmParam), sess.ID, req)
 	if needConsent || needConfirm {
-		if slices.Contains(req.Prompts, "none") {
-			code := "consent_required"
-			if !needConsent {
-				code = "interaction_required"
-			}
-			redirectWithError(w, r, req.RedirectURI, req.State, code, "")
+		code := "consent_required"
+		if !needConsent {
+			code = "interaction_required"
+		}
+		if refuseSilently(code, "") {
 			return
 		}
 		page := web.Page{
 			Title: "Allow " + req.App.PrettyName + "?", CSRF: httpx.CSRFToken(w, r),
-			App: req.App, Username: acct.Username, Req: r.URL.RawQuery, ReturnTo: "/authorize?" + r.URL.RawQuery,
+			App: req.App, Username: sess.Username, Req: r.URL.RawQuery, ReturnTo: "/authorize?" + r.URL.RawQuery,
 		}
 		if needConsent {
 			scopes, _ := db.GetScopes(req.Scopes)
@@ -390,7 +432,10 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
 		return
 	}
-	db.Audit("consent.granted", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"scopes": req.Scopes})
+	// Audited when the consent grows, not each time the same one is given again.
+	if !subset(req.Scopes, existing) {
+		db.Audit("consent.granted", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"scopes": req.Scopes})
+	}
 
 	// Continue the flow; drop prompt=consent so we don't ask again, and carry the confirmation of a native
 	// app's sign-in.

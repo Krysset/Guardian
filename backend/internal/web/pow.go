@@ -90,12 +90,12 @@ var (
 
 var powChecks = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "guardian", Name: "pow_checks_total",
-	Help: "Proof-of-work answers checked, by form (signup, forgot, login, api_signup) and result: passed, " +
+	Help: "Proof-of-work answers checked, by form (signup, forgot, login) and result: passed, " +
 		"missing (no answer, as without JavaScript) or invalid (wrong, expired or reused).",
 }, []string{"form", "result"})
 
 func init() {
-	for _, f := range []string{"signup", "forgot", "login", "api_signup"} {
+	for _, f := range []string{"signup", "forgot", "login"} {
 		for _, r := range []string{"passed", "missing", "invalid"} {
 			powChecks.WithLabelValues(f, r)
 		}

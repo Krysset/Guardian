@@ -18,6 +18,9 @@
 
 	let { data }: PageProps = $props();
 	const app = $derived(data.app);
+	// The logo is uploaded on its own, at once (AppSettings), not with the form.
+	// svelte-ignore state_referenced_locally
+	let logo = $state(data.app.logo_url ?? '');
 	const isAdmin = $derived(data.me.is_admin);
 	const name = $derived(app.pretty_name);
 	const issuer = location.origin;
@@ -27,7 +30,6 @@
 	const fromApp = (a: Schema<'App'>): Editable => ({
 		pretty_name: a.pretty_name,
 		description: a.description,
-		logo_url: a.logo_url ?? '',
 		homepage_url: a.homepage_url ?? '',
 		redirect_uris: [...a.redirect_uris],
 		post_logout_redirect_uris: [...a.post_logout_redirect_uris],
@@ -40,7 +42,12 @@
 		signing_alg: a.signing_alg,
 		owner_group_id: a.owner_group_id ?? ''
 	});
-	const accessOf = (a: Schema<'App'>) => ({ rule: a.access_rule, groupIds: [...a.group_ids], machine: a.grant_types.includes('client_credentials') });
+	const accessOf = (a: Schema<'App'>) => ({
+		rule: a.access_rule,
+		groupIds: [...a.group_ids],
+		machine: a.machine_api,
+		details: a.member_details
+	});
 
 	// svelte-ignore state_referenced_locally
 	let form = $state(fromApp(data.app));
@@ -53,6 +60,7 @@
 			shownId = data.app.id;
 			form = fromApp(data.app);
 			access = accessOf(data.app);
+			logo = data.app.logo_url ?? '';
 			note = null;
 		}
 	});
@@ -89,7 +97,7 @@
 		try {
 			const updated = await api.put('/apps/{app}/access', {
 				path: { app: app.id },
-				body: { access_rule: access.rule, group_ids: access.groupIds, ...(confidential && isAdmin ? { machine_api: access.machine } : {}) }
+				body: { access_rule: access.rule, group_ids: access.groupIds, ...(confidential && isAdmin ? { machine_api: access.machine, member_details: access.machine && access.details } : {}) }
 			});
 			access = accessOf(updated);
 			say('access', true, 'Saved.');
@@ -155,7 +163,7 @@
 <div class="ph">
 	<p class="crumb"><a href="/admin/apps">{isAdmin ? 'Apps' : 'Your apps'}</a> / {name}</p>
 	<div class="title">
-		<AppLogo name={name} logo={app.logo_url} size={52} />
+		<AppLogo name={name} logo={logo} size={52} />
 		<div>
 			<h1>{name}</h1>
 			<div class="badges">
@@ -185,7 +193,7 @@
 		<div></div>
 		<div class="wide"><UriList id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required readonly={!isAdmin} hint={!isAdmin ? `Where ${name} receives people after they sign in. Only a Guardian administrator can change them.` : confidential ? `Where ${name} receives people after they sign in.` : `Where ${name} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.`} /></div>
 	</div>
-	<div class="more"><AppSettings bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} publicApp={!confidential} /></div>
+	<div class="more"><AppSettings bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} publicApp={!confidential} appId={app.id} bind:logo /></div>
 	<div class="owner">
 		{#if isAdmin}
 			<label class="lbl" for="og">App admins</label>
@@ -212,6 +220,16 @@
 			<span><strong>Machine API</strong><span class="hint block">{name} may read its linked groups and their members with its own credentials.</span></span>
 			<input type="checkbox" bind:checked={access.machine} />
 		</label>
+		{#if access.machine}
+			<label class="switch">
+				<span
+					><strong>Members' details</strong><span class="hint block"
+						>{name} also gets the email and profile of members who have never signed in to it. Without this, it sees only their username, display name and groups until they do.</span
+					></span
+				>
+				<input type="checkbox" bind:checked={access.details} />
+			</label>
+		{/if}
 	{/if}
 	{@render message('access')}
 	<div class="end"><button class="btn" type="submit">Save access</button></div>

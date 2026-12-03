@@ -27,28 +27,6 @@ func call(h http.HandlerFunc, r *http.Request) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestSignupValidation(t *testing.T) {
-	cases := map[string]string{
-		"invalid json":         `{"username":`,
-		"empty body":           ``,
-		"username too short":   `{"username":"ab","password":"long-enough-password"}`,
-		"username with space":  `{"username":"a b c","password":"long-enough-password"}`,
-		"username with symbol": `{"username":"alice@home","password":"long-enough-password"}`,
-		"username too long":    `{"username":"` + strings.Repeat("a", 65) + `","password":"long-enough-password"}`,
-		"password too short":   `{"username":"alice","password":"123456789"}`,
-		"password too long":    `{"username":"alice","password":"` + strings.Repeat("x", 1025) + `"}`,
-		"body over 1 MiB":      `{"username":"alice","password":"` + strings.Repeat("x", 1<<20) + `"}`,
-		"unknown field":        `{"username":"alice","password":"long-enough-password","email":"a@b.c"}`,
-		"trailing data":        `{"username":"alice","password":"long-enough-password"} {}`,
-	}
-	for name, body := range cases {
-		rec := call(signup, jsonReq("POST", "/signup", body))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("%s: status %d, want 400 (and no database access)", name, rec.Code)
-		}
-	}
-}
-
 // Covers: U7
 func TestProfileChangesAreValidated(t *testing.T) {
 	long := strings.Repeat("x", 129)
@@ -200,7 +178,7 @@ func TestListParametersAreValidated(t *testing.T) {
 }
 
 func TestErrorsUseOneShape(t *testing.T) {
-	rec := call(signup, jsonReq("POST", "/signup", `{"username":"alice","password":"x","extra":1}`))
+	rec := call(createAccount, jsonReq("POST", "/accounts", `{"username":"alice","password":"x","extra":1}`))
 	var body map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	db "guardian/internal/store"
 	"guardian/internal/testutil"
 )
 
@@ -71,17 +70,6 @@ func passkeySignIn(t *testing.T, br *browser, key *testutil.Authenticator) *http
 		t.Fatal(err)
 	}
 	return br.postForm("/login/passkey", url.Values{"csrf": {csrf}, "credential": {string(cred)}})
-}
-
-func sessionAMR(t *testing.T, accountID string) string {
-	t.Helper()
-	var amr string
-	if err := db.GetDatabaseConnection().QueryRow(
-		`SELECT array_to_string(amr, ',') FROM session WHERE account_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`,
-		accountID).Scan(&amr); err != nil {
-		t.Fatal(err)
-	}
-	return amr
 }
 
 // Covers: V8, U11

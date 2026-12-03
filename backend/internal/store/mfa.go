@@ -43,12 +43,6 @@ func GetMFAStatus(accountID string) (MFAStatus, error) {
 	return s, err
 }
 
-// HasTOTP reports whether the account has an authenticator app.
-func HasTOTP(accountID string) (bool, error) {
-	s, err := GetMFAStatus(accountID)
-	return s.TOTP, err
-}
-
 // HasSecondFactor reports whether the account has an authenticator app or a security key.
 func HasSecondFactor(accountID string) (bool, error) {
 	var has bool
@@ -57,29 +51,54 @@ func HasSecondFactor(accountID string) (bool, error) {
 	return has, err
 }
 
+// SecondFactorNeeds reads in one query whether the account has a second factor and, if it has none,
+// why it must set one up (see MFARequirement; "" if it need not).
+func SecondFactorNeeds(accountID string) (has bool, reason string, err error) {
+	var admin, owner, appAdmin bool
+	err = GetDatabaseConnection().QueryRow(`SELECT
+		EXISTS (SELECT 1 FROM account_mfa WHERE account_id = $1 AND type IN ('totp', 'webauthn')), `+roleFlags("$2"),
+		accountID, AdminGroupKey).Scan(&has, &admin, &owner, &appAdmin)
+	if err != nil || has {
+		return has, "", err
+	}
+	return false, requirementReason(admin, owner, appAdmin), nil
+}
+
 // MFARequirement says why an account must use two-factor, or "" if it need not: members of
 // guardian-admins, owners (members of a group that owns another group), and app admins (members of a group
 // that owns an app).
 func MFARequirement(accountID string) (string, error) {
 	var admin, owner, appAdmin bool
-	err := GetDatabaseConnection().QueryRow(`SELECT
-		EXISTS (SELECT 1 FROM group_member m JOIN user_group g ON g.id = m.group_id
-		        WHERE m.account_id = $1 AND g.key = $2 AND `+activeMember+`),
-		EXISTS (SELECT 1 FROM group_member m JOIN user_group owned ON owned.owner_group_id = m.group_id
-		        WHERE m.account_id = $1 AND `+activeMember+`),
-		EXISTS (SELECT 1 FROM group_member m JOIN app a ON a.owner_group_id = m.group_id
-		        WHERE m.account_id = $1 AND `+activeMember+`)`, accountID, AdminGroupKey).Scan(&admin, &owner, &appAdmin)
-	switch {
-	case err != nil:
+	err := GetDatabaseConnection().QueryRow(`SELECT `+roleFlags("$2"), accountID, AdminGroupKey).Scan(&admin, &owner, &appAdmin)
+	if err != nil {
 		return "", err
-	case admin:
-		return "Administrators must use two-factor.", nil
-	case owner:
-		return "Group owners must use two-factor.", nil
-	case appAdmin:
-		return "App admins must use two-factor.", nil
 	}
-	return "", nil
+	return requirementReason(admin, owner, appAdmin), nil
+}
+
+// roleFlags reads whether account $1 is a Guardian admin (in the group whose key is the parameter adminKey,
+// such as "$2"), owns a group, and administers an app: the roles that require two-factor.
+func roleFlags(adminKey string) string {
+	return `
+	EXISTS (SELECT 1 FROM group_member m JOIN user_group g ON g.id = m.group_id
+	        WHERE m.account_id = $1 AND g.key = ` + adminKey + ` AND ` + activeMember + `),
+	EXISTS (SELECT 1 FROM group_member m JOIN user_group owned ON owned.owner_group_id = m.group_id
+	        WHERE m.account_id = $1 AND ` + activeMember + `),
+	EXISTS (SELECT 1 FROM group_member m JOIN app a ON a.owner_group_id = m.group_id
+	        WHERE m.account_id = $1 AND ` + activeMember + `)`
+}
+
+// requirementReason says why roles require two-factor ("" if they do not).
+func requirementReason(admin, owner, appAdmin bool) string {
+	switch {
+	case admin:
+		return "Administrators must use two-factor."
+	case owner:
+		return "Group owners must use two-factor."
+	case appAdmin:
+		return "App admins must use two-factor."
+	}
+	return ""
 }
 
 // TOTPFactor is an account's authenticator app.
@@ -193,7 +212,8 @@ func UseRecoveryCode(accountID, codeHash string) (bool, int, error) {
 // the account's unused reset links: without two-factor, a link alone would take the account.
 func RemoveMFA(accountID string) (int, error) {
 	res, err := GetDatabaseConnection().Exec(`WITH void AS (`+voidResetLinks+`)
-		DELETE FROM account_mfa WHERE account_id = $1`, accountID)
+		DELETE FROM account_mfa WHERE account_id = $1
+		  AND EXISTS (SELECT 1 FROM account WHERE id = $1 AND password_hash IS NOT NULL)`, accountID)
 	if err != nil {
 		return 0, err
 	}

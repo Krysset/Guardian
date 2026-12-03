@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Build stage. GO_VERSION must be at least the "go" line in go.mod.
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27
 # The build runs on the builder's own platform and cross-compiles, so a multi-platform image needs no emulation.
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
 ARG TARGETOS TARGETARCH

@@ -45,80 +45,6 @@ tags:
     description: An app's read-only view of its own groups and users, with a client_credentials token.
 
 paths:
-  /signup:
-    post:
-      tags: [me]
-      summary: Create an account
-      description: >-
-        Open to everyone, limited to 10 sign-ups per client IP per hour. Takes no email address: a sign-up with
-        one goes through the sign-up page, which waits for the confirmation link in the same browser. With
-        REQUIRE_EMAIL set, this route refuses every request (error email_required). It needs the answer to a
-        proof-of-work puzzle from GET /signup/challenge (error pow_failed otherwise).
-      operationId: signup
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [username, password, pow_token, pow_number]
-              properties:
-                username: { $ref: '#/components/schemas/Username' }
-                password: { $ref: '#/components/schemas/Password' }
-                pow_token: { type: string, description: The token of a puzzle from GET /signup/challenge. }
-                pow_number: { type: string, description: 'The number, in decimal, such that the hex SHA-256 of salt + number is the challenge.' }
-      responses:
-        '201':
-          description: The new account.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Account' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { $ref: '#/components/responses/CrossOrigin' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '429':
-          description: Too many sign-ups from this address (error rate_limited). Retry-After says when to try again.
-          headers:
-            Retry-After:
-              schema: { type: integer }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-        '503':
-          description: Too many passwords are being checked right now (error busy). Retry-After says when to try again.
-          headers:
-            Retry-After:
-              schema: { type: integer }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /signup/challenge:
-    get:
-      tags: [me]
-      summary: A proof-of-work puzzle for sign-up
-      description: >-
-        Find the number from 0 to max whose SHA-256, of the salt followed by the number in decimal, is the
-        challenge (hex). Send it with the token to POST /signup within 30 minutes. Each puzzle is accepted once.
-      operationId: signupChallenge
-      security: []
-      responses:
-        '200':
-          description: The puzzle.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [algorithm, salt, challenge, max, token]
-                properties:
-                  algorithm: { type: string, enum: [SHA-256] }
-                  salt: { type: string }
-                  challenge: { type: string }
-                  max: { type: integer }
-                  token: { type: string }
-
   /me:
     get:
       tags: [me]
@@ -302,7 +228,9 @@ paths:
       description: >-
         A protected change (see POST /me/reauth). Returns a new secret, its QR code and a setup_token; nothing
         is saved yet. Continue with POST /me/mfa/totp/confirm within 15 minutes. An account that has an app
-        replaces it when the setup is finished.
+        replaces it when the setup is finished. Every route under /me/mfa that adds, replaces or removes a
+        method, or renews the recovery codes, needs a session that passed two-factor once the account has a
+        second factor (403 mfa_required; the management UI sends the browser to /mfa/stepup).
       operationId: startTOTPSetup
       responses:
         '200':
@@ -496,7 +424,9 @@ paths:
         '403': { $ref: '#/components/responses/ProtectedChange' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: It is the last method of an account that must use two-factor (error mfa_required).
+          description: >-
+            It is the last method of an account that must use two-factor (error mfa_required), or the last
+            security key of an account without a password (error last_passkey).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -568,6 +498,97 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/ProtectedChange' }
 
+  /me/password/remove:
+    post:
+      tags: [me]
+      summary: Start removing the signed-in account's password
+      description: >-
+        The account then signs in with passkeys only. Returns the options for navigator.credentials.get with no
+        keys listed, so the browser offers the account's passkeys the way it will at sign-in, and a token. Send
+        the answer to POST /me/password/remove/finish.
+      operationId: startPasswordRemoval
+      responses:
+        '200':
+          description: The ceremony.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [options, token]
+                properties:
+                  options: { $ref: '#/components/schemas/WebAuthnOptions' }
+                  token: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: The account has no password (error no_password).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /me/password/remove/finish:
+    post:
+      tags: [me]
+      summary: Remove the signed-in account's password
+      description: >-
+        The passkey must sign in to this account on its own. The password is then removed (as is a temporary
+        one), and the account is told by email. Attempts count against the limit of POST /me/reauth.
+      operationId: finishPasswordRemoval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, credential]
+              properties:
+                token: { type: string }
+                credential: { $ref: '#/components/schemas/WebAuthnCredential' }
+      responses:
+        '204': { description: Removed. }
+        '400':
+          description: The ceremony expired (setup_expired) or the passkey is not one of this account's (key_not_recognised).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: The account has no password or no passkey (error no_password or no_passkey).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Too many attempts (error rate_limited).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /me/picture:
+    put:
+      tags: [me]
+      summary: Upload the signed-in account's profile picture
+      description: >-
+        The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian
+        re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a
+        new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+      operationId: putMyPicture
+      requestBody: { $ref: '#/components/requestBodies/Image' }
+      responses:
+        '200': { $ref: '#/components/responses/ImageStored' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/ImageTooLarge' }
+        '415': { $ref: '#/components/responses/ImageUnsupported' }
+    delete:
+      tags: [me]
+      summary: Remove the signed-in account's profile picture
+      operationId: removeMyPicture
+      responses:
+        '204': { description: Removed (or there was none). }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /me/email:
     put:
       tags: [me]
@@ -1105,6 +1126,7 @@ paths:
       description: >-
         During the grace period only. The account is active again and gets back its group memberships, except
         in groups deleted since and memberships that expired since. It signs in again; its sessions stay ended.
+        A protected change (403 reauth_required): the memberships may give rights.
       operationId: restoreAccount
       responses:
         '200':
@@ -1146,6 +1168,34 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /accounts/{account}/picture:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+    put:
+      tags: [accounts]
+      summary: Upload someone's profile picture
+      description: >-
+        The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian
+        re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a
+        new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+      operationId: putAccountPicture
+      requestBody: { $ref: '#/components/requestBodies/Image' }
+      responses:
+        '200': { $ref: '#/components/responses/ImageStored' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/ImageTooLarge' }
+        '415': { $ref: '#/components/responses/ImageUnsupported' }
+    delete:
+      tags: [accounts]
+      summary: Remove someone's profile picture
+      operationId: removeAccountPicture
+      responses:
+        '204': { description: Removed (or there was none). }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /accounts/{account}/password:
     parameters:
       - $ref: '#/components/parameters/AccountID'
@@ -1200,7 +1250,9 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: The account has no two-factor methods (error no_totp).
+          description: >-
+            The account has no two-factor methods (error no_totp), or no password (error passwordless: set a
+            temporary password first, so the user can still sign in).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1209,7 +1261,9 @@ paths:
     get:
       tags: [groups]
       summary: List groups
-      description: Administrators get every group; anyone else gets the groups they own.
+      description: >-
+        Administrators get every group; anyone else gets the groups they own. Both need a session that passed
+        two-factor (403 mfa_required), except for someone who owns nothing (an empty list).
       operationId: listGroups
       responses:
         '200':
@@ -1541,7 +1595,10 @@ paths:
     get:
       tags: [apps]
       summary: List apps
-      description: Guardian admins get every app; anyone else the apps they are an admin of (members of the app's owner group), possibly none.
+      description: >-
+        Guardian admins get every app; anyone else the apps they are an admin of (members of the app's owner
+        group), possibly none. Both need a session that passed two-factor (403 mfa_required), except for
+        someone who administers nothing (an empty list).
       operationId: listApps
       responses:
         '200':
@@ -1574,7 +1631,6 @@ paths:
                 name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{1,62}$', description: Machine name; never changes. }
                 pretty_name: { type: string, minLength: 1, maxLength: 128 }
                 description: { type: string, maxLength: 1024 }
-                logo_url: { $ref: '#/components/schemas/URL' }
                 homepage_url: { $ref: '#/components/schemas/URL' }
                 client_type: { type: string, enum: [confidential, public], default: confidential }
                 redirect_uris: { type: array, minItems: 1, items: { $ref: '#/components/schemas/RedirectURI' } }
@@ -1651,7 +1707,6 @@ paths:
               properties:
                 pretty_name: { type: string, minLength: 1, maxLength: 128 }
                 description: { type: string, maxLength: 1024 }
-                logo_url: { type: string, description: 'An https URL, or "" to remove it.' }
                 homepage_url: { type: string, description: 'An https URL, or "" to remove it.' }
                 redirect_uris: { type: array, minItems: 1, items: { $ref: '#/components/schemas/RedirectURI' } }
                 post_logout_redirect_uris: { type: array, items: { $ref: '#/components/schemas/RedirectURI' } }
@@ -1698,6 +1753,10 @@ paths:
         confidential apps may have it. A group bound to another app cannot be linked (409, group_bound). A
         refused request changes nothing. The app's admins may change the rule, and link or unlink only groups
         they own (403, not_group_owner); turning the machine API on or off is for Guardian admins.
+        member_details (optional, Guardian admins only) makes the machine API give every listed member's full
+        claims, also of people who never signed in to the app; without it they show only sub, username,
+        display name and groups. Turning machine_api or member_details on is a protected change (403
+        reauth_required).
       operationId: setAppAccess
       requestBody:
         required: true
@@ -1711,6 +1770,7 @@ paths:
                 access_rule: { $ref: '#/components/schemas/AccessRule' }
                 group_ids: { type: array, items: { type: string, format: uuid } }
                 machine_api: { type: boolean }
+                member_details: { type: boolean }
       responses:
         '200':
           description: The updated app.
@@ -1723,6 +1783,34 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /apps/{app}/logo:
+    parameters:
+      - $ref: '#/components/parameters/AppID'
+    put:
+      tags: [apps]
+      summary: Upload an app's logo (administrators and the app's admins)
+      description: >-
+        The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian
+        re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a
+        new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+      operationId: putAppLogo
+      requestBody: { $ref: '#/components/requestBodies/Image' }
+      responses:
+        '200': { $ref: '#/components/responses/ImageStored' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/ImageTooLarge' }
+        '415': { $ref: '#/components/responses/ImageUnsupported' }
+    delete:
+      tags: [apps]
+      summary: Remove an app's logo (administrators and the app's admins)
+      operationId: removeAppLogo
+      responses:
+        '204': { description: Removed (or there was none). }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /apps/{app}/secret:
     parameters:
       - $ref: '#/components/parameters/AppID'
@@ -1948,7 +2036,33 @@ components:
       in: query
       schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
 
+  requestBodies:
+    Image:
+      required: true
+      content:
+        image/png: { schema: { type: string, format: binary } }
+        image/jpeg: { schema: { type: string, format: binary } }
+        image/gif: { schema: { type: string, format: binary } }
   responses:
+    ImageStored:
+      description: Stored; the image's new address, relative to the issuer.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [url]
+            properties:
+              url: { type: string, example: /media/3q2-7wPkXyRZ0rWvA1b2C3d4E5f6G7h8 }
+    ImageTooLarge:
+      description: More than 5 MB or 40 megapixels (error image_too_large).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ImageUnsupported:
+      description: Not a PNG, JPEG or GIF image (error unsupported_image).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     BadRequest:
       description: The request is malformed or a field is invalid (error invalid_request).
       content:
@@ -2094,13 +2208,14 @@ components:
         display_name: { type: string }
         given_name: { type: string }
         family_name: { type: string }
-        picture_url: { type: string }
+        picture_url: { type: string, description: 'Where the uploaded picture is served (/media/<id>, relative to the issuer); set with PUT /me/picture.' }
         locale: { type: string }
         zoneinfo: { type: string }
         email: { type: string, description: Always verified when present. }
         email_verified: { type: boolean }
         status: { type: string, enum: [pending, active, disabled, locked] }
         must_change_password: { type: boolean }
+        has_password: { type: boolean, description: 'False: the account signs in with passkeys only.' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         last_login_at: { type: string, format: date-time }
@@ -2184,7 +2299,7 @@ components:
         id: { type: string, format: uuid }
         display_name: { type: string }
         description: { type: string }
-        logo_url: { type: string }
+        logo_url: { type: string, description: 'Where the uploaded logo is served (/media/<id>, relative to the issuer).' }
         homepage_url: { type: string }
     MySession:
       type: object
@@ -2206,7 +2321,7 @@ components:
         name: { type: string }
         display_name: { type: string }
         description: { type: string }
-        logo_url: { type: string }
+        logo_url: { type: string, description: 'Where the uploaded logo is served (/media/<id>, relative to the issuer).' }
         homepage_url: { type: string }
         scopes: { type: array, items: { type: string } }
         sees: { type: array, items: { type: string }, description: What the app can see, one line per scope, as on the consent page. }
@@ -2263,7 +2378,6 @@ components:
         display_name: { type: string, maxLength: 128 }
         given_name: { type: string, maxLength: 128 }
         family_name: { type: string, maxLength: 128 }
-        picture_url: { type: string, description: 'An https URL, or "" to remove it.' }
         locale: { type: string, maxLength: 35 }
         zoneinfo: { type: string, maxLength: 64 }
 
@@ -2315,24 +2429,22 @@ components:
 
     App:
       type: object
-      required: [id, name, pretty_name, description, client_id, client_type, grant_types, redirect_uris,
-                 post_logout_redirect_uris, require_pkce, is_first_party, access_token_ttl_seconds, refresh_mode,
-                 enabled, access_rule, group_ids, signing_alg]
+      required: [id, name, pretty_name, description, client_id, client_type, machine_api, redirect_uris,
+                 post_logout_redirect_uris, is_first_party, access_token_ttl_seconds, refresh_mode,
+                 enabled, access_rule, group_ids, signing_alg, member_details]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         pretty_name: { type: string }
         description: { type: string }
-        logo_url: { type: string }
+        logo_url: { type: string, description: 'Where the uploaded logo is served (/media/<id>, relative to the issuer).' }
         homepage_url: { type: string }
         client_id: { type: string, format: uuid }
         client_type: { type: string, enum: [confidential, public] }
-        token_endpoint_auth_method: { type: string }
-        grant_types: { type: array, items: { type: string } }
+        machine_api: { type: boolean, description: "The app gets its own tokens (client_credentials) for the machine API. Only apps with a secret. Every app uses the authorization code with PKCE, and refresh tokens unless refresh_mode is none." }
         redirect_uris: { type: array, items: { type: string } }
         post_logout_redirect_uris: { type: array, items: { type: string } }
         backchannel_logout_uris: { type: array, items: { type: string } }
-        require_pkce: { type: boolean }
         is_first_party: { type: boolean }
         access_token_ttl_seconds: { type: integer }
         refresh_mode:
@@ -2349,12 +2461,17 @@ components:
         require_mfa: { type: boolean, description: 'Signing in to the app needs two-factor: Guardian asks for it, or has it set up, before issuing a code.' }
         signing_alg: { $ref: '#/components/schemas/SigningAlg' }
         owner_group_id: { type: string, format: uuid, description: "The app's owner group: its members are the app's admins." }
+        member_details:
+          type: boolean
+          description: >-
+            The machine API gives every listed member's full claims, also of people who never signed in to the
+            app. Set by Guardian admins.
 
     SigningAlg:
       type: string
-      enum: [RS256, ES256]
+      enum: [RS256, ES256, ML-DSA-87]
       default: RS256
-      description: 'The algorithm of the app''s tokens (ID, access and logout tokens). RS256 is what OIDC apps expect when they say nothing; ES256 gives smaller tokens and faster signing, for apps whose library handles it. Both keys are always published, so a change takes effect at the next token.'
+      description: 'The algorithm of the app''s tokens (ID, access and logout tokens). RS256 is what OIDC apps expect when they say nothing; ES256 gives smaller tokens and faster signing; ML-DSA-87 is post-quantum (CNSA 2.0, RFC 9964) and makes tokens of about 6.7 KB. Choose the last two for apps whose library handles them. Every algorithm''s keys are always published, so a change takes effect at the next token.'
 
     AuditEntry:
       type: object

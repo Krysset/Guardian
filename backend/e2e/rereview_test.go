@@ -174,6 +174,9 @@ func TestE2EUserTextInEmailsIsPlain(t *testing.T) {
 	if !ok {
 		t.Fatal("no email to the owner")
 	}
+	if !strings.HasPrefix(m.Subject, "alice asks to join") {
+		t.Errorf("the subject names someone other than the username: %q", m.Subject)
+	}
 	for _, part := range []string{m.Subject, m.Text, m.HTML} {
 		if strings.ContainsRune(part, '‮') {
 			t.Error("a direction override reached the email")

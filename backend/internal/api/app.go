@@ -18,30 +18,67 @@ import (
 
 var appNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,62}$`)
 
+// appSettings are the settings an app is created with (POST /apps) and changed by (PATCH /apps/{app}); nil
+// is a setting not given. problem checks them the same way for both.
+type appSettings struct {
+	PrettyName             *string   `json:"pretty_name"`
+	Description            *string   `json:"description"`
+	HomepageURL            *string   `json:"homepage_url"`
+	RedirectURIs           *[]string `json:"redirect_uris"`
+	PostLogoutRedirectURIs *[]string `json:"post_logout_redirect_uris"`
+	BackchannelLogoutURIs  *[]string `json:"backchannel_logout_uris"` // up to maxBackchannelURIs
+	RefreshMode            *string   `json:"refresh_mode"`            // apps without a secret: "rotating" (default) or "none"
+	IsFirstParty           *bool     `json:"is_first_party"`
+	AccessTokenTTLSeconds  *int      `json:"access_token_ttl_seconds"` // 15-86400, default 300
+	Scopes                 *[]string `json:"scopes"`                   // defaults to openid, profile, email, groups
+	RequireMFA             *bool     `json:"require_mfa"`              // signing in to the app needs two-factor
+	SigningAlg             *string   `json:"signing_alg"`              // "RS256" (default) or "ES256"
+	OwnerGroupID           *string   `json:"owner_group_id"`           // its members are the app's admins; "" for none
+}
+
+// problem says what is wrong with the settings for an app without a secret (public) or with one, or "".
+// A new app (creating) must have a pretty name and a redirect URI.
+func (s appSettings) problem(public, creating bool) string {
+	switch {
+	case creating && s.PrettyName == nil, s.PrettyName != nil && (*s.PrettyName == "" || len(*s.PrettyName) > 128):
+		return "pretty_name must be 1-128 characters"
+	case s.Description != nil && len(*s.Description) > 1024:
+		return "description may be up to 1024 characters"
+	case creating && s.RedirectURIs == nil, s.RedirectURIs != nil && len(*s.RedirectURIs) == 0:
+		return "At least one redirect URI is required"
+	case s.AccessTokenTTLSeconds != nil && !validTTL(*s.AccessTokenTTLSeconds):
+		return ttlRule
+	case s.Scopes != nil && !slices.Contains(*s.Scopes, "openid"):
+		return "scopes must include openid"
+	case s.SigningAlg != nil && !validSigningAlg(*s.SigningAlg):
+		return signingAlgRule
+	case s.RefreshMode != nil && (!public || !validPublicRefreshMode(*s.RefreshMode)):
+		return refreshModeRule
+	}
+	return checkURIs(public, deref(s.RedirectURIs), deref(s.PostLogoutRedirectURIs), deref(s.BackchannelLogoutURIs),
+		deref(s.HomepageURL))
+}
+
+// deref is the value p points to, or the zero value for nil.
+func deref[T any](p *T) T {
+	var v T
+	if p != nil {
+		v = *p
+	}
+	return v
+}
+
 type createAppRequest struct {
-	Name                   string   `json:"name"`
-	PrettyName             string   `json:"pretty_name"`
-	Description            string   `json:"description"`
-	LogoURL                string   `json:"logo_url"`
-	HomepageURL            string   `json:"homepage_url"`
-	ClientType             string   `json:"client_type"` // "confidential" (default) or "public"
-	RedirectURIs           []string `json:"redirect_uris"`
-	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
-	BackchannelLogoutURIs  []string `json:"backchannel_logout_uris"` // up to maxBackchannelURIs
-	RefreshMode            string   `json:"refresh_mode"`            // apps without a secret: "rotating" (default) or "none"
-	IsFirstParty           bool     `json:"is_first_party"`
-	AccessTokenTTLSeconds  int      `json:"access_token_ttl_seconds"` // optional, 15-86400, default 300
-	Scopes                 []string `json:"scopes"`                   // defaults to openid, profile, email, groups
-	AccessRule             string   `json:"access_rule"`              // "groups" (default) or "anyone"
-	GroupIDs               []string `json:"group_ids"`                // groups linked to the app
-	RequireMFA             bool     `json:"require_mfa"`              // signing in to the app needs two-factor
-	SigningAlg             string   `json:"signing_alg"`              // "RS256" (default) or "ES256"
-	OwnerGroupID           string   `json:"owner_group_id"`           // optional: its members are the app's admins
+	Name       string `json:"name"`
+	ClientType string `json:"client_type"` // "confidential" (default) or "public"
+	appSettings
+	AccessRule string   `json:"access_rule"` // "groups" (default) or "anyone"
+	GroupIDs   []string `json:"group_ids"`   // groups linked to the app
 }
 
 func validAccessRule(rule string) bool { return rule == "groups" || rule == "anyone" }
 
-const signingAlgRule = "signing_alg must be 'RS256' or 'ES256'"
+const signingAlgRule = "signing_alg must be 'RS256', 'ES256' or 'ML-DSA-87'"
 
 func validSigningAlg(alg string) bool { return slices.Contains(db.SigningAlgs, alg) }
 
@@ -57,48 +94,31 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "client_type must be 'confidential' or 'public'")
 		return
 	}
-	if !appNameRe.MatchString(req.Name) || req.PrettyName == "" {
-		httpx.Error(w, http.StatusBadRequest, "name must be lowercase letters, digits, '-' or '_'; pretty_name is required")
+	if !appNameRe.MatchString(req.Name) {
+		httpx.Error(w, http.StatusBadRequest, "name must be lowercase letters, digits, '-' or '_'")
 		return
 	}
-	if len(req.RedirectURIs) == 0 {
-		httpx.Error(w, http.StatusBadRequest, "At least one redirect URI is required")
-		return
+	// Defaults: 0 or empty values mean "not given".
+	if len(deref(req.Scopes)) == 0 {
+		req.Scopes = &[]string{"openid", "profile", "email", "groups"}
 	}
-	if req.RefreshMode != "" && (req.ClientType != "public" || !validPublicRefreshMode(req.RefreshMode)) {
-		httpx.Error(w, http.StatusBadRequest, refreshModeRule)
-		return
+	if deref(req.AccessTokenTTLSeconds) == 0 {
+		req.AccessTokenTTLSeconds = nil
 	}
-	if msg := checkURIs(req.ClientType == "public", req.RedirectURIs, req.PostLogoutRedirectURIs, req.BackchannelLogoutURIs, req.LogoURL, req.HomepageURL); msg != "" {
-		httpx.Error(w, http.StatusBadRequest, msg)
-		return
+	if deref(req.SigningAlg) == "" {
+		req.SigningAlg = nil
 	}
-	if req.AccessTokenTTLSeconds != 0 && !validTTL(req.AccessTokenTTLSeconds) {
-		httpx.Error(w, http.StatusBadRequest, ttlRule)
-		return
-	}
-	if len(req.PrettyName) > 128 || len(req.Description) > 1024 {
-		httpx.Error(w, http.StatusBadRequest, "pretty_name may be up to 128 characters and description up to 1024")
-		return
-	}
-	if len(req.Scopes) == 0 {
-		req.Scopes = []string{"openid", "profile", "email", "groups"}
-	}
-	if !slices.Contains(req.Scopes, "openid") {
-		httpx.Error(w, http.StatusBadRequest, "scopes must include openid")
-		return
+	if deref(req.RefreshMode) == "" {
+		req.RefreshMode = nil
 	}
 	if req.AccessRule == "" {
 		req.AccessRule = "groups"
 	}
-	if req.SigningAlg == "" {
-		req.SigningAlg = "RS256"
-	}
-	if !validSigningAlg(req.SigningAlg) {
-		httpx.Error(w, http.StatusBadRequest, signingAlgRule)
+	if msg := req.problem(req.ClientType == "public", true); msg != "" {
+		httpx.Error(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !validOwnerGroup(w, req.OwnerGroupID) {
+	if !validOwnerGroup(w, deref(req.OwnerGroupID)) {
 		return
 	}
 	if !validAccessRule(req.AccessRule) || !allUUIDs(req.GroupIDs...) {
@@ -121,13 +141,14 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	app, err := db.AddApp(db.App{
-		Name: req.Name, PrettyName: req.PrettyName, Description: req.Description,
-		LogoURL: req.LogoURL, HomepageURL: req.HomepageURL, ClientType: req.ClientType,
-		RedirectURIs: req.RedirectURIs, PostLogoutRedirectURIs: req.PostLogoutRedirectURIs,
-		BackchannelLogoutURIs: req.BackchannelLogoutURIs, RefreshMode: req.RefreshMode, IsFirstParty: req.IsFirstParty,
-		AccessTokenTTL: req.AccessTokenTTLSeconds, AccessRule: req.AccessRule, GroupIDs: req.GroupIDs, RequireMFA: req.RequireMFA,
-		SigningAlg: req.SigningAlg, OwnerGroupID: req.OwnerGroupID,
-	}, req.Scopes, secretHash)
+		Name: req.Name, PrettyName: deref(req.PrettyName), Description: deref(req.Description),
+		HomepageURL: deref(req.HomepageURL), ClientType: req.ClientType,
+		RedirectURIs: deref(req.RedirectURIs), PostLogoutRedirectURIs: deref(req.PostLogoutRedirectURIs),
+		BackchannelLogoutURIs: deref(req.BackchannelLogoutURIs), RefreshMode: deref(req.RefreshMode),
+		IsFirstParty: deref(req.IsFirstParty), AccessTokenTTL: deref(req.AccessTokenTTLSeconds), AccessRule: req.AccessRule,
+		GroupIDs: req.GroupIDs, RequireMFA: deref(req.RequireMFA), SigningAlg: deref(req.SigningAlg),
+		OwnerGroupID: deref(req.OwnerGroupID),
+	}, *req.Scopes, secretHash)
 	if err != nil {
 		appFail(w, err)
 		return
@@ -149,6 +170,9 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 		AccessRule string   `json:"access_rule"`
 		GroupIDs   []string `json:"group_ids"`
 		MachineAPI *bool    `json:"machine_api"` // optional: the app's own read-only access to /api/v1/apps/self
+		// optional: the machine API gives every listed member's full claims, also of people who never
+		// signed in to the app
+		MemberDetails *bool `json:"member_details"`
 	}
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
@@ -164,7 +188,7 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 	id := app.ID
 	// Checked first, so a refused request changes nothing.
 	if req.MachineAPI != nil {
-		if via != "admin" && *req.MachineAPI != slices.Contains(app.GrantTypes, "client_credentials") {
+		if via != "admin" && *req.MachineAPI != app.MachineAPI {
 			httpx.Error(w, http.StatusForbidden, "Only administrators turn the machine API on or off")
 			return
 		}
@@ -172,6 +196,16 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusBadRequest, "Only apps with a secret can have machine API access")
 			return
 		}
+	}
+	if req.MemberDetails != nil && via != "admin" && *req.MemberDetails != app.MemberDetails {
+		httpx.Error(w, http.StatusForbidden, "Only administrators decide whether an app gets its members' details")
+		return
+	}
+	// Turning on what widens what the app learns about people is a protected change.
+	turningOn := (req.MachineAPI != nil && *req.MachineAPI && !app.MachineAPI) ||
+		(req.MemberDetails != nil && *req.MemberDetails && !app.MemberDetails)
+	if turningOn && !httpx.RequireReauth(w, r) {
+		return
 	}
 	// An app's admins link and unlink only groups they own: a link tells the app who is in the group.
 	if via != "admin" {
@@ -187,7 +221,7 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	switch err := db.SetAppAccess(id, req.AccessRule, req.GroupIDs); {
+	switch err := db.SetAppAccess(id, req.AccessRule, req.GroupIDs, req.MachineAPI, req.MemberDetails); {
 	case errors.Is(err, sql.ErrNoRows):
 		httpx.Error(w, http.StatusNotFound, "App not found")
 		return
@@ -198,14 +232,9 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, "Failed to update the app")
 		return
 	}
-	if req.MachineAPI != nil {
-		if err := db.SetMachineAccess(id, *req.MachineAPI); err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Failed to update the app")
-			return
-		}
-	}
 	db.Audit("app.access_changed", httpx.AccountID(r), id, httpx.ClientIP(r),
-		map[string]any{"access_rule": req.AccessRule, "groups": req.GroupIDs, "machine_api": req.MachineAPI, "via": via})
+		map[string]any{"access_rule": req.AccessRule, "groups": req.GroupIDs, "machine_api": req.MachineAPI,
+			"member_details": req.MemberDetails, "via": via})
 	app, err := db.GetApp(id)
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "Failed to load the app")
@@ -267,28 +296,9 @@ func appAccess(w http.ResponseWriter, r *http.Request) (app db.App, via string, 
 		appFail(w, err)
 		return db.App{}, "", false
 	}
-	admin, err := db.IsAdmin(httpx.AccountID(r))
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-		return db.App{}, "", false
-	}
-	via = "admin"
-	if !admin {
-		ownerKey, owns, err := db.AppAdminVia(httpx.AccountID(r), app.ID)
-		if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-			return db.App{}, "", false
-		}
-		if !owns {
-			httpx.Error(w, http.StatusForbidden, "Only administrators and the app's admins may do this")
-			return db.App{}, "", false
-		}
-		via = "owner:" + ownerKey
-	}
-	if !httpx.RequireMFASession(w, r) {
-		return db.App{}, "", false
-	}
-	return app, via, true
+	via, ok = delegated(w, r, func(account string) (string, bool, error) { return db.AppAdminVia(account, app.ID) },
+		"Only administrators and the app's admins may do this")
+	return app, via, ok
 }
 
 // validOwnerGroup checks an app's owner group: "" (none) or an existing group that new accounts do not join
@@ -312,25 +322,7 @@ func validOwnerGroup(w http.ResponseWriter, id string) bool {
 
 // listApps returns every app to an administrator, and to anyone else the apps they are an admin of.
 func listApps(w http.ResponseWriter, r *http.Request) {
-	admin, err := db.IsAdmin(httpx.AccountID(r))
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-		return
-	}
-	var apps []db.App
-	if admin {
-		if !httpx.RequireMFASession(w, r) {
-			return
-		}
-		apps, err = db.GetApps()
-	} else {
-		apps, err = db.AppsAdministeredBy(httpx.AccountID(r))
-	}
-	if err != nil {
-		appFail(w, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, list(apps))
+	listDelegated(w, r, db.GetApps, db.AppsAdministeredBy, appFail)
 }
 
 // getApp returns the app, with the names of its linked groups (an app admin cannot list every group).
@@ -354,63 +346,15 @@ func getApp(w http.ResponseWriter, r *http.Request) {
 // client type never change; access has its own route.
 func updateApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		PrettyName             *string   `json:"pretty_name"`
-		Description            *string   `json:"description"`
-		LogoURL                *string   `json:"logo_url"`
-		HomepageURL            *string   `json:"homepage_url"`
-		RedirectURIs           *[]string `json:"redirect_uris"`
-		PostLogoutRedirectURIs *[]string `json:"post_logout_redirect_uris"`
-		BackchannelLogoutURIs  *[]string `json:"backchannel_logout_uris"`
-		RefreshMode            *string   `json:"refresh_mode"`
-		IsFirstParty           *bool     `json:"is_first_party"`
-		AccessTokenTTLSeconds  *int      `json:"access_token_ttl_seconds"`
-		Scopes                 *[]string `json:"scopes"`
-		Enabled                *bool     `json:"enabled"`
-		RequireMFA             *bool     `json:"require_mfa"`
-		SigningAlg             *string   `json:"signing_alg"`
-		OwnerGroupID           *string   `json:"owner_group_id"` // "" removes it; Guardian admins only
+		appSettings
+		Enabled *bool `json:"enabled"`
 	}
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	val := func(p *string) string {
-		if p == nil {
-			return ""
-		}
-		return *p
-	}
-	vals := func(p *[]string) []string {
-		if p == nil {
-			return nil
-		}
-		return *p
-	}
-	switch {
-	case req.PrettyName != nil && (*req.PrettyName == "" || len(*req.PrettyName) > 128):
-		httpx.Error(w, http.StatusBadRequest, "pretty_name must be 1-128 characters")
-		return
-	case req.Description != nil && len(*req.Description) > 1024:
-		httpx.Error(w, http.StatusBadRequest, "description may be up to 1024 characters")
-		return
-	case req.RedirectURIs != nil && len(*req.RedirectURIs) == 0:
-		httpx.Error(w, http.StatusBadRequest, "At least one redirect URI is required")
-		return
-	case req.AccessTokenTTLSeconds != nil && !validTTL(*req.AccessTokenTTLSeconds):
-		httpx.Error(w, http.StatusBadRequest, ttlRule)
-		return
-	case req.Scopes != nil && !slices.Contains(*req.Scopes, "openid"):
-		httpx.Error(w, http.StatusBadRequest, "scopes must include openid")
-		return
-	case req.SigningAlg != nil && !validSigningAlg(*req.SigningAlg):
-		httpx.Error(w, http.StatusBadRequest, signingAlgRule)
-		return
-	case req.RefreshMode != nil && !validPublicRefreshMode(*req.RefreshMode):
-		httpx.Error(w, http.StatusBadRequest, refreshModeRule)
-		return
-	}
-	// Private-use schemes are checked again once the app's type is known.
-	if msg := checkURIs(true, vals(req.RedirectURIs), vals(req.PostLogoutRedirectURIs), vals(req.BackchannelLogoutURIs),
-		val(req.LogoURL), val(req.HomepageURL)); msg != "" {
+	// Checked before the app is read, as for an app without a secret (the more lenient rules), and again
+	// below once its type is known.
+	if msg := req.problem(true, false); msg != "" {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -419,11 +363,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if current.ClientType != "public" {
-		if req.RefreshMode != nil && *req.RefreshMode != current.RefreshMode {
-			httpx.Error(w, http.StatusBadRequest, refreshModeRule)
-			return
-		}
-		if msg := checkURIs(false, vals(req.RedirectURIs), vals(req.PostLogoutRedirectURIs), nil, "", ""); msg != "" {
+		if msg := req.problem(false, false); msg != "" {
 			httpx.Error(w, http.StatusBadRequest, msg)
 			return
 		}
@@ -461,17 +401,11 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	if anySensitive && !httpx.RequireReauth(w, r) {
 		return
 	}
-	if req.OwnerGroupID != nil {
-		if via != "admin" {
-			httpx.Error(w, http.StatusForbidden, "Only administrators choose an app's admins")
-			return
-		}
-		if !validOwnerGroup(w, *req.OwnerGroupID) {
-			return
-		}
+	if req.OwnerGroupID != nil && !validOwnerGroup(w, *req.OwnerGroupID) {
+		return
 	}
 	app, err := db.UpdateApp(current.ID, db.AppUpdate{
-		PrettyName: req.PrettyName, Description: req.Description, LogoURL: req.LogoURL, HomepageURL: req.HomepageURL,
+		PrettyName: req.PrettyName, Description: req.Description, HomepageURL: req.HomepageURL,
 		BackchannelLogoutURIs: req.BackchannelLogoutURIs, RefreshMode: req.RefreshMode, RedirectURIs: req.RedirectURIs,
 		PostLogoutRedirectURIs: req.PostLogoutRedirectURIs, Scopes: req.Scopes,
 		IsFirstParty: req.IsFirstParty, Enabled: req.Enabled, AccessTokenTTL: req.AccessTokenTTLSeconds,
@@ -568,7 +502,7 @@ func validPublicRefreshMode(m string) bool { return m == "rotating" || m == "non
 
 // checkURIs returns what is wrong with an app's URIs, or "". Empty optional URIs are fine. native allows
 // redirect and post-logout URIs with a private-use scheme (RFC 8252), for apps without a secret.
-func checkURIs(native bool, redirect, postLogout, backchannel []string, logo, homepage string) string {
+func checkURIs(native bool, redirect, postLogout, backchannel []string, homepage string) string {
 	if len(backchannel) > maxBackchannelURIs {
 		return "An app may have up to 10 back-channel logout URIs"
 	}
@@ -580,7 +514,7 @@ func checkURIs(native bool, redirect, postLogout, backchannel []string, logo, ho
 			return "Invalid URI (must be https, or http on localhost, without a fragment; private-use schemes are for apps without a secret): " + u
 		}
 	}
-	for _, u := range append(append([]string{}, backchannel...), logo, homepage) {
+	for _, u := range append(append([]string{}, backchannel...), homepage) {
 		if u != "" && (len(u) > 2048 || !httpx.ValidRedirectURI(u)) {
 			return "Invalid URI (must be https, or http on localhost, without a fragment): " + u
 		}

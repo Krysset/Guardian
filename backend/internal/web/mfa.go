@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"guardian/internal/logout"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"rsc.io/qr"
@@ -116,13 +116,12 @@ func readMFAFlow(r *http.Request) (mfaFlow, bool) {
 // mfaAfterPassword decides what follows a correct password: the second factor if the account has one,
 // the setup if it must have one, or nothing ("") to sign in straight away.
 func mfaAfterPassword(accountID string) (next, reason string, err error) {
-	has, err := db.HasSecondFactor(accountID)
-	if err != nil || has {
+	has, reason, err := db.SecondFactorNeeds(accountID)
+	switch {
+	case err != nil || has:
 		return "challenge", "", err
-	}
-	reason, err = db.MFARequirement(accountID)
-	if err != nil || reason == "" {
-		return "", "", err
+	case reason == "":
+		return "", "", nil
 	}
 	return "setup", reason, nil
 }
@@ -400,7 +399,9 @@ func KeyName(name string) (string, bool) {
 	if name == "" {
 		return "Security key", true
 	}
-	return name, utf8.RuneCountInString(name) <= 64 && !strings.ContainsFunc(name, unicode.IsControl)
+	// No control or invisible formatting characters (a direction override could disguise the name where it
+	// is shown, the audit log included).
+	return name, utf8.RuneCountInString(name) <= 64 && mail.PlainText(name) == name
 }
 
 // NewRecoveryCodeSet makes new recovery codes to show; they replace the old ones only when one is typed
@@ -603,26 +604,14 @@ func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, metho
 	// The browser already has a session. The same account signing in again ("Sign in again" for an app)
 	// renews it: the fresh sign-in time and methods, and its apps stay signed in. A different account
 	// replaces it: the old one ends, with its apps told, instead of living on unseen with its refresh tokens.
-	if old, ok := httpx.SessionFromRequest(r); ok {
-		if old.AccountID == acct.ID {
-			if err := httpx.RenewSession(w, old, amr...); err != nil {
-				slog.Error("failed to renew a session", "error", err)
-				Error(w, ServerError)
-				return
-			}
-			loginsTotal.WithLabelValues(method).Inc()
-			db.TouchLogin(acct.ID)
-			db.Audit("login.success", acct.ID, "", httpx.ClientIP(r), detail)
-			if acct.MustChangePassword {
-				returnTo = MustChangePasswordURL(returnTo)
-			}
-			http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
-			return
-		}
-		endSession(r, old, "replaced")
+	var err error
+	if old, ok := httpx.SessionFromRequest(r); ok && old.AccountID == acct.ID {
+		err = httpx.RenewSession(w, old, amr...)
+	} else {
+		_, err = startReplacingSession(w, r, acct.ID, amr...)
 	}
-	if _, err := httpx.StartSession(w, r, acct.ID, amr...); err != nil {
-		slog.Error("failed to start a session", "error", err)
+	if err != nil {
+		slog.Error("failed to start or renew a session", "error", err)
 		Error(w, ServerError)
 		return
 	}
@@ -630,10 +619,19 @@ func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, metho
 	db.TouchLogin(acct.ID)
 	db.Audit("login.success", acct.ID, "", httpx.ClientIP(r), detail)
 	if acct.MustChangePassword {
-		http.Redirect(w, r, MustChangePasswordURL(returnTo), http.StatusSeeOther)
-		return
+		returnTo = MustChangePasswordURL(returnTo)
 	}
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
+}
+
+// startReplacingSession starts a session for accountID in this browser. A session the browser already has
+// ends first, with its apps told, instead of living on unseen with its refresh tokens when the cookie is
+// replaced: every new session goes through here (sign-in, sign-up, a sign-up's confirmation link).
+func startReplacingSession(w http.ResponseWriter, r *http.Request, accountID string, amr ...string) (db.Session, error) {
+	if old, ok := httpx.SessionFromRequest(r); ok {
+		endSession(r, old, "replaced")
+	}
+	return httpx.StartSession(w, r, accountID, amr...)
 }
 
 // mfaCancel is "Sign out" on the two-factor pages: it drops the waiting sign-in, and ends the session of
@@ -672,29 +670,65 @@ func setupAccount(r *http.Request) (mfaFlow, db.Account, bool) {
 // starts from a session, which may be old or someone else's browser). Wrong passwords count against the
 // same limit as confirming it's you in the management UI. It returns the error to show, or "".
 func confirmPassword(accountID, password string) string {
-	key := "reauth:account:" + accountID
-	n, err := db.RateLimitHit(key, ReauthWindow)
-	if err != nil {
+	switch err := CountReauthAttempt(accountID); {
+	case errors.Is(err, ErrTooManyAttempts):
+		return "Too many wrong passwords. Try again in 15 minutes."
+	case err != nil:
 		return "Something went wrong. Try again."
 	}
-	if n > ReauthLimit {
-		httpx.CountRefused("reauth")
-		return "Too many wrong passwords. Try again in 15 minutes."
-	}
-	hash, err := db.GetPasswordHash(accountID)
-	if err != nil || hash == "" || len(password) > 1024 || !auth.VerifyPassword(password, hash) {
+	switch ok, err := ReauthPasswordOK(accountID, password); {
+	case errors.Is(err, ErrBusy):
+		httpx.CountRefused("busy")
+		return "Too many people are signing in right now. Try again in a moment."
+	case err != nil || !ok:
 		return "That password is wrong."
 	}
-	db.RateLimitReset(key, ReauthWindow)
+	ReauthSucceeded(accountID)
 	return ""
 }
 
-// ReauthWindow and ReauthLimit limit wrong passwords when confirming it's you: ReauthLimit per account in
-// ReauthWindow.
+// Confirming it's you (in the management UI, POST /me/reauth, or on the two-factor setup page) is limited to
+// ReauthLimit attempts per account in ReauthWindow, whichever way it is done. The account is already signed
+// in, so this only slows down someone guessing at an unattended screen.
 const (
 	ReauthWindow = 15 * time.Minute
 	ReauthLimit  = 5
 )
+
+func reauthKey(accountID string) string { return "reauth:account:" + accountID }
+
+// CountReauthAttempt counts an attempt to confirm it's you before it is checked, so attempts sent together
+// cannot all slip under the limit. ErrTooManyAttempts: over the limit, and the attempt is not to be checked.
+func CountReauthAttempt(accountID string) error {
+	n, err := db.RateLimitHit(reauthKey(accountID), ReauthWindow)
+	if err != nil {
+		return err
+	}
+	if n > ReauthLimit {
+		httpx.CountRefused("reauth")
+		return ErrTooManyAttempts
+	}
+	return nil
+}
+
+// ReauthPasswordOK checks the account's password, after CountReauthAttempt. ErrBusy: the password hasher is
+// full, so nothing was checked and the attempt is given back.
+func ReauthPasswordOK(accountID, password string) (bool, error) {
+	hash, err := db.GetPasswordHash(accountID)
+	if err != nil {
+		return false, err
+	}
+	if auth.Busy() {
+		db.RateLimitRefund(reauthKey(accountID), ReauthWindow)
+		return false, ErrBusy
+	}
+	return hash != "" && len(password) <= 1024 && auth.VerifyPassword(password, hash), nil
+}
+
+// ReauthSucceeded forgets the account's failed attempts once it has confirmed it's you.
+func ReauthSucceeded(accountID string) {
+	db.RateLimitReset(reauthKey(accountID), ReauthWindow)
+}
 
 // renderSetup shows S15: the authenticator app (a QR code), or a security key (?method=key).
 func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Account, key bool, page Page, status int) {
@@ -816,15 +850,11 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 
 // endSession ends a session and tells its apps (back-channel logout). from says why, for the audit log.
 func endSession(r *http.Request, sess db.Session, from string) {
-	targets, err := db.RevokeSession(sess.ID)
+	notices, err := db.RevokeSession(sess.ID)
 	if err != nil {
 		slog.Error("failed to end a session", "error", err)
 		return
 	}
-	notices := make([]db.LogoutNotice, len(targets))
-	for i, t := range targets {
-		notices[i] = db.LogoutNotice{LogoutTarget: t, AccountID: sess.AccountID, SessionID: sess.ID}
-	}
-	SendLogoutNotices(notices)
+	logout.Send(notices)
 	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"from": from})
 }

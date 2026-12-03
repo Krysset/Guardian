@@ -79,8 +79,8 @@ func notify(acct db.Account, kind, title, link string, compose func() mail.Messa
 // SummaryInterval is how often the daily summaries are checked for.
 var SummaryInterval = 10 * time.Minute
 
-// StartSummaries sends the daily summaries until ctx ends. Every replica runs it; each summary goes out
-// once (db.TakeSummary).
+// StartSummaries sends the daily summaries until ctx ends. Every replica runs it, but each round runs on
+// one replica only (db.RunAlone); each summary goes out once anyway (db.TakeSummary).
 func StartSummaries(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(SummaryInterval)
@@ -90,7 +90,7 @@ func StartSummaries(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				SendDueSummaries(time.Now())
+				db.RunAlone(ctx, db.SummariesLock, func() { SendDueSummaries(time.Now()) })
 			}
 		}
 	}()

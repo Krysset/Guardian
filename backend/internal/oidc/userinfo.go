@@ -13,8 +13,10 @@ import (
 )
 
 // userinfo returns the user's claims for a valid access token. Unlike an app, which checks the token's
-// signature and expiry by itself, Guardian also checks live data here: the session must still be alive
-// and the account active. So this is also where an app can ask "is this user still signed in?".
+// signature and expiry by itself, Guardian also checks live data here, as at every refresh: the session
+// must still be alive, the account active, the app's access rule met, two-factor passed if the app requires
+// it, and the scopes are narrowed to what the app still has and, unless it is first-party, what the person
+// still agrees to. So this is also where an app can ask "is this user still signed in, and still allowed?".
 func userinfo(w http.ResponseWriter, r *http.Request) {
 	unauthorized := func() {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
@@ -35,32 +37,24 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 	clientID, _ := claims["client_id"].(string)
 	scope, _ := claims["scope"].(string)
 
-	sess, err := db.GetLiveSession(sid, httpx.SessionIdleTimeout)
-	if err != nil || sess.AccountID != sub {
-		unauthorized()
-		return
-	}
-	acct, err := db.GetAccount(sub)
-	if err != nil || acct.Status != "active" {
-		unauthorized()
-		return
-	}
 	app, err := db.GetAppByClientID(clientID)
 	if err != nil || !app.Enabled {
 		unauthorized()
 		return
 	}
+	g, scopes, reason, err := liveAccess(app, sub, sid, strings.Fields(scope))
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+		return
+	}
+	if reason != "" {
+		unauthorized()
+		return
+	}
 	corsForApp(w, r, app)
-	scopes := strings.Fields(scope)
-	names, _ := db.GetScopeClaims(scopes)
-	out := BuildClaims(acct, names)
+	out := BuildClaims(g.Account, db.ScopeClaims(scopes))
 	if slices.Contains(scopes, "groups") {
-		groups, err := db.AccountAppGroups(acct.ID, app.ID)
-		if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-			return
-		}
-		out["groups"] = groups // as they are now, not as they were when the token was issued
+		out["groups"] = g.Groups // as they are now, not as they were when the token was issued
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, out)

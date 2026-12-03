@@ -151,6 +151,26 @@ func PasswordChanged(to string, when time.Time, zone string) Message {
 	}.message(to)
 }
 
+// PasswordRemoved is E12, sent when the account removes its password to sign in with passkeys only.
+func PasswordRemoved(to string, when time.Time, zone string) Message {
+	return email{
+		Subject: "Your password was removed",
+		Lines:   []string{"The password of your Guardian account was removed. From now on it signs in with a passkey."},
+		Facts:   []fact{{"When", When(when, zone)}},
+		NotMe:   "Ask your administrator for a temporary password, and tell them.",
+	}.message(to)
+}
+
+// PasskeyRecovered is E13, sent when a reset link added a passkey to an account without a password.
+func PasskeyRecovered(to string, when time.Time, zone string) Message {
+	return email{
+		Subject: "A passkey was added with a reset link",
+		Lines:   []string{"A passkey was added to your Guardian account with a password reset link, and its other sessions were signed out."},
+		Facts:   []fact{{"When", When(when, zone)}},
+		NotMe:   "Ask your administrator to set a temporary password and reset your two-factor, and tell them.",
+	}.message(to)
+}
+
 // EmailChanging is E5, sent to the old address when the account asks to move to a new one.
 func EmailChanging(to, newAddress string, when time.Time, zone string) Message {
 	return email{
@@ -187,18 +207,22 @@ func TwoFactorReset(to, reason string, when time.Time, zone string) Message {
 	}.message(to)
 }
 
-// GroupRequested is E7, sent to the people who decide when someone asks to join a group. who and message
-// are written by the person asking, so they lose control and direction-changing characters and the message
-// is shown in quotes as theirs: Guardian's sender must not lend them its voice.
-func GroupRequested(to, who, group, message, link, settings string, when time.Time, zone string) Message {
-	who = PlainText(who)
-	facts := []fact{{"Who", who}, {"Group", group}, {"When", When(when, zone)}}
+// GroupRequested is E7, sent to the people who decide when someone asks to join a group. The display name
+// and the message are written by the person asking, so the subject and first line name them only by
+// username (letters, digits and . _ -), and the display name and message appear quoted, as theirs, without
+// control or direction-changing characters: Guardian's sender must not lend them its voice.
+func GroupRequested(to, username, displayName, group, message, link, settings string, when time.Time, zone string) Message {
+	facts := []fact{{"Who", username}}
+	if displayName = PlainText(displayName); displayName != "" {
+		facts = append(facts, fact{"Their display name", "“" + displayName + "”"})
+	}
+	facts = append(facts, fact{"Group", group}, fact{"When", When(when, zone)})
 	if message = PlainText(message); message != "" {
 		facts = append(facts, fact{"Their message (their words, not Guardian's)", "“" + message + "”"})
 	}
 	return email{
-		Subject: who + " asks to join " + group,
-		Lines:   []string{who + " asks to join the group " + group + " in Guardian. You can approve or deny the request."},
+		Subject: username + " asks to join " + group,
+		Lines:   []string{username + " asks to join the group " + group + " in Guardian. You can approve or deny the request."},
 		Button:  &button{"Open the request", link},
 		Facts:   facts,
 		Footer:  "You get this because you decide who may join " + group + ". Choose how you get these under Notifications in your account: " + settings,

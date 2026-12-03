@@ -170,6 +170,20 @@ func options(v any, s *webauthn.SessionData, kind, accountID string) (json.RawMe
 // BeginRegistration starts adding a key to the account. The options go to navigator.credentials.create;
 // the token comes back with its answer. The account's own keys are excluded, so one key is not added twice.
 func BeginRegistration(accountID string) (json.RawMessage, string, error) {
+	return beginRegistration(accountID)
+}
+
+// BeginPasskeyRegistration starts adding a passkey that signs in on its own, with the person verified (a PIN,
+// a fingerprint): for an account without a password, which has nothing else to sign in with (U22).
+func BeginPasskeyRegistration(accountID string) (json.RawMessage, string, error) {
+	return beginRegistration(accountID, webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
+		ResidentKey:        protocol.ResidentKeyRequirementRequired,
+		RequireResidentKey: protocol.ResidentKeyRequired(),
+		UserVerification:   protocol.VerificationRequired,
+	}))
+}
+
+func beginRegistration(accountID string, extra ...webauthn.RegistrationOption) (json.RawMessage, string, error) {
 	if wa == nil {
 		return nil, "", ErrOff
 	}
@@ -181,7 +195,7 @@ func BeginRegistration(accountID string) (json.RawMessage, string, error) {
 	for i, c := range u.creds {
 		exclude[i] = c.Descriptor()
 	}
-	creation, s, err := wa.BeginRegistration(u, webauthn.WithExclusions(exclude))
+	creation, s, err := wa.BeginRegistration(u, append([]webauthn.RegistrationOption{webauthn.WithExclusions(exclude)}, extra...)...)
 	if err != nil {
 		return nil, "", err
 	}

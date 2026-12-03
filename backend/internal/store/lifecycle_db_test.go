@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"slices"
@@ -84,8 +85,9 @@ func TestIdleSessionsEndAndUseKeepsThemAlive(t *testing.T) {
 	acct := testutil.CreateAccount(t, "ivy")
 	sess, cookie := testutil.Session(t, acct.ID)
 
-	// unused for longer than the idle timeout: over, however far away the absolute end is
-	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '61 minutes' WHERE id = $1`, sess.ID)
+	// unused for longer than the idle timeout and the half hour last_seen_at may lag behind: over, however
+	// far away the absolute end is
+	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '91 minutes' WHERE id = $1`, sess.ID)
 	if _, err := db.GetSessionByHash(auth.HashToken(cookie), idle); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("an idle session was accepted: %v", err)
 	}
@@ -107,15 +109,15 @@ func TestSessionLastSeenIsWrittenSparingly(t *testing.T) {
 	sess, cookie := testutil.Session(t, acct.ID)
 	hash := auth.HashToken(cookie)
 
-	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '2 minutes' WHERE id = $1`, sess.ID)
+	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '20 minutes' WHERE id = $1`, sess.ID)
 	if _, err := db.GetSessionByHash(hash, idle); err != nil {
 		t.Fatal(err)
 	}
-	if n := testutil.Count(t, `SELECT count(*) FROM session WHERE id = $1 AND last_seen_at < now() - interval '90 seconds'`, sess.ID); n != 1 {
+	if n := testutil.Count(t, `SELECT count(*) FROM session WHERE id = $1 AND last_seen_at < now() - interval '19 minutes'`, sess.ID); n != 1 {
 		t.Error("last_seen_at was rewritten on a read that happened within the touch interval")
 	}
 
-	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '10 minutes' WHERE id = $1`, sess.ID)
+	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '45 minutes' WHERE id = $1`, sess.ID)
 	if _, err := db.GetLiveSession(sess.ID, idle); err != nil {
 		t.Fatal(err)
 	}
@@ -289,17 +291,17 @@ func TestRevokingARefreshToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// another app cannot revoke it
-	if ok, err := db.RevokeRefreshToken(h, other.ID); err != nil || ok {
+	if ok, err := db.RevokeRefreshToken("r1", h, other.ID, testRefreshKeys); err != nil || ok {
 		t.Errorf("revoked by another app: %v, %v", ok, err)
 	}
-	if ok, err := db.RevokeRefreshToken(h, app.ID); err != nil || !ok {
+	if ok, err := db.RevokeRefreshToken("r1", h, app.ID, testRefreshKeys); err != nil || !ok {
 		t.Fatalf("revoke: %v, %v", ok, err)
 	}
 	if _, err := db.GetRefreshToken(h, app.ID); !errors.Is(err, db.ErrInvalidGrant) {
 		t.Errorf("a revoked token still works: %v", err)
 	}
 	// revoking twice reports that nothing changed
-	if ok, err := db.RevokeRefreshToken(h, app.ID); err != nil || ok {
+	if ok, err := db.RevokeRefreshToken("r1", h, app.ID, testRefreshKeys); err != nil || ok {
 		t.Errorf("second revoke: %v, %v", ok, err)
 	}
 	// the session itself is untouched: revoking one app's token does not sign the user out elsewhere
@@ -415,16 +417,21 @@ func TestUsernamesAndEmailsAreUniqueCaseInsensitively(t *testing.T) {
 	}
 
 	b := testutil.CreateAccount(t, "bob")
-	if _, err := db.UpdateProfile(db.Account{ID: a.ID, Email: "Shared@Example.com"}); err != nil {
+	update := func(id string, u db.AccountUpdate) error {
+		_, _, err := db.UpdateAccount(id, u)
+		return err
+	}
+	shared, sharedOther, alice, robert := "Shared@Example.com", "shared@example.com", "ALICE", "robert"
+	if err := update(a.ID, db.AccountUpdate{Email: &shared}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpdateProfile(db.Account{ID: b.ID, Email: "shared@example.com"}); !db.IsUniqueViolation(err) {
+	if err := update(b.ID, db.AccountUpdate{Email: &sharedOther}); !db.IsUniqueViolation(err) {
 		t.Errorf("emails differing only in case: %v", err)
 	}
-	if err := db.UpdateUsername(b.ID, "ALICE"); !db.IsUniqueViolation(err) {
+	if err := update(b.ID, db.AccountUpdate{Username: &alice}); !db.IsUniqueViolation(err) {
 		t.Errorf("rename onto an existing username: %v", err)
 	}
-	if err := db.UpdateUsername(b.ID, "robert"); err != nil {
+	if err := update(b.ID, db.AccountUpdate{Username: &robert}); err != nil {
 		t.Errorf("valid rename: %v", err)
 	}
 	if _, err := db.GetAccount("not-a-uuid"); !errors.Is(err, sql.ErrNoRows) {
@@ -432,25 +439,24 @@ func TestUsernamesAndEmailsAreUniqueCaseInsensitively(t *testing.T) {
 	}
 }
 
+// An account's address is always a confirmed one (a new address waits in its confirmation link), so it is
+// verified exactly when it is there; and a change leaves the fields it does not name alone.
+//
 // Covers: U9
-func TestChangingEmailClearsItsVerification(t *testing.T) {
+func TestAnAddressIsAlwaysAConfirmedOne(t *testing.T) {
 	testutil.Reset(t)
 	a := testutil.CreateAccount(t, "cara")
-	if _, err := db.UpdateProfile(db.Account{ID: a.ID, Email: "cara@example.com", DisplayName: "Cara"}); err != nil {
-		t.Fatal(err)
+	email, name, renamed, empty := "cara@example.com", "Cara", "Cara C", ""
+	set, _, err := db.UpdateAccount(a.ID, db.AccountUpdate{Email: &email, DisplayName: &name})
+	if err != nil || !set.EmailVerified || set.Email != email {
+		t.Fatalf("an address set: %+v, %v", set, err)
 	}
-	testutil.Exec(t, `UPDATE account SET email_verified_at = now() WHERE id = $1`, a.ID)
-
-	same, err := db.UpdateProfile(db.Account{ID: a.ID, Email: "cara@example.com", DisplayName: "Cara C"})
-	if err != nil || !same.EmailVerified || same.DisplayName != "Cara C" {
-		t.Fatalf("unchanged email must stay verified: %+v, %v", same, err)
+	kept, _, err := db.UpdateAccount(a.ID, db.AccountUpdate{DisplayName: &renamed})
+	if err != nil || kept.Email != email || !kept.EmailVerified || kept.DisplayName != renamed {
+		t.Fatalf("a change that does not name the address must keep it: %+v, %v", kept, err)
 	}
-	changed, err := db.UpdateProfile(db.Account{ID: a.ID, Email: "new@example.com"})
-	if err != nil || changed.EmailVerified {
-		t.Fatalf("a new email must not inherit verification: %+v, %v", changed, err)
-	}
-	cleared, err := db.UpdateProfile(db.Account{ID: a.ID})
-	if err != nil || cleared.Email != "" || cleared.DisplayName != "" {
+	cleared, _, err := db.UpdateAccount(a.ID, db.AccountUpdate{Email: &empty, DisplayName: &empty})
+	if err != nil || cleared.Email != "" || cleared.EmailVerified || cleared.DisplayName != "" {
 		t.Fatalf("empty values must clear the fields: %+v, %v", cleared, err)
 	}
 }
@@ -532,27 +538,28 @@ func TestAppRegistrationDefaults(t *testing.T) {
 	if len(app.Scopes) != 2 || app.Scopes[0] != "email" || app.Scopes[1] != "openid" {
 		t.Errorf("scopes = %v (unknown scopes must be ignored)", app.Scopes)
 	}
-	if app.AccessTokenTTL != 300 || !app.RequirePKCE || !app.Enabled || app.IsFirstParty {
+	if app.AccessTokenTTL != 300 || !app.Enabled || app.IsFirstParty || app.MachineAPI {
 		t.Errorf("unexpected defaults: %+v", app)
 	}
-	if app.TokenEndpointAuthMethod != "client_secret_basic" || len(app.GrantTypes) != 2 || app.RefreshMode != "stable" {
-		t.Errorf("auth method / grants / refresh mode: %+v", app)
+	if !app.AllowsGrant("authorization_code") || !app.AllowsGrant("refresh_token") || app.AllowsGrant("client_credentials") ||
+		app.AllowsGrant("password") || app.RefreshMode != "stable" {
+		t.Errorf("grants / refresh mode: %+v", app)
 	}
 	custom, _ := testutil.CreateApp(t, "slow", testutil.AppOptions{TTLSeconds: 3600})
 	if custom.AccessTokenTTL != 3600 {
 		t.Errorf("custom ttl = %d", custom.AccessTokenTTL)
 	}
 	pub, pubSecret := testutil.CreateApp(t, "spa", testutil.AppOptions{Public: true})
-	if pubSecret != "" || pub.ClientType != "public" || pub.TokenEndpointAuthMethod != "none" {
+	if pubSecret != "" || pub.ClientType != "public" {
 		t.Errorf("public app: %+v", pub)
 	}
 	// an app without a secret rotates its refresh tokens, unless it asks for none
-	if pub.RefreshMode != "rotating" || !slices.Equal(pub.GrantTypes, []string{"authorization_code", "refresh_token"}) {
-		t.Errorf("public app refresh: mode %q, grants %v", pub.RefreshMode, pub.GrantTypes)
+	if pub.RefreshMode != "rotating" || !pub.AllowsGrant("refresh_token") {
+		t.Errorf("public app refresh: mode %q", pub.RefreshMode)
 	}
 	bare, _ := testutil.CreateApp(t, "kiosk", testutil.AppOptions{Public: true, RefreshMode: "none"})
-	if bare.RefreshMode != "none" || !slices.Equal(bare.GrantTypes, []string{"authorization_code"}) {
-		t.Errorf("public app without refresh: mode %q, grants %v", bare.RefreshMode, bare.GrantTypes)
+	if bare.RefreshMode != "none" || bare.AllowsGrant("refresh_token") || !bare.AllowsGrant("authorization_code") {
+		t.Errorf("public app without refresh: mode %q", bare.RefreshMode)
 	}
 	// an app with a secret always keeps stable tokens, whatever writes the row
 	if _, err := db.GetDatabaseConnection().Exec(`UPDATE app SET refresh_mode = 'rotating' WHERE id = $1`, app.ID); err == nil {
@@ -613,10 +620,6 @@ func TestClientAuthenticationByHashedSecret(t *testing.T) {
 	if _, err := db.GetAppByClientIDAndSecret(app.ClientID, auth.HashToken("second")); err != nil {
 		t.Errorf("second secret rejected: %v", err)
 	}
-	testutil.Exec(t, `UPDATE app_secret SET revoked_at = now() WHERE secret_hash = $1`, good)
-	if _, err := db.GetAppByClientIDAndSecret(app.ClientID, good); !errors.Is(err, sql.ErrNoRows) {
-		t.Error("revoked secret accepted")
-	}
 	testutil.Exec(t, `UPDATE app_secret SET expires_at = now() - interval '1 minute' WHERE secret_hash = $1`, auth.HashToken("second"))
 	if _, err := db.GetAppByClientIDAndSecret(app.ClientID, auth.HashToken("second")); !errors.Is(err, sql.ErrNoRows) {
 		t.Error("expired secret accepted")
@@ -656,12 +659,12 @@ func TestConsentAndScopeClaims(t *testing.T) {
 	if got, _ := db.GetConsent(acct.ID, app.ID); len(got) != 1 {
 		t.Errorf("a new decision replaces the old one, got %v", got)
 	}
-	testutil.Exec(t, `UPDATE account_consent SET revoked_at = now()`)
+	testutil.Exec(t, `DELETE FROM account_consent`) // how consent is withdrawn
 	if got, _ := db.GetConsent(acct.ID, app.ID); len(got) != 0 {
-		t.Errorf("revoked consent still returned: %v", got)
+		t.Errorf("withdrawn consent still returned: %v", got)
 	}
 
-	claims, err := db.GetScopeClaims([]string{"openid", "email"})
+	claims, err := db.ScopeClaims([]string{"openid", "email"}), error(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +675,7 @@ func TestConsentAndScopeClaims(t *testing.T) {
 	if !set["sub"] || !set["email"] || !set["email_verified"] || set["name"] || set["phone_number"] {
 		t.Errorf("claims for openid+email = %v", claims)
 	}
-	if none, _ := db.GetScopeClaims([]string{"no-such-scope"}); len(none) != 0 {
+	if none := db.ScopeClaims([]string{"no-such-scope"}); len(none) != 0 {
 		t.Errorf("unknown scope released claims: %v", none)
 	}
 	scopes, _ := db.GetScopes([]string{"email", "openid"})
@@ -686,9 +689,9 @@ func TestConsentAndScopeClaims(t *testing.T) {
 func TestSchemaSeedsAndStructure(t *testing.T) {
 	testutil.Reset(t)
 	checks := map[string]int{
-		`SELECT count(*) FROM scope WHERE app_id IS NULL`:                                     5,
-		`SELECT count(*) FROM app`:                                                            0,
-		`SELECT count(*) FROM user_group`:                                                     1,
+		`SELECT count(*) FROM scope`:      5,
+		`SELECT count(*) FROM app`:        0,
+		`SELECT count(*) FROM user_group`: 1,
 		`SELECT count(*) FROM user_group WHERE key = 'guardian-admins' AND is_system`:         1,
 		`SELECT count(*) FROM account WHERE username = 'admin'`:                               1,
 		`SELECT count(*) FROM group_member`:                                                   1,
@@ -794,21 +797,25 @@ func TestEnsureSigningKeysCreatesExactlyOnePerAlgorithmUnderConcurrency(t *testi
 		}()
 	}
 	wg.Wait()
-	if calls != 2 {
+	if int(calls) != len(db.SigningAlgs) {
 		t.Fatalf("generate ran %d times, want once per algorithm", calls)
 	}
-	if err := db.EnsureSigningKeys(generate); err != nil || calls != 2 {
+	if err := db.EnsureSigningKeys(generate); err != nil || int(calls) != len(db.SigningAlgs) {
 		t.Fatalf("an existing active key must not be replaced (calls=%d, %v)", calls, err)
 	}
 	active, err := db.GetActiveSigningKeys()
-	if err != nil || len(active) != 2 || active[0].KID != "k1-ES256" || active[1].KID != "k1-RS256" {
-		t.Fatalf("active keys = %+v, %v", active, err)
+	var activeKIDs []string
+	for _, k := range active {
+		activeKIDs = append(activeKIDs, k.KID)
+	}
+	if err != nil || strings.Join(activeKIDs, " ") != "k1-ES256 k1-ML-DSA-87 k1-RS256" {
+		t.Fatalf("active keys = %v, %v", activeKIDs, err)
 	}
 
-	testutil.Exec(t, `DELETE FROM signing_key WHERE alg = 'ES256'`)
+	testutil.Exec(t, `DELETE FROM signing_key WHERE alg <> 'RS256'`)
 	testutil.Exec(t, `UPDATE signing_key SET kid = 'k1' WHERE kid = 'k1-RS256'`)
 	testutil.Exec(t, `INSERT INTO signing_key (kid, alg, public_jwk, private_key_encrypted, status) VALUES
-		('k2', 'RS256', '{"kid":"k2"}', 'x', 'retiring'), ('k3', 'RS256', '{"kid":"k3"}', NULL, 'retired'),
+		('k2', 'RS256', '{"kid":"k2"}', NULL, 'retiring'), ('k3', 'RS256', '{"kid":"k3"}', NULL, 'retired'),
 		('k4', 'RS256', '{"kid":"k4"}', 'x', 'pending')`)
 	published, err := db.GetPublishedSigningKeys()
 	if err != nil {
@@ -857,6 +864,12 @@ func TestSigningKeysMoveThroughTheirStages(t *testing.T) {
 	}
 	// 89 days and a bit later, the successor is published, but does not sign yet.
 	testutil.Exec(t, `UPDATE signing_key SET activated_at = now() - interval '89 days 23 hours 1 minute', created_at = now() - interval '90 days'`)
+	// While another replica is moving the keys, this one skips the round.
+	release := holdLock(t, 727275)
+	if steps, err := db.AdvanceSigningKeys(sched, generate); err != nil || len(steps) != 0 || status() != "key1=active" {
+		t.Fatalf("advanced while another replica held the lock: %v %v, %s", steps, err, status())
+	}
+	release()
 	steps, err := db.AdvanceSigningKeys(sched, generate)
 	if err != nil || len(steps) != 1 || steps[0].Event != "signing_key.created" || status() != "key1=active key2=pending" {
 		t.Fatalf("due: %v %v, %s", steps, err, status())
@@ -872,6 +885,9 @@ func TestSigningKeysMoveThroughTheirStages(t *testing.T) {
 		t.Fatalf("activation: %v, %s", steps, status())
 	}
 	k1 := mustKey(t, "key1")
+	if k1.PrivateKeyEncrypted != "" {
+		t.Error("a retiring key keeps its private key; it never signs again")
+	}
 	if d := time.Until(*k1.RetireAt); d < 64*time.Minute || d > 66*time.Minute {
 		t.Errorf("retire_at in %s, want the longest token lifetime (1h) plus 5 minutes", d)
 	}
@@ -892,9 +908,11 @@ func TestSigningKeysMoveThroughTheirStages(t *testing.T) {
 	if err := db.AddPendingSigningKey(k4); !errors.Is(err, db.ErrKeyPending) {
 		t.Errorf("a second pending key: %v", err)
 	}
-	// The emergency path: the new key signs at once; the active and pending ones are retired at once.
+	// The emergency path: the new key signs at once; the active, pending and retiring ones are retired at
+	// once (a leak may have let someone sign with any key apps still accept).
+	testutil.Exec(t, `UPDATE signing_key SET status = 'retiring', retire_at = now() + interval '1 hour' WHERE kid = 'key1'`)
 	retired, err := db.EmergencyRotate(k4)
-	if err != nil || len(retired) != 2 || status() != "key1=retired key2=retired key3=retired key4=active" {
+	if err != nil || len(retired) != 3 || status() != "key1=retired key2=retired key3=retired key4=active" {
 		t.Fatalf("emergency: %v %v, %s", retired, err, status())
 	}
 }
@@ -915,6 +933,7 @@ func TestEachAlgorithmRotatesOnItsOwn(t *testing.T) {
 	testutil.Reset(t)
 	testutil.DeleteSigningKeys()
 	t.Cleanup(testutil.DeleteSigningKeys)
+	onlyAlgorithms(t, "RS256", "ES256") // two are enough to show they are independent
 	n := 0
 	generate := func(alg string) (db.SigningKey, error) {
 		n++
@@ -952,13 +971,13 @@ func TestEachAlgorithmRotatesOnItsOwn(t *testing.T) {
 	if steps, _ := db.AdvanceSigningKeys(sched, generate); len(steps) != 1 || status() != "RS256-1=active ES256-2=retiring ES256-3=active RS256-4=pending" {
 		t.Fatalf("activation: %v, %s", steps, status())
 	}
-	// The emergency path withdraws the keys of its own algorithm only.
+	// The emergency path withdraws the keys of its own algorithm only, the retiring one included.
 	e, _ := generate("ES256")
 	retired, err := db.EmergencyRotate(e)
-	if err != nil || len(retired) != 1 || retired[0] != "ES256-3" {
+	if err != nil || len(retired) != 2 {
 		t.Fatalf("emergency: %v %v", retired, err)
 	}
-	if got := status(); got != "RS256-1=active ES256-2=retiring ES256-3=retired RS256-4=pending ES256-5=active" {
+	if got := status(); got != "RS256-1=active ES256-2=retired ES256-3=retired RS256-4=pending ES256-5=active" {
 		t.Fatalf("after the emergency: %s", got)
 	}
 }
@@ -989,13 +1008,10 @@ func TestMaintenanceRemovesOnlyOldExpiredRows(t *testing.T) {
 	db.SaveRefreshToken(auth.HashToken("rt-revoked-long-ago"), "", app.ID, acct.ID, live.ID, []string{"openid"})
 	db.SaveRefreshToken(auth.HashToken("rt-live"), "", app.ID, acct.ID, live.ID, []string{"openid"})
 	testutil.Exec(t, `UPDATE refresh_token SET revoked_at = now() - interval '8 days' WHERE token_hash = $1`, auth.HashToken("rt-revoked-long-ago"))
-	// Replaced rotating tokens stay while their session lives, however old, so a late copy is still
-	// recognised; once the session has ended they go.
-	recentSessionToken := auth.HashToken("rt-replaced-of-ended-session")
-	db.SaveRefreshToken(auth.HashToken("rt-replaced-long-ago"), "", app.ID, acct.ID, live.ID, []string{"openid"})
-	db.SaveRefreshToken(recentSessionToken, "", app.ID, acct.ID, recentSession.ID, []string{"openid"})
-	testutil.Exec(t, `UPDATE refresh_token SET replaced_at = now() - interval '20 days' WHERE token_hash IN ($1, $2)`,
-		auth.HashToken("rt-replaced-long-ago"), recentSessionToken)
+	// A rotating sign-in rotated long ago stays while its session lives, so a late copy is still recognised.
+	db.SaveRefreshToken(auth.HashToken("rt-rotated-long-ago"), "", app.ID, acct.ID, live.ID, []string{"openid"})
+	testutil.Exec(t, `UPDATE refresh_token SET rotated_at = now() - interval '20 days' WHERE token_hash = $1`,
+		auth.HashToken("rt-rotated-long-ago"))
 	db.SaveAuthCode(auth.HashToken("old-code"), db.AuthCode{AppID: app.ID, AccountID: acct.ID, RedirectURI: "https://billing.test/callback",
 		Scopes: []string{"openid"}, AuthTime: time.Now()}, -48*time.Hour)
 	testutil.Exec(t, `INSERT INTO rate_limit (key, window_start, hits) VALUES ('old', now() - interval '2 days', 3), ('fresh', now(), 1)`)
@@ -1030,8 +1046,8 @@ func TestMaintenanceRemovesOnlyOldExpiredRows(t *testing.T) {
 	if rt("rt-revoked-long-ago") || !rt("rt-live") {
 		t.Error("refresh tokens were not cleaned correctly")
 	}
-	if !rt("rt-replaced-long-ago") || rt("rt-replaced-of-ended-session") {
-		t.Error("replaced refresh tokens must stay exactly while their session lives")
+	if !rt("rt-rotated-long-ago") {
+		t.Error("a sign-in rotated long ago was removed while its session lives")
 	}
 	if !exists(`SELECT count(*) FROM account WHERE username = 'waiting'`) || exists(`SELECT count(*) FROM account WHERE username = 'abandoned'`) {
 		t.Error("abandoned sign-ups were not removed correctly")
@@ -1226,5 +1242,98 @@ func TestStepUpMovesNoTimes(t *testing.T) {
 	}
 	if time.Since(got.AuthTime) < 50*time.Minute || time.Since(got.ConfirmedAt) < 50*time.Minute || !slices.Contains(got.AMR, "otp") {
 		t.Errorf("after a step-up: auth_time %v, confirmed_at %v, amr %v", got.AuthTime, got.ConfirmedAt, got.AMR)
+	}
+}
+
+// testRefreshKeys seal rotating sign-ins' keys with the test keyring, as the token endpoint does.
+var testRefreshKeys = db.RefreshKeys{Seal: auth.Encrypt, Open: auth.Decrypt}
+
+// A rotating sign-in is one row: each refresh moves it on in place and stores no token. The current token
+// rotates; the one before gives back the same next token within the grace period; any genuine older token
+// (or the one before, after grace) ends the sign-in, however late it comes back; a made-up token, another
+// app's attempt or a token of an ended sign-in is merely refused. Any genuine token revokes the sign-in.
+//
+// Covers: M3
+func TestRotatingRefreshTokensAreOneRowPerSignIn(t *testing.T) {
+	testutil.Reset(t)
+	previous := auth.CurrentKeyring()
+	ring, err := auth.ParseKeyring("k1:" + base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.SetKeyring(ring)
+	t.Cleanup(func() { auth.SetKeyring(previous) })
+	acct := testutil.CreateAccount(t, "rio")
+	app, _ := testutil.CreateApp(t, "mastro", testutil.AppOptions{Public: true})
+	other, _ := testutil.CreateApp(t, "other", testutil.AppOptions{Public: true})
+	sess, _ := testutil.Session(t, acct.ID)
+	const grace = time.Minute
+	rotate := func(token, appID string) (db.Rotation, error) {
+		return db.RotateRefreshToken(token, appID, grace, testRefreshKeys)
+	}
+	t0, err := db.NewRotatingRefresh("", app.ID, acct.ID, sess.ID, []string{"openid"}, testRefreshKeys)
+	if err != nil || !strings.HasPrefix(t0, "rt1.") {
+		t.Fatalf("first token %q: %v", t0, err)
+	}
+	rows := func() int {
+		return testutil.Count(t, `SELECT count(*) FROM refresh_token WHERE account_id = $1`, acct.ID)
+	}
+
+	r1, err := rotate(t0, app.ID)
+	if err != nil || r1.Repeat || r1.Plain == t0 || r1.Token.SessionID != sess.ID {
+		t.Fatalf("first rotation: %+v %v", r1, err)
+	}
+	again, err := rotate(t0, app.ID) // a retry within grace
+	if err != nil || !again.Repeat || again.Plain != r1.Plain {
+		t.Fatalf("a retry within grace: %+v %v", again, err)
+	}
+	r2, err := rotate(r1.Plain, app.ID)
+	if err != nil || r2.Plain == r1.Plain {
+		t.Fatalf("second rotation: %+v %v", r2, err)
+	}
+	if n := rows(); n != 1 {
+		t.Errorf("%d rows after two rotations, want 1", n)
+	}
+
+	// Refused without ending anything: another app, a made-up MAC, a token from the future, garbage.
+	parts := strings.Split(r2.Plain, ".")
+	forged := strings.Join([]string{parts[0], parts[1], "0", strings.Repeat("A", 43)}, ".")
+	future := strings.Join([]string{parts[0], parts[1], "9", parts[3]}, ".")
+	for name, tok := range map[string]string{"forged": forged, "future": future, "garbage": "rt1.x.1.y", "stable-looking": "abc"} {
+		if _, err := rotate(tok, app.ID); !errors.Is(err, db.ErrInvalidGrant) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := rotate(r2.Plain, other.ID); !errors.Is(err, db.ErrInvalidGrant) {
+		t.Errorf("another app's attempt: %v", err)
+	}
+	if _, err := rotate(r2.Plain, app.ID); err != nil {
+		t.Fatalf("the current token stopped working after refused attempts: %v", err)
+	}
+
+	// The first token, weeks later: someone else had a copy. The sign-in ends.
+	testutil.Exec(t, `UPDATE refresh_token SET rotated_at = now() - interval '20 days'`)
+	if rot, err := rotate(t0, app.ID); !errors.Is(err, db.ErrRefreshTokenReused) || rot.Token.AccountID != acct.ID {
+		t.Fatalf("a late copy: %+v %v", rot, err)
+	}
+	if _, err := rotate(r2.Plain, app.ID); !errors.Is(err, db.ErrInvalidGrant) {
+		t.Errorf("the sign-in still works after a reuse: %v", err)
+	}
+
+	// Revoking: another app cannot, a made-up token cannot, any genuine token can.
+	t1, _ := db.NewRotatingRefresh("", app.ID, acct.ID, sess.ID, []string{"openid"}, testRefreshKeys)
+	n1, _ := rotate(t1, app.ID)
+	if ok, err := db.RevokeRefreshToken(t1, auth.HashToken(t1), other.ID, testRefreshKeys); ok || err != nil {
+		t.Errorf("revoked by another app: %v %v", ok, err)
+	}
+	p := strings.Split(t1, ".")
+	if ok, err := db.RevokeRefreshToken(p[0]+"."+p[1]+".0."+strings.Repeat("B", 43), "", app.ID, testRefreshKeys); ok || err != nil {
+		t.Errorf("revoked with a made-up token: %v %v", ok, err)
+	}
+	if ok, err := db.RevokeRefreshToken(t1, auth.HashToken(t1), app.ID, testRefreshKeys); !ok || err != nil {
+		t.Fatalf("revoking with an old genuine token: %v %v", ok, err)
+	}
+	if _, err := rotate(n1.Plain, app.ID); !errors.Is(err, db.ErrInvalidGrant) {
+		t.Errorf("a revoked sign-in still rotates: %v", err)
 	}
 }

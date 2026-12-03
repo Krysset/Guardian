@@ -14,6 +14,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"guardian/internal/api"
+	"guardian/internal/auth"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 	"guardian/internal/testutil"
@@ -373,7 +374,7 @@ func TestE2EAppAccessRuleDecidesWhoMaySignIn(t *testing.T) {
 	}
 
 	// with the "anyone" rule every account may sign in
-	if err := db.SetAppAccess(app.ID, "anyone", []string{team}); err != nil {
+	if err := db.SetAppAccess(app.ID, "anyone", []string{team}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cb := ob.authorizeCallback(params, "outsider"); cb.Query().Get("code") == "" {
@@ -385,18 +386,16 @@ func TestE2EAppAccessRuleDecidesWhoMaySignIn(t *testing.T) {
 func TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens(t *testing.T) {
 	testutil.Reset(t)
 	user := testutil.CreateAccount(t, "alice")
-	if _, err := db.UpdateProfile(db.Account{ID: user.ID, DisplayName: "Alice A", Email: "alice@example.com"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetProfile(t, user.ID, "Alice A", "alice@example.com")
 	a, secA := testutil.CreateApp(t, "appa", testutil.AppOptions{FirstParty: true})
 	bApp, secB := testutil.CreateApp(t, "appb", testutil.AppOptions{FirstParty: true})
 	ga := testutil.Group(t, "a-group", "")
 	gb := testutil.Group(t, "b-group", "")
 	unlinked := testutil.Group(t, "hr-sensitive", "")
-	if err := db.SetAppAccess(a.ID, "anyone", []string{ga}); err != nil {
+	if err := db.SetAppAccess(a.ID, "anyone", []string{ga}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAppAccess(bApp.ID, "anyone", []string{gb}); err != nil {
+	if err := db.SetAppAccess(bApp.ID, "anyone", []string{gb}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range []string{ga, gb, unlinked} {
@@ -538,14 +537,13 @@ func TestE2ESignUpIsOpenButRateLimited(t *testing.T) {
 	testutil.AdminAccount(t, "root")
 	admin := newBrowser(t)
 	admin.mustLogin("root")
-	anon := newBrowser(t)
 	register := func(name string) *http.Response {
-		return anon.postJSON("/api/v1/signup", map[string]any{"username": name, "password": testutil.DefaultPassword})
+		return signUp(t, name, testutil.DefaultPassword)
 	}
 
 	for i := 1; i <= 10; i++ {
 		resp := register(fmt.Sprintf("user%02d", i))
-		wantStatus(t, resp, http.StatusCreated)
+		wantStatus(t, resp, http.StatusSeeOther)
 		drain(resp)
 	}
 	resp := register("user11")
@@ -576,21 +574,14 @@ func TestE2ESignUpIsOpenButRateLimited(t *testing.T) {
 // Covers: V3
 func TestE2ESignUpValidation(t *testing.T) {
 	testutil.Reset(t)
-	anon := newBrowser(t)
 	post := func(user, pw string) *http.Response {
-		return anon.postJSON("/api/v1/signup", map[string]any{"username": user, "password": pw})
+		return signUp(t, user, pw)
 	}
 	ok := post("Alice", testutil.DefaultPassword)
-	wantStatus(t, ok, http.StatusCreated)
-	acct := decodeMap(t, ok)
-	if acct["username"] != "Alice" || acct["status"] != "active" {
-		t.Errorf("created account = %v", acct)
-	}
-	if _, leaked := acct["password"]; leaked {
-		t.Error("the response must never contain password material")
-	}
-	if strings.Contains(fmt.Sprint(acct), "argon2") {
-		t.Error("password hash leaked in the response")
+	wantStatus(t, ok, http.StatusSeeOther)
+	drain(ok)
+	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'Alice' AND status = 'active'`); n != 1 {
+		t.Error("the account was not created as typed, and active")
 	}
 	for name, resp := range map[string]*http.Response{
 		"duplicate, other case": post("ALICE", testutil.DefaultPassword),
@@ -628,7 +619,6 @@ func TestE2ELoginThrottlingAndNoUserEnumeration(t *testing.T) {
 	if !strings.Contains(known, "Wrong username or password.") || !strings.Contains(unknown, "Wrong username or password.") {
 		t.Error("login failure message missing")
 	}
-	carol := testutil.AccountID(t, "carol")
 	for i := 0; i < 3; i++ { // carol now has 4 failures from this address
 		failures("carol")
 	}
@@ -639,7 +629,7 @@ func TestE2ELoginThrottlingAndNoUserEnumeration(t *testing.T) {
 	wantStatus(t, resp, http.StatusTooManyRequests)
 	drain(resp)
 	// Attempts are counted before they are checked, so the refused one counts too.
-	if testutil.Count(t, `SELECT hits FROM rate_limit WHERE key = $1`, "login:account:"+carol+":ip:127.0.0.1") != 6 {
+	if testutil.Count(t, `SELECT hits FROM rate_limit WHERE key = $1`, "login:name:"+auth.KeyedHash("login-name", "carol")+":ip:127.0.0.1") != 6 {
 		t.Error("failed attempts were not counted per account and address")
 	}
 	// ...but not from another address: the account is not locked
@@ -1021,9 +1011,7 @@ func TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers(t *testing.T) {
 		MachineAPI: true, Scopes: []string{"openid", "profile", "groups"}})
 	other, otherSecret := testutil.CreateApp(t, "wiki", testutil.AppOptions{FirstParty: true, GroupIDs: []string{hr}})
 	member := testutil.CreateAccount(t, "member")
-	if _, err := db.UpdateProfile(db.Account{ID: member.ID, DisplayName: "Mem Ber", Email: "member@example.com"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetProfile(t, member.ID, "Mem Ber", "member@example.com")
 	visitor := testutil.CreateAccount(t, "visitor")
 	stranger := testutil.CreateAccount(t, "stranger")
 	testutil.AddMember(t, staff, member.ID)
@@ -1137,9 +1125,6 @@ func TestE2EEveryAPIRouteRefusesWhoMayNotUseIt(t *testing.T) {
 	}
 	for _, r := range routes {
 		method, path := r[0], r[1]
-		if path == "/signup" || path == "/signup/challenge" {
-			continue
-		}
 		resp := anon.sendJSON(method, "/api/v1"+path, map[string]any{})
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("%s %s without a session: %d, want 401", method, path, resp.StatusCode)

@@ -2,31 +2,64 @@ package store
 
 import (
 	"database/sql"
-	"errors"
 	"time"
 )
 
 // What the account area shows a user about their own account: the address waiting for confirmation, their
 // sessions, the apps they use, and their groups. Everything here is scoped to one account.
 
-// PendingEmail returns the newest address waiting for confirmation (not a sign-up's), and when its link
-// expires. "" when there is none.
-func PendingEmail(accountID string) (string, *time.Time, error) {
-	var address string
-	var expires time.Time
-	err := GetDatabaseConnection().QueryRow(
-		`SELECT metadata->>'email', expires_at FROM account_token
-		 WHERE account_id = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now()
-		   AND COALESCE((metadata->>'signup')::boolean, false) = false
-		 ORDER BY created_at DESC LIMIT 1`, accountID, TokenEmailVerify).Scan(&address, &expires)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, nil
+// Me is what GET /me shows the signed-in user, read by MeSummary.
+type Me struct {
+	Account      Account
+	IsAdmin      bool
+	AppAdmin     bool      // an admin of at least one app
+	MFA          MFAStatus // without the security keys: MeSummary adds them
+	MFARequired  string    // why two-factor is required ("" if it is not), as MFARequirement says
+	Pending      string    // the address waiting for confirmation, as PendingEmail says
+	PendingUntil *time.Time
+}
+
+// pendingEmail finds the newest address waiting for confirmation (not a sign-up's); $1 is the account and $2 the token purpose.
+const pendingEmail = `FROM account_token
+	WHERE account_id = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now()
+	  AND COALESCE((metadata->>'signup')::boolean, false) = false
+	ORDER BY created_at DESC LIMIT 1`
+
+// MeSummary reads what GET /me shows in two queries: the account with its roles, two-factor status and
+// pending address, then its security keys. sql.ErrNoRows: the account was deleted.
+func MeSummary(accountID string) (Me, error) {
+	if !IsUUID(accountID) {
+		return Me{}, sql.ErrNoRows
 	}
+	var me Me
+	var owner bool
+	var totpAdded, pendingUntil sql.NullTime
+	var pending sql.NullString
+	acct, err := scanAccount(GetDatabaseConnection().QueryRow(`SELECT `+accountColumns+`, `+roleFlags("$3")+`,
+		(SELECT min(created_at) FROM account_mfa WHERE account_id = $1 AND type = 'totp'),
+		(SELECT count(*) FROM account_mfa WHERE account_id = $1 AND type = 'recovery_code'),
+		(SELECT metadata->>'email' `+pendingEmail+`),
+		(SELECT expires_at `+pendingEmail+`)
+		FROM account WHERE id = $1 AND deleted_at IS NULL`, accountID, TokenEmailVerify, AdminGroupKey),
+		&me.IsAdmin, &owner, &me.AppAdmin, &totpAdded, &me.MFA.RecoveryCodesLeft, &pending, &pendingUntil)
 	if err != nil {
-		return "", nil, err
+		return Me{}, err
 	}
-	expires = expires.UTC()
-	return address, &expires, nil
+	me.Account = acct
+	if totpAdded.Valid {
+		me.MFA.TOTP, me.MFA.TOTPAddedAt = true, &totpAdded.Time
+	}
+	if pending.Valid && pendingUntil.Valid {
+		until := pendingUntil.Time.UTC()
+		me.Pending, me.PendingUntil = pending.String, &until
+	}
+	me.MFARequired = requirementReason(me.IsAdmin, owner, me.AppAdmin)
+	keys, err := ListSecurityKeys(accountID)
+	me.MFA.SecurityKeys = make([]SecurityKey, len(keys))
+	for i, k := range keys {
+		me.MFA.SecurityKeys[i] = k.SecurityKey
+	}
+	return me, err
 }
 
 // CancelPendingEmail voids every confirmation link for a new address, so none of them changes the address
@@ -55,7 +88,7 @@ func RemoveEmail(accountID string) (string, error) {
 	if err := tx.QueryRow(`SELECT email FROM account WHERE id = $1 FOR UPDATE`, accountID).Scan(&old); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE account SET email = NULL, email_verified_at = NULL, updated_at = now() WHERE id = $1`, accountID); err != nil {
+	if _, err := tx.Exec(`UPDATE account SET email = NULL, updated_at = now() WHERE id = $1`, accountID); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE account_token SET used_at = now()
@@ -86,7 +119,7 @@ func ListLiveSessions(accountID string, idleTimeout time.Duration) ([]SessionInf
 		 FROM session
 		 WHERE account_id = $1 AND revoked_at IS NULL AND expires_at > now()
 		   AND last_seen_at > now() - make_interval(secs => $2)
-		 ORDER BY last_seen_at DESC`, accountID, idleTimeout.Seconds())
+		 ORDER BY last_seen_at DESC`, accountID, idleSeconds(idleTimeout))
 	if err != nil {
 		return nil, err
 	}
@@ -118,15 +151,7 @@ func RevokeOwnSession(accountID, sessionID string) ([]LogoutNotice, error) {
 	if owner != accountID {
 		return nil, sql.ErrNoRows
 	}
-	targets, err := RevokeSession(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	notices := make([]LogoutNotice, 0, len(targets))
-	for _, t := range targets {
-		notices = append(notices, LogoutNotice{LogoutTarget: t, AccountID: accountID, SessionID: sessionID})
-	}
-	return notices, nil
+	return RevokeSession(sessionID)
 }
 
 // ConnectedApp is an app the account has signed in to, with what it may see.
@@ -146,11 +171,11 @@ type ConnectedApp struct {
 // first-party app (which asks nobody) the scopes it may ask for.
 func ConnectedApps(accountID string) ([]ConnectedApp, error) {
 	rows, err := GetDatabaseConnection().Query(
-		`SELECT a.id, a.name, a.pretty_name, a.description, COALESCE(a.logo_url, ''), COALESCE(a.homepage_url, ''),
+		`SELECT a.id, a.name, a.pretty_name, a.description, COALESCE('/media/' || a.logo_id, ''), COALESCE(a.homepage_url, ''),
 		        COALESCE(c.scopes, ARRAY(SELECT s.scope_name FROM app_scope s WHERE s.app_id = a.id ORDER BY 1)),
 		        u.first_signed_in_at, u.last_signed_in_at
 		 FROM app_user u JOIN app a ON a.id = u.app_id
-		 LEFT JOIN account_consent c ON c.account_id = u.account_id AND c.app_id = u.app_id AND c.revoked_at IS NULL
+		 LEFT JOIN account_consent c ON c.account_id = u.account_id AND c.app_id = u.app_id
 		 WHERE u.account_id = $1
 		 ORDER BY u.last_signed_in_at DESC`, accountID)
 	if err != nil {

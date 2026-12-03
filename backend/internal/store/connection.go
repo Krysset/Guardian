@@ -9,12 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/jackc/pgx/v5/stdlib" // also registers the "pgx" database/sql driver
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 
 	"guardian/internal/config"
+	"guardian/internal/tlspolicy"
 	"guardian/migrations"
 )
 
@@ -56,9 +58,27 @@ func GetDatabaseConnection() *sql.DB {
 	return database
 }
 
+// openPool opens the pool (without connecting yet), with TLS_POST_QUANTUM's key exchange on every TLS
+// connection to Postgres, the fallbacks of sslmode=prefer or allow included.
+func openPool(cfg config.Database) (*sql.DB, error) {
+	pc, err := pgx.ParseConfig(cfg.DSN())
+	if err != nil {
+		return nil, err
+	}
+	if pc.TLSConfig != nil {
+		tlspolicy.Apply(pc.TLSConfig)
+	}
+	for _, f := range pc.Fallbacks {
+		if f.TLSConfig != nil {
+			tlspolicy.Apply(f.TLSConfig)
+		}
+	}
+	return stdlib.OpenDB(*pc), nil
+}
+
 func connect(ctx context.Context, cfg config.Database) (*sql.DB, error) {
 	for {
-		db, err := sql.Open("pgx", cfg.DSN())
+		db, err := openPool(cfg)
 		if err == nil {
 			err = db.PingContext(ctx)
 		}
@@ -166,4 +186,6 @@ func configurePool(db *sql.DB, maxConns int) {
 	db.SetMaxOpenConns(maxConns)
 	db.SetMaxIdleConns(maxConns)
 	db.SetConnMaxLifetime(30 * time.Minute)
+	// Connections opened for a burst close again once idle, instead of holding a Postgres backend each.
+	db.SetConnMaxIdleTime(5 * time.Minute)
 }

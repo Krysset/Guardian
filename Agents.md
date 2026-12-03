@@ -38,8 +38,10 @@ current: they are the hand-off between sessions.
     between turns, so restart it in each command that needs it), gofmt, Chromium with Playwright for
     screenshots. Node 22 and npm. No network except package registries (since 2026-11-20): npm reaches
     registry.npmjs.org only through the agent proxy, so clear the proxy bypass first:
-    `export NO_PROXY= no_proxy= npm_config_noproxy=`. The preinstalled Go is too old: unpack `.tools/go1.26.11.linux-amd64.tar.gz`
-    (SHA-256 `9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec`) and put its `bin` first on `PATH`.
+    `export NO_PROXY= no_proxy= npm_config_noproxy=`. The preinstalled Go is too old: unpack `.tools/go1.27.4.linux-amd64.built-from-source.tar.gz`
+    (SHA-256 `bb33e23bea0da87733b5f015a84f13a4be781b24905ee93d25f672c30545cf32`; built 2026-12-03 from the
+    golang/go `go1.27.4` tag with Go 1.26, owner approved; it unpacks to `go/`) and put its `bin` first on
+    `PATH`. The repo needs Go 1.27 (`crypto/mldsa`).
   - **Owner's PC shell** (`device_bash`, a Linux VM with the repo at `$HOME/mnt/Guardian`): git, python3, tar,
     gcc. No Go, Postgres, Docker or network.
   - **Docker runs only on the owner's PC.** The owner checks the image, compose and the Grafana flow.
@@ -121,8 +123,10 @@ current: they are the hand-off between sessions.
   `guardian.labels` already hold `app.kubernetes.io/instance`, so `guardian.databaseClient` must not repeat it
   (kubeconform refuses duplicate keys); the scratch `minihelm/check.py` now refuses them too.
 - **Apps without a secret (M3 to M7, 2026-11-21, for Mastro):** `refresh_mode` stable (confidential, enforced
-  by a CHECK) / rotating (public default) / none. `store.RotateRefreshToken` (row lock; `replaced_at`,
-  `successor_sealed` sealed as kind "refresh-successor"; grace by the DB clock; late reuse revokes the family,
+  by a CHECK) / rotating (public default) / none. `store.RotateRefreshToken` (O4: one row per sign-in,
+  tokens `rt1.<id>.<seq>.<HMAC>` under `key_sealed` (keyring AAD `refresh_token.key_sealed:<id>`, in
+  encryptedValues/ReplaceEncryptedValue), row lock, seq/rotated_at; grace by the DB clock; older genuine token
+  revokes the sign-in, made-up = invalid_grant;
   `token.reuse_detected`, reason `refresh_token_reused`); `oidc.RefreshReuseGrace` from `REFRESH_REUSE_GRACE`
   (0 to 5m, chart `config.refreshReuseGrace`). Revoke by family. `httpx.ValidAppRedirectURI(raw, native)` and
   `httpx.RedirectURIMatches` (loopback IP any port). `oidc/cors.go`: discovery/JWKS `*`, token/userinfo/revoke
@@ -144,13 +148,14 @@ current: they are the hand-off between sessions.
   `SafeReturnTo`. e2e helpers `b.confirm(link)` and `b.continueNative(v)` (authorizeCallback presses Continue).
   Batch 3 done: `config.TrustedProxies` (`TRUSTED_PROXY_CIDRS`, chart `trustedProxies`) checked in
   `httpx.ClientIP`; `auth.Busy()` (maxWaitingHashes 32) → 503 in login, `web.ErrBusy` in CreateAccount;
-  `oidc/logout.go` `logoutQueue` + 8 workers, `enqueueLogout`, retries via AfterFunc; `mail` 4 workers,
+  `internal/logout` (`logout.Send`, used by api/web/oidc after commit) `logoutQueue` + 8 workers, `enqueueLogout`, retries via AfterFunc; `mail` 4 workers,
   retries via AfterFunc; `maxParamLen` 512 for state/nonce; `MaxHeaderBytes` 64 KiB; `oidc.CORSCacheFor`
   (0 in e2e).
   Batch 4 done: `session.confirmed_at` (httpx `ctxConfirmedAt`, `RecentlyAuthenticated`) moved by sign-in,
   renewal and `Reauthenticate`; `auth_time` only by sign-in/renewal; `StepUpSession` moves neither.
   `authorization_code.refresh_family` set in `ConsumeAuthCode`; a used code again → `ErrCodeReused` and its
-  family revoked (`token.code_reuse_detected`). `SaveRefreshToken(hash, family, ...)` ("" = own family).
+  family revoked (`token.code_reuse_detected`). `SaveRefreshToken(hash, family, ...)` ("" = own family) for stable,
+  `NewRotatingRefresh(family, ..., keys)` for rotating; the row id is the family.
   `issueTokens(..., newRefreshFamily, refreshToken)` checks require_mfa and `liveScopes` (app scopes ∩
   consent unless first-party; no openid → `consent_withdrawn`). Replaced tokens deleted only once their
   session is revoked or expired. Tests: `e2e/tokens_test.go`; e2e `ageSessions` ages both times.
@@ -170,6 +175,94 @@ current: they are the hand-off between sessions.
   `ErrRequesterUnavailable` (409 requester_unavailable), DeleteAccount withdraws open requests; API router
   sets no-store + nosniff; `mail.PlainText` for names (profile check) and request messages, E7 quotes the
   message. Tests: `e2e/rereview_test.go`. Remaining notes are in ROADMAP section 6.
+- **Fourth review (2026-12-02):** six area reports + two verifications in scratchpad
+  `security-review-4-*.md` (not in the repo). Batch A done: `server.SetMemoryLimit` (cgroup, 75 %, called
+  first in main), lazy `dummyHash`; `httpx.MaxBody` 1 MiB; login: ip counter first, per-address counter on
+  the typed name (`login:name:<KeyedHash>:ip:`), `login-ok:account:` 20/window; api `hashingBusy`; honeypot
+  audit once/address/hour, `authorize.denied` once/account+app/hour, consent audit only when it grows;
+  `recipientAllowed` 3/address/hour (E1/E9/E11); forgot work in a goroutine; logout `startDelivery` (2 per
+  URI) and a token signed per attempt; `ALLOW_INSECURE_ISSUER`. Tests: `e2e/availability_test.go`.
+  Batch B done: api `factorGuard` (mfa_required once the account has a factor, then RequireReauth) on all
+  /me/mfa change routes; web `startReplacingSession` for sign-in, sign-up and confirm; RemoveFactor (last)
+  and RemoveAllTOTP void reset links; resetSubmit peeks the link first and checks the username; restore
+  needs reauth; rightsReauth before the account lookup in add-member; listApps/listGroups need MFA when
+  non-empty for non-admins; `mail.GroupRequested(to, username, displayName, ...)`; KeyName uses PlainText.
+  Tests: `e2e/accounts_test.go`.
+  Batch C done: `activate` wipes the retiring key's private part (CHECK: NULL iff retiring/retired);
+  EmergencyRotate retires retiring too; table `keyring_replica` (not backed up) + `db.ReportPrimaryKey` in
+  MaintainKeys (re-encrypt only when agreed), CLI `keys reencrypt` checks `ReplicaPrimaryKeys`;
+  `CheckKeyring` trial-decrypts one value per id (`Keyring.decrypt`); ParseKeyring errors by entry number.
+  Batch D done: userinfo uses `liveScopes` + access rule + require_mfa; `authRequest.HintSub` (prompt=none
+  and another user → login_required); request/request_uri/response_mode/prompt=none-combo refused;
+  `authorizePost` 303 → GET; discovery fields. Tests: `e2e/oidc_r4_test.go`.
+  Batch E done except AUTHZ1/AUTHZ6 (owner's decision pending): chart `networkPolicy.publicFrom`, Postgres
+  egress [], tmp sizeLimit 64Mi, admin password secretKeyRef optional; `backup.SplitDeletions` for
+  `restore --apply-deletions -`; workflows pinned by SHA (tag in a comment), read-only permissions,
+  persist-credentials false, `.github/dependabot.yml`; UI on nginx stable-alpine; compose 127.0.0.1:3001 and
+  `${KEY_ENCRYPTION_KEYS:-dev}`; INSTALL section 6. Minihelm check.py gained publicFrom/egress checks.
+  AUTHZ1/6 done (owner's choice): `app.member_details` (schema, App.MemberDetails, setAppAccess field, admin
+  only, reauth to turn it or machine_api on); `machineUserJSON` basics (preferred_username, name, groups) for
+  all, full claims if member_details, first-party + `db.HasUsedApp`, or consent; sign-up notice; admin app
+  page "Members' details" switch.
+- **Optimisation review (2026-12-03):** reports in scratchpad `opt-review-{speed,efficiency,refactor}.md`.
+  Owner: do O1, O2, O3, O5 in order; O4 (rotating refresh storage) later; remove POST /api/v1/signup; last_seen
+  written sparingly is fine (built as: touch when older than min(1h, idle/2), idle check against idle + that,
+  `store.touchEvery`/`idleSeconds`; a plain hourly touch would end active sessions under a short idle timeout). O1 done: GetLiveSession by `s.id`; BootstrapAdmin checks AdminPasswordUnset first;
+  store `encryptedValues` + EncryptedValuesNotUnder/OneEncryptedValuePerKey/ValuesPerKeyID; ListAudit UNION
+  ALL arms + audit indexes + BRIN; web `assets` map (versioned CSS urls, ETag/304, gzip); UI precompress +
+  gzip_static; indexes; SetConnMaxIdleTime; Busy on password page; dead code/schema removed.
+  O2 done: `store.GetGrant` + `oidc.liveAccess` (token + userinfo), `db.ScopeClaims` cache, TrackSessionApp
+  only at code exchange; `store.MachineMember` (GetMachineMember, ListAppGroupMembers one query);
+  `Session.Username`/`IsAdmin` read by liveSession ($3 admin key) → `httpx.IsAdmin(r)` replaces
+  `db.IsAdmin(AccountID(r))`; `store.MeSummary` + `roleFlags(param)`/`requirementReason`;
+  `SecondFactorNeeds`; `CountLoginAttempt`/`LoginSucceeded`, `RateLimitRefund(key, window, more...)`;
+  metrics: accounts+factor one pass, sessions+app sessions one CTE. `GetLiveSession` is now used only by
+  tests (O5 may drop it).
+  O3 done: `store.RunAlone(ctx, lock, fn)` (pg_try_advisory_lock on its own conn) for cleanup and summaries;
+  AdvanceSigningKeys uses pg_try_advisory_xact_lock (skips the round); lock keys in `store/alone.go`
+  (727275-727277). Next O5, then plan post-quantum (CNSA 2.0, owner asked 2026-12-03), then O4.
+  O5a done: REF14 (API sign-up gone), REF2 (`app.machine_api`, `App.AllowsGrant`, SetAppAccess takes
+  machineAPI/memberDetails pointers), REF3 (UpdateApp/UpdateAccount one COALESCE UPDATE), REF5 (no
+  `email_verified_at`; UpdateProfile/UpdateUsername gone, tests use `testutil.SetProfile`).
+  O5b done: api `delegated`/`listDelegated` (api.go), `appSettings.problem(public, creating)` + `deref`,
+  web `CountReauthAttempt`/`ReauthPasswordOK`/`ReauthSucceeded` (one ReauthLimit/Window), `refuseSilently`
+  in authorize, finishSignIn one tail, `web.SetOwnPassword`. Skipped from REF8: a generic store.Limit type
+  (little gain).
+  O5c done: `internal/logout` (Send, SetKeys via oidc.SetKeys; web injection gone; RevokeSession returns
+  []LogoutNotice); `cmd/guardian/cli.go` (cli fail/usage, `change` flags/problem/confirmed/audit,
+  `connect`), keys.go/backup.go one func per subcommand.
+  O5d done: frontend `#lib/profile.ts` (profileFields, changedFields), `LocaleZoneFields.svelte`,
+  `isCancelled` in api/client.ts; e2e helpers names/items/usernames/sessionAMR in helpers_test.go. O5 is
+  complete. Next: O4 (rotating refresh storage).
+- **Hosted images (2026-12-03, owner: uploads only, picture claim = Guardian URL):** `media` table (id = 32
+  random chars, content_type png/jpeg, bytea ≤ 1 MB); `account.picture_id`, `app.logo_id` (FK ON DELETE SET
+  NULL); SQL gives `'/media/' || id` as picture_url/logo_url. `internal/media` (Prepare: png/jpeg/gif, ≤ 5 MB,
+  ≤ 40 MP, box-filter to ≤ 512 px, PNG if any alpha else JPEG 85). `store.SetImage/RemoveImage(owner
+  "account"|"app", id, ...)`, `GetImage`, `pruneMedia` (orphans > 1 h). API `PUT/DELETE /me/picture`,
+  `/accounts/{account}/picture` (admin), `/apps/{app}/logo` (appAccess); raw body. `web.serveMedia`
+  (`/media/{id}`, nosniff, CSP sandbox, immutable, CORP cross-origin). CSP img-src `'self' data:` (sign-in
+  pages and vite.config). Frontend `ImageUpload.svelte`, client `file` option. Erase/RemoveApp delete the
+  image first. Backup table `media` first.
+- **Passkey-only (2026-12-03, U22):** `Account.HasPassword` (`password_hash IS NOT NULL`, last column of
+  accountColumns). `store/passwordless.go`: RemovePassword (locked SELECT, needs a webauthn key),
+  ResetWithPasskey (link + new key + revoke sessions). RemoveFactor refuses the last key without a password
+  (ErrLastPasskey → 409 last_passkey); RemoveMFA/resetAccountMFA refuse passwordless (409 passwordless).
+  `seededAdminWaiting` SQL condition keeps the bootstrap from re-setting a passkey-only admin. API
+  `POST /me/password/remove` → passkey login options (discoverable, no username), `/finish` must sign in
+  to the same account. Reset page (web/email.go resetPage/resetWithPasskey): no password and no
+  `?password=1` → passkey registration (+ TOTP/recovery code if the account has one; code checked after
+  the key, before the link is used). Emails E12 PasswordRemoved, E13 PasskeyRecovered. e2e
+  `passwordless_test.go`.
+- **Post-quantum (CNSA 2.0):** owner: CNSA 2.0-ready (no strict mode), phases 1+2 in 1.0, ML-DSA-87 only.
+  Phase 1 done: `internal/tlspolicy` (TLS_POST_QUANTUM prefer|require; applied in store.openPool via
+  pgx.ParseConfig, mail/smtp.go, logout client; main `loadConfig` calls Configure), chart
+  `config.tlsPostQuantum` (fails with bundled PG + require), age1pq backup test, docs/CRYPTOGRAPHY.md.
+  Phase 2 done: Go 1.27 (go.mod, Dockerfile); `auth/mldsa.go` (jwt method `ML-DSA-87`, sign without
+  context), keys.go AKP JWK (`pub`), PKCS #8 storage (Go 1.27 x509 supports ML-DSA), `db.SigningAlgs`
+  RS256, ES256, ML-DSA-87; schema CHECKs; e2e `TestE2EPostQuantumTokens` (tokens ~6.6-6.7 KB). Facts checked 2026-12-03: RFC 9964 (ML-DSA JOSE: alg `ML-DSA-44/65/87`, kty `AKP`, priv = 32-byte
+  seed, ctx empty); `draft-ietf-jose-pq-composite-sigs-06` (e.g. `ML-DSA-87-ES384`); Go 1.26 has mldsa only in
+  `crypto/internal/fips140`, public `crypto/mldsa` from Go 1.27; Go 1.26 TLS offers X25519MLKEM768,
+  SecP256r1MLKEM768, SecP384r1MLKEM1024 by default; vendored age v1.3.2 parses `age1pq1` (ML-KEM-768+X25519).
 - **Logs:** `e2e/logs_test.go` fails the e2e run when the server logs an email or IP address. Keep logs to
   ids and fixed words.
 - **Metrics rule:** labels only from fixed sets (outcome, method, reason, route pattern, app *name*; unknown
@@ -304,7 +397,7 @@ current: they are the hand-off between sessions.
 - Tests: 206, all passing with `-race` (`docs/TESTING.md`).
 
 ## Repository map
-- `backend/` — Go module `guardian` (Go 1.26): chi, pgx, goose, golang-jwt, prometheus.
+- `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
   - `cmd/guardian/main.go` — entry point (`serve`, `migrate`): loads `.env` if present, validates the
     configuration, sets up logging, runs the server. `backup.go` — `backup`, `backup verify`, `backup decrypt`
     and `restore`: data on stdout, everything else (logs too) on stderr; `verify` and `decrypt` need no
@@ -361,8 +454,8 @@ current: they are the hand-off between sessions.
 - **Groups:** `user_group` (immutable `key`, editable `display_name`, `is_system`, optional `owner_group_id`;
   single-app groups have `bound_at`, `bound_app_id` and, once the app is deleted, `bound_app_deleted_at`),
   `group_member` (optional `expires_at`), `app_group` (which groups an app is told about).
-- `session` (SSO; idle and absolute timeouts), `authorization_code`, `refresh_token` (one stable token per
-  sign-in and app; `family_id` kept for rotation later), `session_app` (for back-channel logout), `signing_key`.
+- `session` (SSO; idle and absolute timeouts), `authorization_code`, `refresh_token` (one row per
+  sign-in and app: a stable token's hash, or a rotating sign-in's sealed key and seq), `session_app` (for back-channel logout), `signing_key`.
   Access tokens are not stored.
 - `account_token`, `account_mfa` — for 0.3, unused so far. `rate_limit` (UNLOGGED), `audit_log` (append-only).
 - Seed: standard scopes; the group `guardian-admins`; an `admin` account in it, whose password comes from
@@ -377,7 +470,7 @@ current: they are the hand-off between sessions.
 - `templates.go`: `Render`, `Page`, `Error(w, kind)` for the error pages, `ScopeLines` (consent wording),
   `Configure` (the optional `HELP_URL` and `PRIVACY_URL` footer links). `login.go`, `signup.go`, `password.go`
   (the forced new password after a temporary one), `home.go`, `account.go` (username and password rules and
-  `CreateAccount`, shared with `POST /api/v1/signup`).
+  `CreateAccount`; the API sign-up was removed in O5, e2e signs up with `signUp(t, name, pw)` through the form).
 - **No inline styles or scripts:** the CSP is `default-src 'none'; style-src 'self'; script-src 'self'`, enforced
   by `TestPagesHaveNoInlineStylesOrScripts`. A side effect: `fetch` from the browser console fails on these pages
   (use a JSON page such as `/api/v1/me`).

@@ -57,6 +57,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Setenv("ISSUER_URL", testIssuer)
+		os.Setenv("ALLOW_INSECURE_ISSUER", "true")
 		os.Setenv("SESSION_IDLE_TIMEOUT", "30m")
 		os.Setenv("SESSION_MAX_LIFETIME", "1h")
 		os.Setenv("TRUSTED_PROXY_HOPS", "1") // requests without X-Forwarded-For still use their own address
@@ -228,22 +229,17 @@ func solvePoW(t *testing.T, salt, challenge, max string) string {
 	return ""
 }
 
-// signupBody adds the answer to a puzzle from GET /api/v1/signup/challenge to a sign-up request.
-func (b *browser) signupBody(body map[string]any) map[string]any {
-	b.t.Helper()
-	p := decodeMap(b.t, b.get("/api/v1/signup/challenge"))
-	out := map[string]any{"pow_token": p["token"], "pow_number": solvePoW(b.t, str(p["salt"]), str(p["challenge"]), fmt.Sprint(p["max"]))}
-	for k, v := range body {
-		out[k] = v
-	}
-	return out
+// signUp signs up through the sign-up page from a new browser (postForm answers its puzzle), without an
+// email address. Success is 303 to where the new account continues.
+func signUp(t *testing.T, username, password string) *http.Response {
+	t.Helper()
+	br := newBrowser(t)
+	return br.postForm("/signup", url.Values{"csrf": {br.csrf()}, "username": {username},
+		"password": {password}, "password2": {password}})
 }
 
 // sendJSON sends a JSON request; headers are name/value pairs (e.g. "Origin", "https://evil.example").
 func (b *browser) sendJSON(method, p string, body any, headers ...string) *http.Response {
-	if m, ok := body.(map[string]any); ok && method == "POST" && p == "/api/v1/signup" && m["pow_token"] == nil {
-		body = b.signupBody(m)
-	}
 	raw, _ := json.Marshal(body)
 	req, _ := http.NewRequest(method, b.abs(p), bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
@@ -574,4 +570,48 @@ func (b *browser) continueNative(v url.Values) (string, int) {
 	resp = b.get(resp.Header.Get("Location"))
 	drain(resp)
 	return resp.Header.Get("Location"), resp.StatusCode
+}
+
+// names returns field of each object in a JSON list.
+func names(list []any, field string) []string {
+	var out []string
+	for _, v := range list {
+		out = append(out, str(v.(map[string]any)[field]))
+	}
+	return out
+}
+
+// items returns the "items" of a list answer.
+func items(t *testing.T, m map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := m["items"].([]any)
+	if !ok {
+		t.Fatalf("not a list answer: %v", m)
+	}
+	out := make([]map[string]any, 0, len(raw))
+	for _, v := range raw {
+		out = append(out, v.(map[string]any))
+	}
+	return out
+}
+
+// usernames joins the usernames of a list of accounts with commas.
+func usernames(list []map[string]any) string {
+	var out []string
+	for _, a := range list {
+		out = append(out, str(a["username"]))
+	}
+	return strings.Join(out, ",")
+}
+
+// sessionAMR returns the methods (amr) of the account's newest live session, joined with commas.
+func sessionAMR(t *testing.T, accountID string) string {
+	t.Helper()
+	var amr string
+	if err := db.GetDatabaseConnection().QueryRow(
+		`SELECT array_to_string(amr, ',') FROM session WHERE account_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+		accountID).Scan(&amr); err != nil {
+		t.Fatal(err)
+	}
+	return amr
 }

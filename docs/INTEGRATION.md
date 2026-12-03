@@ -88,6 +88,16 @@ sign-in form even though the user is signed in: they type their password again (
 app or the request asks for it). `prompt=none` with either answers `login_required`. The ID token carries
 `auth_time`; **check it** against what you asked for rather than trusting that the form was shown.
 
+### Silent renewal
+
+`prompt=none` returns a code for whoever holds the Guardian session in that browser, or `login_required`.
+Send your last ID token as `id_token_hint`: if the session now belongs to someone else (a shared browser
+after switching accounts), the answer is `login_required` instead of that other person's code. Either way,
+**compare `sub`** in the new ID token with the user you had.
+
+Requests go to `/authorize` as a GET, or as a form POST (answered with a redirect to the same GET). Request
+objects (`request`, `request_uri`) and response modes other than `query` are refused, not ignored.
+
 ### Two-factor for one sign-in
 
 To require two-factor for every sign-in, an administrator turns on **Require two-factor** for the app. To
@@ -106,9 +116,16 @@ Other `acr_values` are accepted and ignored. The supported values are in discove
 
 ## 3. Check access tokens yourself
 
-Validate every access token locally: signature against Guardian's JWKS (`jwks_uri`; RS256, or ES256 if
-your app is set to it), `iss`, `aud` (your `client_id`), `exp`, and the header `typ` must be `at+jwt`. Every JWT library does this. Then read
+Validate every access token locally: signature against Guardian's JWKS (`jwks_uri`; RS256, or the
+algorithm your app is set to), `iss`, `aud` (your `client_id`), `exp`, and the header `typ` must be `at+jwt`. Every JWT library does this. Then read
 `groups` and decide what the user may do.
+
+**Post-quantum tokens.** An app can be set to ML-DSA-87 (CNSA 2.0), as RFC 9964 defines it for JOSE: the header
+`alg` is `ML-DSA-87`, and the JWKS key has `"kty": "AKP"`, `"alg": "ML-DSA-87"` and `pub`, the public key
+encoded as FIPS 204 does (base64url). The signature is ML-DSA over the JWS signing input, with an empty
+context. Check that your library supports it before you switch (Go 1.27's `crypto/mldsa` verifies it in a few
+lines). Tokens are about 6.7 KB: send the access token in the `Authorization` header (most servers allow 8 KB
+per header), not in a cookie, which is limited to 4 KB.
 
 Identify users by `sub`. Never by username or email: both can change, and a freed username can be taken by
 someone else.
@@ -150,8 +167,10 @@ sent is replaced:
 - The chain never outlives the user's Guardian session, and logout, disabling and group changes end it at the
   next refresh as above.
 
-`GET /userinfo` with an access token also checks live data and returns the current claims and groups. It is
-useful when you want to know "right now", but it is a call to Guardian, so do not use it on every request.
+`GET /userinfo` with an access token also checks live data, as a refresh does, and returns the current
+claims and groups: lost access, "Require two-factor" switched on or withdrawn consent answer `401`, and a
+scope taken from your app drops its claims. It is useful when you want to know "right now", but it is a
+call to Guardian, so do not use it on every request.
 
 ## 5. Logout
 
@@ -194,10 +213,13 @@ What an app can see:
 - **Groups:** only those linked to it. Any other group answers 404.
 - **Accounts:** members of its linked groups, and accounts that have signed in to it. Any other account
   answers 404, exactly like an account that does not exist.
-- **Claims:** what the app's allowed scopes permit (for example no email without the `email` scope), plus
-  `groups` (only linked groups) if the app may use the `groups` scope. An app that is not first-party only
-  gets the claims of the scopes each person consented to: for someone who never signed in to it, `sub` and
-  `groups` alone.
+- **Claims:** for everyone it lists, `sub`, `preferred_username`, `name` (the display name) and `groups`
+  (only linked groups, if the app may use the `groups` scope): who the person is. The rest of what the app's
+  scopes allow (email, the rest of the profile) only with the person's permission: a first-party app once
+  they have signed in to it, any other app for the scopes they consented to. People who never did show the
+  basics alone. If your app needs the email of members who have not signed in yet (to invite or notify
+  them), a Guardian admin can give it **member details**; it then gets what its scopes allow for everyone
+  it lists.
 - **Disabled and unconfirmed accounts** are never listed.
 
 Turning machine access off, or disabling the app, stops the app's existing tokens at once. A user's access

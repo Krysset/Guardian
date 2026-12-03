@@ -5,6 +5,7 @@
 package oidc
 
 import (
+	"guardian/internal/logout"
 	"net/http"
 	"slices"
 
@@ -20,7 +21,10 @@ import (
 var signingKeys *auth.Keys
 
 // SetKeys must be called once at startup, before serving.
-func SetKeys(keys *auth.Keys) { signingKeys = keys }
+func SetKeys(keys *auth.Keys) {
+	signingKeys = keys
+	logout.SetKeys(keys)
+}
 
 // Token endpoint answers, and sign-ins to apps, per app. The app label is the app's name, which never
 // changes; a client id nobody registered is "unknown", so made-up values never become labels. Refreshes
@@ -33,7 +37,7 @@ var (
 	tokenRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "guardian", Name: "token_refusals_total",
 		Help: "Token requests not answered with tokens, by app, grant and reason. Expected: session_ended, " +
-			"account_unavailable, access_lost. Worth a look: wrong_secret, unknown_client, unknown_refresh_token, " +
+			"access_lost, mfa_required, consent_withdrawn. Worth a look: wrong_secret, unknown_client, unknown_refresh_token, " +
 			"refresh_token_reused, bad_code, pkce_failed. Guardian's fault: server_error.",
 	}, []string{"app", "grant", "reason"})
 	appSignins = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -62,6 +66,7 @@ func Mount(r chi.Router) {
 	r.Post("/userinfo", corsApps("GET, POST", userinfo))
 	r.Options("/userinfo", corsApps("GET, POST", userinfo))
 	r.Get("/authorize", authorize)
+	r.Post("/authorize", authorizePost)
 	r.Post("/consent", consentSubmit)
 	r.Get("/logout", logoutPage)
 	r.Post("/logout", logoutSubmit)
@@ -84,6 +89,7 @@ func acrOf(amr []string) string {
 }
 
 func discovery(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=3600") // it changes only with a new release
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"issuer":                                     httpx.Issuer,
 		"authorization_endpoint":                     httpx.Issuer + "/authorize",
@@ -105,6 +111,11 @@ func discovery(w http.ResponseWriter, r *http.Request) {
 		"acr_values_supported":                 []string{ACRPassword, ACRMFA},
 		"backchannel_logout_supported":         true,
 		"backchannel_logout_session_supported": true,
+		// What is not supported is said, since Discovery's defaults would claim it is.
+		"response_modes_supported":                       []string{"query"},
+		"request_parameter_supported":                    false,
+		"request_uri_parameter_supported":                false,
+		"authorization_response_iss_parameter_supported": true,
 	})
 }
 

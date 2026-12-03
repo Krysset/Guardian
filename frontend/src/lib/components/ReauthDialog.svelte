@@ -8,7 +8,9 @@
 	import { keyError, keysSupported, useKey } from '#lib/webauthn.ts';
 	import Icon from './Icon.svelte';
 
-	let { hasTotp, hasKeys }: { hasTotp: boolean; hasKeys: boolean } = $props();
+	let { hasTotp, hasKeys, hasPassword = true }: { hasTotp: boolean; hasKeys: boolean; hasPassword?: boolean } = $props();
+	// Without a password (U22) the dialog starts with a passkey, or the authenticator app.
+	const first = $derived<'password' | 'code' | 'key'>(hasPassword ? 'password' : hasKeys && keysSupported() ? 'key' : 'code');
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let input: HTMLInputElement | undefined = $state();
@@ -23,7 +25,7 @@
 
 	$effect(() => {
 		if (pending && dialog && !dialog.open) {
-			method = 'password';
+			method = first;
 			value = '';
 			error = '';
 			show = false;
@@ -88,7 +90,7 @@
 		['code', 'Use a two-factor code'],
 		['key', 'Use a security key']
 	] as const;
-	const others = $derived(choices.filter(([m]) => m !== method && (m !== 'code' || hasTotp) && (m !== 'key' || (hasKeys && keysSupported()))));
+	const others = $derived(choices.filter(([m]) => m !== method && (m !== 'password' || hasPassword) && (m !== 'code' || hasTotp) && (m !== 'key' || (hasKeys && keysSupported()))));
 </script>
 
 <!-- Escape fires "cancel"; the change is then not made. -->

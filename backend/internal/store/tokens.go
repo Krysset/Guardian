@@ -143,7 +143,7 @@ func ConfirmEmail(tokenHash string) (AccountToken, error) {
 	if taken {
 		return t, commitThen(tx, ErrEmailTaken)
 	}
-	res, err := tx.Exec(`UPDATE account SET email = $2, email_verified_at = now(), updated_at = now(),
+	res, err := tx.Exec(`UPDATE account SET email = $2, updated_at = now(),
 			status = CASE WHEN status = 'pending' THEN 'active' ELSE status END
 		 WHERE id = $1 AND deleted_at IS NULL AND status IN ('pending', 'active')`, t.AccountID, t.Metadata.Email)
 	if IsUniqueViolation(err) {

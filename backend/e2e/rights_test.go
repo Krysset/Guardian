@@ -92,8 +92,10 @@ func TestE2EGroupsEveryoneJoinsCannotHoldRights(t *testing.T) {
 	refused("PATCH", "/api/v1/apps/"+wiki.ID, map[string]any{"owner_group_id": everyone})
 }
 
-// An app that is not first-party learns from the machine API only what each person agreed to give it, and
-// never sees accounts that cannot sign in.
+// An app learns from the machine API who each listed person is (sub, username, display name, groups), and
+// more only with their permission: an app that is not first-party the scopes they consented to, a
+// first-party app what its scopes allow once they have signed in to it, and an app a Guardian admin gave
+// member details everything its scopes allow. It never sees accounts that cannot sign in.
 //
 // Covers: M2
 func TestE2EMachineAPIKeepsToConsent(t *testing.T) {
@@ -117,10 +119,33 @@ func TestE2EMachineAPIKeepsToConsent(t *testing.T) {
 	if !strings.Contains(body, "agreed@example.com") {
 		t.Error("the email of someone who consented is missing")
 	}
-	if strings.Contains(body, "never@example.com") || strings.Contains(body, `"preferred_username":"never"`) {
-		t.Errorf("someone who never consented was described beyond their sub and groups: %s", body)
+	if strings.Contains(body, "never@example.com") || !strings.Contains(body, `"preferred_username":"never"`) {
+		t.Errorf("someone who never consented must show only who they are: %s", body)
 	}
 	if strings.Contains(body, "gone") {
 		t.Error("a disabled account was listed")
+	}
+
+	// First-party: the email of those who signed in to it, not of the others.
+	testutil.Exec(t, `UPDATE app SET is_first_party = TRUE WHERE id = $1`, app.ID)
+	testutil.Exec(t, `INSERT INTO app_user (app_id, account_id) SELECT $1, id FROM account WHERE username = 'never'`, app.ID)
+	_, body = machineGet(t, clientToken(t, app, secret), "/groups/staff/members")
+	if !strings.Contains(body, "never@example.com") || strings.Contains(body, "agreed@example.com") {
+		t.Errorf("a first-party app sees the email of exactly those who signed in to it: %s", body)
+	}
+	// Member details, given by a Guardian admin with a recent sign-in: everyone's.
+	testutil.AdminAccount(t, "root")
+	admin := newBrowser(t)
+	admin.mustLogin("root")
+	ageSessions(t, testutil.AccountID(t, "root"))
+	access := map[string]any{"access_rule": "groups", "group_ids": []string{staff}, "member_details": true}
+	if m := admin.call("PUT", "/api/v1/apps/"+app.ID+"/access", access, http.StatusForbidden); m["error"] != "reauth_required" {
+		t.Errorf("member details from an old sign-in: %v", m)
+	}
+	admin.call("POST", "/api/v1/me/reauth", map[string]any{"password": testutil.DefaultPassword}, http.StatusOK)
+	admin.call("PUT", "/api/v1/apps/"+app.ID+"/access", access, http.StatusOK)
+	_, body = machineGet(t, clientToken(t, app, secret), "/groups/staff/members")
+	if !strings.Contains(body, "agreed@example.com") || !strings.Contains(body, "never@example.com") {
+		t.Errorf("member details: %s", body)
 	}
 }

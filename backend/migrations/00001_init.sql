@@ -43,25 +43,37 @@ WHERE to_regclass('account') IS NULL AND NOT EXISTS (SELECT 1 FROM schema_revisi
 -- Doubles as the OIDC "subject": account.id is the stable `sub` claim.
 -- Profile columns map 1:1 to OIDC standard claims so scope -> claim is trivial.
 -- -----------------------------------------------------------------------------
+-- -----------------------------------------------------------------------------
+-- MEDIA: profile pictures and app logos, uploaded to Guardian so that showing them tells no other host who
+-- looked. Re-encoded on upload (PNG or JPEG, at most 512 pixels a side, no metadata) and served at
+-- /media/<id> to anyone with the address; the id is random, and a new upload gets a new one.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS media (
+	id           TEXT PRIMARY KEY,
+	content_type TEXT NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg')),
+	body         BYTEA NOT NULL CHECK (octet_length(body) <= 1048576),
+	created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS account (
 	id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	username             TEXT NOT NULL,                 -- preferred_username
 	password_hash        TEXT,                          -- argon2id; NULL = passwordless / federated only
 	must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
 	status               TEXT NOT NULL DEFAULT 'active'
-	                     CHECK (status IN ('pending', 'active', 'disabled', 'locked')),
+	                     CHECK (status IN ('pending', 'active', 'disabled')),
 
 	-- Profile (OIDC scope: profile)
 	display_name         TEXT,                          -- name
 	given_name           TEXT,
 	family_name          TEXT,
-	picture_url          TEXT,                          -- picture
+	picture_id           TEXT REFERENCES media(id) ON DELETE SET NULL, -- picture (served at /media/<id>)
 	locale               TEXT,                          -- e.g. 'sv-SE'
 	zoneinfo             TEXT,                          -- e.g. 'Europe/Stockholm'
 
-	-- Email (OIDC scope: email)
+	-- Email (OIDC scope: email). Only a confirmed address is stored (an administrator's counts as
+	-- confirmed): a new one waits in its confirmation link (account_token) until it is opened.
 	email                TEXT,
-	email_verified_at    TIMESTAMPTZ,
 
 	created_at           TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	updated_at           TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- OIDC `updated_at`
@@ -76,6 +88,8 @@ CREATE TABLE IF NOT EXISTS account (
 );
 -- Case-insensitive uniqueness (no citext extension needed)
 CREATE UNIQUE INDEX IF NOT EXISTS ux_account_username ON account (lower(username));
+-- The admin area's account list pages in this order (byte order, so it is the same on every Postgres).
+CREATE INDEX IF NOT EXISTS ix_account_username_c ON account ((lower(username) COLLATE "C")) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_account_email    ON account (lower(email))  WHERE email IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
@@ -88,17 +102,15 @@ CREATE TABLE IF NOT EXISTS app (
 	name                        TEXT NOT NULL UNIQUE,   -- machine name, e.g. 'guardian'
 	pretty_name                 TEXT NOT NULL,
 	description                 TEXT NOT NULL,
-	logo_url                    TEXT,
+	logo_id                     TEXT REFERENCES media(id) ON DELETE SET NULL, -- served at /media/<id>
 	homepage_url                TEXT,
 
 	client_id                   UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
 	client_type                 TEXT NOT NULL DEFAULT 'confidential'
 	                            CHECK (client_type IN ('confidential', 'public')),   -- public = SPA/mobile (PKCE only)
-	token_endpoint_auth_method  TEXT NOT NULL DEFAULT 'client_secret_basic'
-	                            CHECK (token_endpoint_auth_method IN
-	                                   ('client_secret_basic', 'client_secret_post', 'private_key_jwt', 'none')),
-	-- 'client_credentials' here gives the app its own tokens for Guardian's read-only machine API.
-	grant_types                 TEXT[] NOT NULL DEFAULT ARRAY['authorization_code', 'refresh_token'],
+	-- The app gets its own tokens (client_credentials) for Guardian's read-only machine API. Only apps
+	-- with a secret.
+	machine_api                 BOOLEAN NOT NULL DEFAULT FALSE CHECK (NOT machine_api OR client_type = 'confidential'),
 	-- How the app gets refresh tokens. 'stable': one refresh token per sign-in, valid as long as the
 	-- session is (apps with a secret). 'rotating': a new refresh token with every refresh, and reuse of an
 	-- old one ends the sign-in's chain (apps without a secret, the default). 'none': no refresh tokens.
@@ -109,9 +121,6 @@ CREATE TABLE IF NOT EXISTS app (
 	post_logout_redirect_uris   TEXT[] NOT NULL DEFAULT '{}',
 	-- Every address gets each back-channel logout: several servers can share one app.
 	backchannel_logout_uris     TEXT[] NOT NULL DEFAULT '{}',
-	jwks                        JSONB,                          -- for private_key_jwt auth
-
-	require_pkce                BOOLEAN NOT NULL DEFAULT TRUE,
 	is_first_party              BOOLEAN NOT NULL DEFAULT FALSE, -- skips the consent screen
 	-- Lifetime of access and ID tokens. It is also how stale an app's view of a user can get: group
 	-- changes, logout and disabling reach the app when it next refreshes.
@@ -124,10 +133,15 @@ CREATE TABLE IF NOT EXISTS app (
 	                            CHECK (access_rule IN ('groups', 'anyone')),
 	-- Signing in to this app needs two-factor. Guardian asks for it, or has it set up, before the code.
 	require_mfa                 BOOLEAN NOT NULL DEFAULT FALSE,
+	-- The machine API gives this app the full claims of every member of its linked groups, also of people who
+	-- never signed in to it (set only by Guardian admins). Otherwise those people show only sub, username,
+	-- display name and groups.
+	member_details              BOOLEAN NOT NULL DEFAULT FALSE,
 	-- The algorithm of the app's tokens (ID, access and logout tokens). RS256 is what OIDC apps expect when
-	-- they say nothing; ES256 is smaller and faster, for apps whose library handles it.
+	-- they say nothing; ES256 is smaller and faster, and ML-DSA-87 is post-quantum (CNSA 2.0, RFC 9964), for
+	-- apps whose library handles them.
 	signing_alg                 TEXT NOT NULL DEFAULT 'RS256'
-	                            CHECK (signing_alg IN ('RS256', 'ES256')),
+	                            CHECK (signing_alg IN ('RS256', 'ES256', 'ML-DSA-87')),
 	-- App admins: the active members of this group may edit the app, rotate its secret, disable it, read its
 	-- audit entries, and link to it only groups they own. Set by Guardian admins.
 	owner_group_id              UUID,
@@ -141,10 +155,8 @@ CREATE TABLE IF NOT EXISTS app_secret (
 	id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	app_id       UUID NOT NULL REFERENCES app(id) ON DELETE CASCADE,
 	secret_hash  TEXT NOT NULL,
-	label        TEXT,
 	created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	expires_at   TIMESTAMPTZ,
-	revoked_at   TIMESTAMPTZ
+	expires_at   TIMESTAMPTZ                                  -- a rotated-out secret keeps working until then
 );
 CREATE INDEX IF NOT EXISTS ix_app_secret_app ON app_secret (app_id);
 
@@ -156,7 +168,6 @@ CREATE INDEX IF NOT EXISTS ix_app_secret_app ON app_secret (app_id);
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS scope (
 	name         TEXT PRIMARY KEY,
-	app_id       UUID REFERENCES app(id) ON DELETE CASCADE,   -- NULL = standard / global
 	description  TEXT NOT NULL,                               -- shown on the consent screen
 	claims       TEXT[] NOT NULL DEFAULT '{}'
 );
@@ -173,8 +184,7 @@ CREATE TABLE IF NOT EXISTS account_consent (
 	account_id  UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
 	app_id      UUID NOT NULL REFERENCES app(id)     ON DELETE CASCADE,
 	scopes      TEXT[] NOT NULL,
-	granted_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	revoked_at  TIMESTAMPTZ,
+	granted_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,         -- withdrawing consent deletes the row
 	PRIMARY KEY (account_id, app_id)
 );
 
@@ -323,30 +333,33 @@ CREATE TABLE IF NOT EXISTS authorization_code (
 );
 
 -- Refresh tokens, usable only while their session is alive, so they end with logout, disabling and the
--- session timeouts. Only the hash is stored.
+-- session timeouts. No token is stored, only what checks it.
 -- 'stable' (apps with a secret): one per sign-in, kept and reused; only usable with the app's secret.
--- 'rotating' (apps without one): every refresh replaces the token with a new one in the same family (one
--- family per sign-in). The replaced token keeps replaced_at, and for REFRESH_REUSE_GRACE it gives back the
--- same successor (successor_sealed, encrypted with the keyring and cleared within minutes) so a retry after
--- a lost answer works. Used after that, it revokes the whole family: someone else has a copy.
--- Replaced tokens are kept until their session ends, so a copy is recognised however late it comes back.
+-- 'rotating' (apps without one): every refresh replaces the token with the next of its sign-in, in place.
+-- For REFRESH_REUSE_GRACE the one before gives back the same next one, so a retry after a lost answer works.
+-- Any older token of the sign-in, however late it comes back, ends the sign-in: someone else has a copy.
 CREATE TABLE IF NOT EXISTS refresh_token (
+	-- One row per sign-in to an app: its refresh tokens. The id is also authorization_code.refresh_family,
+	-- so a code that comes back can end what it gave.
 	id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-	token_hash  TEXT NOT NULL UNIQUE,
-	family_id   UUID NOT NULL DEFAULT gen_random_uuid(),
-	replaced_at      TIMESTAMPTZ,
-	successor_sealed TEXT,
+	-- Stable (apps with a secret): the hash of the one token, used until the session ends.
+	token_hash  TEXT UNIQUE,
+	-- Rotating (apps without a secret): tokens are "rt1.<id>.<seq>.<MAC>", the MAC under this key (keyring,
+	-- AAD refresh_token.key_sealed:<id>), so every token of the sign-in, old ones too, can be checked without
+	-- storing them. seq is the current token's number; rotated_at when it replaced the one before.
+	key_sealed  TEXT,
+	seq         INT NOT NULL DEFAULT 0,
+	rotated_at  TIMESTAMPTZ,
 	app_id      UUID NOT NULL REFERENCES app(id)     ON DELETE CASCADE,
 	account_id  UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
 	session_id  UUID NOT NULL REFERENCES session(id) ON DELETE CASCADE,
 	scopes      TEXT[] NOT NULL,
 	created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	revoked_at  TIMESTAMPTZ
+	revoked_at  TIMESTAMPTZ,
+	CHECK ((token_hash IS NULL) <> (key_sealed IS NULL))
 );
 CREATE INDEX IF NOT EXISTS ix_refresh_session ON refresh_token (session_id);
 CREATE INDEX IF NOT EXISTS ix_refresh_account ON refresh_token (account_id);
-CREATE INDEX IF NOT EXISTS ix_refresh_family ON refresh_token (family_id);
-CREATE INDEX IF NOT EXISTS ix_refresh_successor ON refresh_token (replaced_at) WHERE successor_sealed IS NOT NULL;
 
 -- Access tokens are signed JWTs and are not stored anywhere.
 
@@ -366,6 +379,15 @@ CREATE TABLE IF NOT EXISTS used_challenge (
 	expires_at  TIMESTAMPTZ NOT NULL
 );
 
+-- Which keyring key each running replica encrypts with, reported every minute. Re-encryption waits until
+-- every replica seen lately reports the same one, so replicas that read a rotated Secret at different times
+-- do not move values back and forth between the old and the new key.
+CREATE TABLE IF NOT EXISTS keyring_replica (
+	replica      TEXT PRIMARY KEY,
+	primary_key  TEXT NOT NULL,
+	seen_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Accounts that have signed in to an app at least once. The machine API lets an app look up these
 -- accounts, and members of its linked groups, but nobody else.
 CREATE TABLE IF NOT EXISTS app_user (
@@ -381,27 +403,26 @@ CREATE INDEX IF NOT EXISTS ix_app_user_account ON app_user (account_id);
 CREATE TABLE IF NOT EXISTS session_app (
 	session_id     UUID NOT NULL REFERENCES session(id) ON DELETE CASCADE,
 	app_id         UUID NOT NULL REFERENCES app(id)     ON DELETE CASCADE,
-	first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	PRIMARY KEY (session_id, app_id)
 );
 
 -- Keys for signing ID/access tokens; public half is served at /jwks.json
--- Each algorithm (RS256, ES256) has its own active key and rotation; an app's tokens use its signing_alg.
+-- Each algorithm (RS256, ES256, ML-DSA-87) has its own active key and rotation; an app's tokens use its signing_alg.
 -- Signing keys move through pending (published, not signing yet, so apps learn the key before it signs),
 -- active (exactly one signs), retiring (published until tokens it signed have expired) and retired (no
 -- longer published; the private key is wiped).
 CREATE TABLE IF NOT EXISTS signing_key (
 	kid                    TEXT PRIMARY KEY,
-	alg                    TEXT NOT NULL DEFAULT 'RS256' CHECK (alg IN ('RS256', 'ES256')),
+	alg                    TEXT NOT NULL DEFAULT 'RS256' CHECK (alg IN ('RS256', 'ES256', 'ML-DSA-87')),
 	public_jwk             JSONB NOT NULL,
-	private_key_encrypted  TEXT,                       -- keyring value (v1:<key id>:...); NULL once retired
+	private_key_encrypted  TEXT,                       -- keyring value (v1:<key id>:...); NULL once it stops signing (retiring, retired)
 	status                 TEXT NOT NULL DEFAULT 'active'
 	                       CHECK (status IN ('pending', 'active', 'retiring', 'retired')),
 	created_at             TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	activated_at           TIMESTAMPTZ,
 	retire_at              TIMESTAMPTZ,                -- retiring: when it stops being published
 	retired_at             TIMESTAMPTZ,
-	CHECK ((status = 'retired') = (private_key_encrypted IS NULL))
+	CHECK ((status IN ('retiring', 'retired')) = (private_key_encrypted IS NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_signing_key_active ON signing_key (alg) WHERE status = 'active';
 
@@ -412,7 +433,7 @@ CREATE TABLE IF NOT EXISTS account_token (
 	id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	account_id  UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
 	purpose     TEXT NOT NULL
-	            CHECK (purpose IN ('password_reset', 'email_verify', 'reauth', 'invite')),
+	            CHECK (purpose IN ('password_reset', 'email_verify')),
 	token_hash  TEXT NOT NULL,
 	metadata    JSONB NOT NULL DEFAULT '{}',          -- e.g. the new email being verified
 	created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -420,6 +441,7 @@ CREATE TABLE IF NOT EXISTS account_token (
 	used_at     TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS ix_account_token_lookup ON account_token (token_hash);
+CREATE INDEX IF NOT EXISTS ix_account_token_account ON account_token (account_id, purpose);
 
 -- -----------------------------------------------------------------------------
 -- MFA
@@ -451,13 +473,21 @@ CREATE TABLE IF NOT EXISTS audit_log (
 	event_type        TEXT NOT NULL,                    -- 'login.success', 'login.failure', 'group.member_added', ...
 	actor_account_id  UUID,                             -- no FK on purpose: logs outlive accounts
 	actor_app_id      UUID,
-	target_type       TEXT,
-	target_id         TEXT,
 	ip_address        INET,
 	metadata          JSONB NOT NULL DEFAULT '{}'
 );
-CREATE INDEX IF NOT EXISTS ix_audit_actor ON audit_log (actor_account_id, occurred_at DESC);
+-- Entries by or about an account or app, newest first (the activity lists, the data download, erasure): one
+-- index per place an id can be, so a lookup never walks the whole log. The partial ones only grow with
+-- entries that carry that key.
+CREATE INDEX IF NOT EXISTS ix_audit_actor ON audit_log (actor_account_id, id DESC);
+CREATE INDEX IF NOT EXISTS ix_audit_actor_app ON audit_log (actor_app_id, id DESC) WHERE actor_app_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_audit_about_account ON audit_log ((metadata->>'account'), id DESC) WHERE (metadata->>'account') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_audit_about_target ON audit_log ((metadata->>'target'), id DESC) WHERE (metadata->>'target') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_audit_about_app ON audit_log ((metadata->>'app'), id DESC) WHERE (metadata->>'app') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_audit_event ON audit_log (event_type, occurred_at DESC);
+-- The retention clean-up: entries are written in time order, so a block range index of a few kilobytes
+-- finds the old ones without reading the rest.
+CREATE INDEX IF NOT EXISTS ix_audit_occurred ON audit_log USING brin (occurred_at) WITH (autosummarize = on);
 
 -- -----------------------------------------------------------------------------
 -- DELETION LOG: the ids of erased accounts, and nothing else. Backups carry it, and a restore can apply a

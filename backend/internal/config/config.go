@@ -36,7 +36,8 @@ type Config struct {
 	// directly (another pod in the cluster) claim any address.
 	TrustedProxies []netip.Prefix
 	// SessionIdleTimeout ends a sign-in session that has not been used for this long. Using Guardian's
-	// pages or refreshing an app's tokens counts as use.
+	// pages or refreshing an app's tokens counts as use. The time of last use is saved at most every half
+	// timeout (and at least every hour), so a session left alone may last up to that much longer.
 	SessionIdleTimeout time.Duration
 	// SessionMaxLifetime ends a sign-in session this long after sign-in, however active it is.
 	SessionMaxLifetime time.Duration
@@ -52,6 +53,10 @@ type Config struct {
 	AuditRetention time.Duration
 	// LoginLimits are the failed sign-ins allowed before Guardian refuses more.
 	LoginLimits LoginLimits
+	// PostQuantumTLS is the key exchange of the TLS connections Guardian opens (Postgres, SMTP, back-channel
+	// logouts): "prefer" (default) offers post-quantum ML-KEM-1024 first and falls back to classical key
+	// exchange; "require" accepts only TLS 1.3 with ML-KEM-1024, and then every such connection must use TLS.
+	PostQuantumTLS string
 
 	// HelpURL and PrivacyURL are the Help and Privacy links in the footer of the sign-in pages.
 	// Each link is left out when its address is empty.
@@ -170,6 +175,7 @@ func Load() (Config, error) {
 		RefreshReuseGrace:    DefaultRefreshReuseGrace,
 		SigningKeyLifetime:   90 * 24 * time.Hour,
 		LoginLimits:          DefaultLoginLimits,
+		PostQuantumTLS:       strings.ToLower(envOr("TLS_POST_QUANTUM", "prefer")),
 	}
 
 	var err error
@@ -188,6 +194,10 @@ func Load() (Config, error) {
 		fail("ISSUER_URL must be an http:// or https:// URL, got %q", cfg.IssuerURL)
 	case u.RawQuery != "" || u.Fragment != "":
 		fail("ISSUER_URL must not contain a query or a fragment, got %q", cfg.IssuerURL)
+	case u.Scheme == "http" && !loopbackHost(u.Hostname()) && os.Getenv("ALLOW_INSECURE_ISSUER") != "true":
+		// Over http, cookies lose Secure and the __Host- prefix and anyone on the network reads every
+		// password: only for a machine's own development setup, or on purpose.
+		fail("ISSUER_URL must be https:// outside this machine (http://localhost works for development; ALLOW_INSECURE_ISSUER=true allows any http:// host), got %q", cfg.IssuerURL)
 	}
 
 	for _, o := range strings.Split(os.Getenv("ALLOWED_ORIGINS"), ",") {
@@ -280,6 +290,19 @@ func Load() (Config, error) {
 	if cfg.Mail, err = loadMail(); err != nil {
 		problems = append(problems, err)
 	}
+	switch cfg.PostQuantumTLS {
+	case "prefer":
+	case "require":
+		// Without TLS there is no key exchange to require.
+		if cfg.DB.SSLMode != "require" && cfg.DB.SSLMode != "verify-ca" && cfg.DB.SSLMode != "verify-full" {
+			fail("TLS_POST_QUANTUM=require needs DB_SSLMODE require, verify-ca or verify-full, got %q", cfg.DB.SSLMode)
+		}
+		if cfg.Mail.Host != "" && cfg.Mail.Security == "none" {
+			fail("TLS_POST_QUANTUM=require needs SMTP_SECURITY starttls or tls, got none")
+		}
+	default:
+		fail("TLS_POST_QUANTUM must be prefer or require, got %q", cfg.PostQuantumTLS)
+	}
 
 	cfg.KeyringFile = strings.TrimSpace(os.Getenv("KEY_ENCRYPTION_KEYS_FILE"))
 	inline := os.Getenv("KEY_ENCRYPTION_KEYS")
@@ -294,8 +317,6 @@ func Load() (Config, error) {
 		}
 	case inline != "":
 		cfg.Keyring = inline
-	case os.Getenv("KEY_ENCRYPTION_KEY") != "":
-		fail("KEY_ENCRYPTION_KEY was replaced by the keyring: set KEY_ENCRYPTION_KEYS=k1:<the same base64 key>")
 	default:
 		fail("KEY_ENCRYPTION_KEYS_FILE or KEY_ENCRYPTION_KEYS is not set (a keyring such as k1:<base64>; generate the key with: openssl rand -base64 32)")
 	}
@@ -419,4 +440,15 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// loopbackHost reports whether host is this machine: localhost (or a name under .localhost) or a loopback
+// address.
+func loopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(h)
+	return err == nil && ip.IsLoopback()
 }

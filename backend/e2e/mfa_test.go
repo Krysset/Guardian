@@ -29,16 +29,6 @@ func codeAt(t *testing.T, secret string, offset int64) string {
 	return c
 }
 
-func amrOf(t *testing.T, accountID string) string {
-	t.Helper()
-	var amr string
-	if err := db.GetDatabaseConnection().QueryRow(`SELECT array_to_string(amr, ' ') FROM session
-		WHERE account_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`, accountID).Scan(&amr); err != nil {
-		t.Fatal(err)
-	}
-	return amr
-}
-
 // setUpTOTPByAPI runs the three setup calls and returns the secret and the recovery codes.
 func setUpTOTPByAPI(t *testing.T, br *browser) (secret string, codes []string, used string) {
 	t.Helper()
@@ -84,7 +74,7 @@ func TestE2ETwoFactorThroughTheAPIAndAtSignIn(t *testing.T) {
 	if mfa["totp"] != true || mfa["recovery_codes_left"] != float64(10) || mfa["required"] != false {
 		t.Errorf("me.mfa = %v", mfa)
 	}
-	if amr := amrOf(t, acct.ID); !strings.Contains(amr, "otp") {
+	if amr := sessionAMR(t, acct.ID); !strings.Contains(amr, "otp") {
 		t.Errorf("setting up two-factor did not step the session up: %q", amr)
 	}
 
@@ -111,7 +101,7 @@ func TestE2ETwoFactorThroughTheAPIAndAtSignIn(t *testing.T) {
 	resp = other.postForm("/mfa", url.Values{"csrf": {other.csrf()}, "code": {codeAt(t, secret, 1)}})
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)
-	if amr := amrOf(t, acct.ID); amr != "pwd otp" {
+	if amr := sessionAMR(t, acct.ID); amr != "pwd,otp" {
 		t.Errorf("amr after two-factor = %q", amr)
 	}
 	other.call("GET", "/api/v1/me", nil, 200)
@@ -334,7 +324,7 @@ func TestE2EAppsThatRequireTwoFactor(t *testing.T) {
 	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, app.RedirectURIs[0]+"?code=") {
 		t.Fatalf("no code after two-factor: %q", loc)
 	}
-	if amr := amrOf(t, acct.ID); amr != "otp pwd" && amr != "pwd otp" {
+	if amr := sessionAMR(t, acct.ID); amr != "otp,pwd" && amr != "pwd,otp" {
 		t.Errorf("amr after the step-up = %q", amr)
 	}
 
@@ -384,7 +374,7 @@ func TestE2EAdministratorsResetTwoFactor(t *testing.T) {
 	resp := ub.sendJSON("GET", "/api/v1/me", nil)
 	wantStatus(t, resp, http.StatusUnauthorized)
 	drain(resp)
-	if has, _ := db.HasTOTP(user.ID); has {
+	if st, _ := db.GetMFAStatus(user.ID); st.TOTP {
 		t.Error("the authenticator app is still there")
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'mfa.reset' AND metadata->>'reason' = 'Lost the Sheikah Slate'`); n != 1 {

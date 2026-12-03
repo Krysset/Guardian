@@ -14,6 +14,10 @@ on:
 # A newer push to the same pull request cancels the run it replaces. The group starts with this workflow's
 # own name (github.workflow would be "release" when the release workflow calls it), and runs on main and
 # tags are never cancelled.
+# Read-only: these jobs only check out, build and test.
+permissions:
+  contents: read
+
 concurrency:
   group: chart-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -22,8 +26,10 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.16.3
       - name: Lint and render with every CI values file
@@ -53,15 +59,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.16.3
       - name: Build the images
         run: |
           docker build --build-arg VERSION=ci -t guardian-backend:ci backend
           docker build -t guardian-frontend:ci frontend
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with:
           cluster_name: guardian
       - name: Load the images into the cluster

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"flag"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"guardian/internal/auth"
 	"guardian/internal/backup"
 	"guardian/internal/config"
 	db "guardian/internal/store"
@@ -26,7 +25,7 @@ const backupUsage = `usage:
   guardian backup verify [--identity-file FILE] [FILE|-]
   guardian backup decrypt --identity-file FILE [--out FILE] [FILE|-]
   guardian restore [--execute --reason TEXT --confirm HOST] [--identity-file FILE] [--allow-other-issuer]
-                   [--apply-deletions FILE] [FILE|-]
+                   [--apply-deletions FILE|-] [FILE|-]
   guardian deletions export [--out FILE]
 
 Without --execute, backup and restore only show what they would do. See docs/INSTALL.md, "Backup and restore".`
@@ -36,211 +35,218 @@ type listFlag []string
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
+// backupFlags are the flags of the backup, restore and deletions commands.
+type backupFlags struct {
+	change
+	withoutAudit, otherIssuer   bool
+	recipientsFile, out, outDir string
+	identityFile, deletionsFile string
+	recipients                  listFlag
+	keep                        int
+	identities                  io.Reader // read from identityFile
+	in                          io.Reader // the file named on the command line, or stdin
+	fileNamed                   bool      // a file other than - was named
+}
+
 // runBackupCommand runs `guardian backup ...` or `guardian restore ...` and returns the exit code.
 func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
-	fail := func(err error) int {
-		fmt.Fprintln(stderr, "error:", err)
-		return 1
-	}
-	usage := func(msg string) int {
-		if msg != "" {
-			fmt.Fprintln(stderr, msg)
-		}
-		fmt.Fprintln(stderr, backupUsage)
-		return 2
-	}
-
+	c := cli{stderr, backupUsage}
 	command, args := args[0], args[1:]
 	if command == "backup" && len(args) > 0 && (args[0] == "verify" || args[0] == "decrypt") {
 		command, args = "backup "+args[0], args[1:]
 	}
 	if command == "deletions" {
 		if len(args) == 0 || args[0] != "export" {
-			return usage("")
+			return c.usage("")
 		}
 		command, args = "deletions export", args[1:]
 	}
-	fs := flag.NewFlagSet(command, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var (
-		execute, withoutAudit, otherIssuer   bool
-		reason, recipientsFile, out, outDir  string
-		identityFile, confirm, deletionsFile string
-		recipients                           listFlag
-		keep                                 int
-	)
+	fs := newFlags(command)
+	var f backupFlags
 	switch command {
 	case "backup":
-		fs.BoolVar(&execute, "execute", false, "")
-		fs.StringVar(&reason, "reason", "", "")
-		fs.Var(&recipients, "recipient", "")
-		fs.StringVar(&recipientsFile, "recipients-file", "", "")
-		fs.BoolVar(&withoutAudit, "without-audit", false, "")
-		fs.StringVar(&out, "out", "", "")
-		fs.StringVar(&outDir, "out-dir", "", "")
-		fs.IntVar(&keep, "keep", 0, "")
+		f.change.flags(fs, false)
+		fs.Var(&f.recipients, "recipient", "")
+		fs.StringVar(&f.recipientsFile, "recipients-file", "", "")
+		fs.BoolVar(&f.withoutAudit, "without-audit", false, "")
+		fs.StringVar(&f.out, "out", "", "")
+		fs.StringVar(&f.outDir, "out-dir", "", "")
+		fs.IntVar(&f.keep, "keep", 0, "")
 	case "backup verify":
-		fs.StringVar(&identityFile, "identity-file", "", "")
+		fs.StringVar(&f.identityFile, "identity-file", "", "")
 	case "backup decrypt":
-		fs.StringVar(&identityFile, "identity-file", "", "")
-		fs.StringVar(&out, "out", "", "")
+		fs.StringVar(&f.identityFile, "identity-file", "", "")
+		fs.StringVar(&f.out, "out", "", "")
 	case "restore":
-		fs.BoolVar(&execute, "execute", false, "")
-		fs.StringVar(&reason, "reason", "", "")
-		fs.StringVar(&confirm, "confirm", "", "")
-		fs.StringVar(&identityFile, "identity-file", "", "")
-		fs.BoolVar(&otherIssuer, "allow-other-issuer", false, "")
-		fs.StringVar(&deletionsFile, "apply-deletions", "", "")
+		f.change.flags(fs, true)
+		fs.StringVar(&f.identityFile, "identity-file", "", "")
+		fs.BoolVar(&f.otherIssuer, "allow-other-issuer", false, "")
+		fs.StringVar(&f.deletionsFile, "apply-deletions", "", "")
 	case "deletions export":
-		fs.StringVar(&out, "out", "", "")
+		fs.StringVar(&f.out, "out", "", "")
 	}
 	if err := fs.Parse(args); err != nil {
-		return usage(err.Error())
+		return c.usage(err.Error())
 	}
 	rest := fs.Args()
-	if outDir != "" && (out != "" || !execute) {
-		return usage("--out-dir needs --execute, and not --out")
+	if f.outDir != "" && (f.out != "" || !f.execute) {
+		return c.usage("--out-dir needs --execute, and not --out")
 	}
-	if keep < 0 || (keep > 0 && outDir == "") {
-		return usage("--keep needs --out-dir and a number of backups to keep")
+	if f.keep < 0 || (f.keep > 0 && f.outDir == "") {
+		return c.usage("--keep needs --out-dir and a number of backups to keep")
 	}
 	wantsFile := command != "backup" && command != "deletions export"
 	if (!wantsFile && len(rest) > 0) || len(rest) > 1 {
-		return usage("unexpected arguments: " + strings.Join(rest, " "))
+		return c.usage("unexpected arguments: " + strings.Join(rest, " "))
 	}
-
-	var identities io.Reader
-	if identityFile != "" {
-		b, err := os.ReadFile(identityFile)
+	if f.identityFile != "" {
+		b, err := os.ReadFile(f.identityFile)
 		if err != nil {
-			return fail(err)
+			return c.fail(err)
 		}
-		identities = strings.NewReader(string(b))
+		f.identities = strings.NewReader(string(b))
 	}
-	in := stdin
+	f.in = stdin
 	if wantsFile && len(rest) == 1 && rest[0] != "-" {
-		f, err := os.Open(rest[0])
+		file, err := os.Open(rest[0])
 		if err != nil {
-			return fail(err)
+			return c.fail(err)
 		}
-		defer f.Close()
-		in = f
+		defer file.Close()
+		f.in, f.fileNamed = file, true
 	}
 
 	// verify and decrypt run on the operator's machine: no configuration, no database.
 	switch command {
 	case "backup verify":
-		if _, err := backup.Verify(in, identities, stderr); err != nil {
-			return fail(err)
+		if _, err := backup.Verify(f.in, f.identities, stderr); err != nil {
+			return c.fail(err)
 		}
 		return 0
 	case "backup decrypt":
-		if identities == nil {
-			return usage("decrypt needs --identity-file")
+		if f.identities == nil {
+			return c.usage("decrypt needs --identity-file")
 		}
-		w, finish, err := output(out, stdout)
+		w, finish, err := output(f.out, stdout)
 		if err != nil {
-			return fail(err)
+			return c.fail(err)
 		}
-		if err := finish(backup.DecryptFile(in, identities, w)); err != nil {
-			return fail(err)
+		if err := finish(backup.DecryptFile(f.in, f.identities, w)); err != nil {
+			return c.fail(err)
 		}
 		return 0
 	}
 
 	cfg, err := loadConfig()
 	if err != nil {
-		return fail(fmt.Errorf("invalid configuration: %w", err))
+		return c.fail(fmt.Errorf("invalid configuration: %w", err))
 	}
-	connectCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	conn, err := db.Open(connectCtx, cfg.DB)
+	conn, ring, err := connect(cfg)
 	if err != nil {
-		return fail(err)
+		return c.fail(err)
 	}
-	ctx := context.Background()
-	ring, err := auth.ParseKeyring(cfg.Keyring)
+	opt := backup.Options{Issuer: cfg.IssuerURL, Keyring: ring, Execute: f.execute, Reason: f.reason}
+	switch command {
+	case "deletions export":
+		return exportDeletions(c, conn, f.out, stdout)
+	case "restore":
+		return restore(c, conn, opt, f, stdin)
+	}
+	return runBackup(c, conn, opt, f, stdout)
+}
+
+// exportDeletions writes the deletion log to path, or stdout (deletions export).
+func exportDeletions(c cli, conn *sql.DB, path string, stdout io.Writer) int {
+	w, finish, err := output(path, stdout)
 	if err != nil {
-		return fail(fmt.Errorf("the encryption keyring: %w", err))
+		return c.fail(err)
 	}
-	auth.SetKeyring(ring)
-	opt := backup.Options{Issuer: cfg.IssuerURL, Keyring: ring, Execute: execute, Reason: reason}
-
-	if command == "deletions export" {
-		w, finish, err := output(out, stdout)
-		if err != nil {
-			return fail(err)
-		}
-		n, err := backup.ExportDeletions(ctx, conn, w)
-		if err := finish(err); err != nil {
-			return fail(err)
-		}
-		fmt.Fprintf(stderr, "Wrote %d deletion log entries.\n", n)
-		return 0
+	n, err := backup.ExportDeletions(context.Background(), conn, w)
+	if err := finish(err); err != nil {
+		return c.fail(err)
 	}
+	fmt.Fprintf(c.stderr, "Wrote %d deletion log entries.\n", n)
+	return 0
+}
 
-	if command == "restore" {
-		var deletions []db.Deletion
-		if deletionsFile != "" {
-			f, err := os.Open(deletionsFile)
-			if err != nil {
-				return fail(err)
-			}
-			deletions, err = backup.ReadDeletions(f)
-			f.Close()
-			if err != nil {
-				return fail(err)
-			}
+// restore restores a backup, with the deletion log applied after it when one is given.
+func restore(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdin io.Reader) int {
+	var deletions []db.Deletion
+	in := f.in
+	if f.deletionsFile == "-" {
+		// The log, then the backup, both on stdin.
+		if f.fileNamed {
+			return c.usage("--apply-deletions - reads the deletion log from stdin, so the backup must follow it there too (-)")
 		}
-		err := backup.Restore(ctx, conn, backup.RestoreOptions{
-			Options: opt, Confirm: confirm, Identities: identities, AllowOtherIssuer: otherIssuer, Deletions: deletions,
-		}, in, stderr)
+		var err error
+		if deletions, in, err = backup.SplitDeletions(stdin); err != nil {
+			return c.fail(err)
+		}
+	} else if f.deletionsFile != "" {
+		file, err := os.Open(f.deletionsFile)
 		if err != nil {
-			return fail(err)
+			return c.fail(err)
 		}
-		return 0
+		deletions, err = backup.ReadDeletions(file)
+		file.Close()
+		if err != nil {
+			return c.fail(err)
+		}
 	}
+	err := backup.Restore(context.Background(), conn, backup.RestoreOptions{
+		Options: opt, Confirm: f.confirm, Identities: f.identities, AllowOtherIssuer: f.otherIssuer, Deletions: deletions,
+	}, in, c.stderr)
+	if err != nil {
+		return c.fail(err)
+	}
+	return 0
+}
 
-	list := strings.Join(recipients, "\n")
-	if recipientsFile != "" {
-		b, err := os.ReadFile(recipientsFile)
+// runBackup writes an encrypted backup (backup). With --out-dir, as the chart's scheduled backup does, its
+// deletion log goes next to it and backups beyond --keep are removed.
+func runBackup(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdout io.Writer) int {
+	list := strings.Join(f.recipients, "\n")
+	if f.recipientsFile != "" {
+		b, err := os.ReadFile(f.recipientsFile)
 		if err != nil {
-			return fail(err)
+			return c.fail(err)
 		}
 		list += "\n" + string(b)
 	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
-	if outDir != "" {
-		out = filepath.Join(outDir, "guardian-"+stamp+".gbk")
+	out := f.out
+	if f.outDir != "" {
+		out = filepath.Join(f.outDir, "guardian-"+stamp+".gbk")
 	}
+	ctx := context.Background()
 	w, finish := io.Writer(io.Discard), func(err error) error { return err }
-	if execute {
+	if f.execute {
+		var err error
 		if w, finish, err = output(out, stdout); err != nil {
-			return fail(err)
+			return c.fail(err)
 		}
 	}
-	if err := finish(backup.Backup(ctx, conn, backup.BackupOptions{Options: opt, Recipients: list, WithAudit: !withoutAudit}, w, stderr)); err != nil {
-		return fail(err)
+	if err := finish(backup.Backup(ctx, conn, backup.BackupOptions{Options: opt, Recipients: list, WithAudit: !f.withoutAudit}, w, c.stderr)); err != nil {
+		return c.fail(err)
 	}
-	if outDir == "" {
+	if f.outDir == "" {
 		return 0
 	}
-	// A scheduled backup (the chart's CronJob): the deletion log goes next to it, and old ones are removed.
-	dw, finishDeletions, err := output(filepath.Join(outDir, "deletions-"+stamp+".log"), stdout)
+	dw, finishDeletions, err := output(filepath.Join(f.outDir, "deletions-"+stamp+".log"), stdout)
 	if err != nil {
-		return fail(err)
+		return c.fail(err)
 	}
 	n, err := backup.ExportDeletions(ctx, conn, dw)
 	if err := finishDeletions(err); err != nil {
-		return fail(err)
+		return c.fail(err)
 	}
-	fmt.Fprintf(stderr, "Wrote %s and its deletion log (%d entries).\n", out, n)
-	removed, err := pruneBackups(outDir, keep)
+	fmt.Fprintf(c.stderr, "Wrote %s and its deletion log (%d entries).\n", out, n)
+	removed, err := pruneBackups(f.outDir, f.keep)
 	for _, name := range removed {
-		fmt.Fprintf(stderr, "Removed the old backup %s.\n", name)
+		fmt.Fprintf(c.stderr, "Removed the old backup %s.\n", name)
 	}
 	if err != nil {
-		return fail(err)
+		return c.fail(err)
 	}
 	return 0
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -55,7 +56,7 @@ func requireMachineToken(next http.Handler) http.Handler {
 			return
 		}
 		app, err := db.GetAppByClientID(clientID)
-		if err != nil || !app.Enabled || !slices.Contains(app.GrantTypes, "client_credentials") {
+		if err != nil || !app.Enabled || !app.MachineAPI {
 			unauthorized()
 			return
 		}
@@ -63,32 +64,32 @@ func requireMachineToken(next http.Handler) http.Handler {
 	})
 }
 
-// machineUserJSON is how an account is shown to an app: the claims the app's allowed scopes permit, and,
-// if the app may use the groups scope, its groups among the app's linked groups. An app that is not
-// first-party only learns what the person agreed to give it: the claims of the scopes they consented to
-// (none if they never signed in to it), besides their sub and groups, which are the app's own access data.
-func machineUserJSON(app db.App, acct db.Account) (map[string]any, error) {
-	scopes := app.Scopes
-	if !app.IsFirstParty {
-		consented, err := db.GetConsent(acct.ID, app.ID)
-		if err != nil {
-			return nil, err
+// basicClaims are what every app that may see an account learns about it, whatever else the person agreed
+// to: who they are by name. The sign-up page says so.
+var basicClaims = []string{"preferred_username", "name"}
+
+// machineUserJSON is how an account is shown to an app: sub, username and display name (basicClaims), and,
+// if the app may use the groups scope, its groups among the app's linked groups. The other claims the app's
+// scopes allow (email, the rest of the profile) only with the person's permission: a first-party app once
+// they have signed in to it, any other app for the scopes they consented to. An app a Guardian admin gave
+// member details (member_details) gets them for everyone it lists.
+func machineUserJSON(app db.App, m db.MachineMember) map[string]any {
+	var scopes []string
+	switch {
+	case app.MemberDetails:
+		scopes = app.Scopes
+	case app.IsFirstParty:
+		if m.UsedApp {
+			scopes = app.Scopes
 		}
-		scopes = slices.DeleteFunc(slices.Clone(scopes), func(s string) bool { return !slices.Contains(consented, s) })
+	default:
+		scopes = slices.DeleteFunc(slices.Clone(app.Scopes), func(s string) bool { return !slices.Contains(m.Consent, s) })
 	}
-	names, err := db.GetScopeClaims(scopes)
-	if err != nil {
-		return nil, err
-	}
-	out := oidc.BuildClaims(acct, names)
+	out := oidc.BuildClaims(m.Account, append(db.ScopeClaims(scopes), basicClaims...))
 	if slices.Contains(app.Scopes, "groups") {
-		groups, err := db.AccountAppGroups(acct.ID, app.ID)
-		if err != nil {
-			return nil, err
-		}
-		out["groups"] = groups
+		out["groups"] = m.Groups
 	}
-	return out, nil
+	return out
 }
 
 func machineSelf(w http.ResponseWriter, r *http.Request) {
@@ -121,12 +122,7 @@ func machineGroupMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(members))
 	for _, m := range members {
-		u, err := machineUserJSON(app, m)
-		if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Failed to list members")
-			return
-		}
-		out = append(out, u)
+		out = append(out, machineUserJSON(app, m))
 	}
 	httpx.JSON(w, http.StatusOK, list(out))
 }
@@ -146,15 +142,14 @@ func machineUser(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	acct, err := db.GetAccount(sub)
-	if err != nil || acct.Status != "active" {
+	m, err := db.GetMachineMember(app.ID, sub)
+	if errors.Is(err, sql.ErrNoRows) {
 		notFound()
 		return
 	}
-	u, err := machineUserJSON(app, acct)
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
 		return
 	}
-	httpx.JSON(w, http.StatusOK, u)
+	httpx.JSON(w, http.StatusOK, machineUserJSON(app, m))
 }

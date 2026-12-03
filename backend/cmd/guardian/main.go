@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"guardian/internal/tlspolicy"
 	"io"
 	"log/slog"
 	"os"
@@ -42,10 +43,12 @@ func main() {
 
 	// .env is optional: in containers the variables are injected directly.
 	envErr := godotenv.Load()
+	// Before anything hashes a password: keep Go's garbage under the container's memory limit.
+	server.SetMemoryLimit()
 
 	if command == "keys" || command == "mfa" {
 		os.Exit(runKeysCommand(os.Args[1:], os.Stdout, os.Stderr, func() (config.Config, error) {
-			cfg, err := config.Load()
+			cfg, err := loadConfig()
 			slog.SetDefault(newLogger(cfg.Log, os.Stderr))
 			return cfg, err
 		}))
@@ -53,7 +56,7 @@ func main() {
 	if command == "backup" || command == "restore" || command == "deletions" {
 		// stdout carries the backup, so log lines go to stderr.
 		os.Exit(runBackupCommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, func() (config.Config, error) {
-			cfg, err := config.Load()
+			cfg, err := loadConfig()
 			slog.SetDefault(newLogger(cfg.Log, os.Stderr))
 			return cfg, err
 		}))
@@ -63,7 +66,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	cfg, err := config.Load()
+	cfg, err := loadConfig()
 	slog.SetDefault(newLogger(cfg.Log, os.Stdout))
 	if envErr != nil {
 		slog.Debug("no .env file loaded", "error", envErr)
@@ -122,4 +125,14 @@ func flatten(errs []error) []error {
 		}
 	}
 	return out
+}
+
+// loadConfig reads the configuration and applies what every command needs before it connects anywhere:
+// the TLS key exchange (TLS_POST_QUANTUM).
+func loadConfig() (config.Config, error) {
+	cfg, err := config.Load()
+	if err == nil {
+		err = tlspolicy.Configure(cfg.PostQuantumTLS)
+	}
+	return cfg, err
 }

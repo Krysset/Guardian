@@ -4,7 +4,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"guardian/internal/auth"
 	"guardian/internal/httpx"
@@ -96,6 +98,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, ErrTooManySignups):
 		page.Error = "Too many accounts were created from your network. Try again in an hour."
+		w.Header().Set("Retry-After", strconv.Itoa(int(SignupWindow.Seconds())))
 		show(http.StatusTooManyRequests)
 		return
 	case err != nil:
@@ -122,7 +125,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Sign-up signs the new account in and continues where it started.
-	if _, err := httpx.StartSession(w, r, acct.ID); err != nil {
+	if _, err := startReplacingSession(w, r, acct.ID); err != nil {
 		slog.Error("failed to start a session", "error", err)
 		Error(w, ServerError)
 		return
@@ -132,7 +135,12 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 // honeypotHit records a form whose hidden honeypot field was filled in: a bot, since people never see it.
+// The audit log gets the first hit from an address each hour, not every one: a bot can send thousands a
+// second, and audit entries are kept for months. The metric still counts them all.
 func honeypotHit(r *http.Request, form string) {
 	httpx.CountRefused("honeypot")
-	db.Audit("honeypot", "", "", httpx.ClientIP(r), map[string]any{"form": form})
+	ip := httpx.ClientIP(r)
+	if n, err := db.RateLimitHit("honeypot:ip:"+httpx.LimitAddress(ip), time.Hour); err == nil && n == 1 {
+		db.Audit("honeypot", "", "", ip, map[string]any{"form": form})
+	}
 }

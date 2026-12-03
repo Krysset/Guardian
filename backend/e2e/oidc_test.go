@@ -25,9 +25,7 @@ import (
 func TestE2ELoginIssuesSignedAccessAndIDTokens(t *testing.T) {
 	testutil.Reset(t)
 	user := testutil.CreateAccount(t, "alice")
-	if _, err := db.UpdateProfile(db.Account{ID: user.ID, DisplayName: "Alice A", Email: "alice@example.com"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetProfile(t, user.ID, "Alice A", "alice@example.com")
 	app, secret := testutil.CreateApp(t, "billing", testutil.AppOptions{FirstParty: true})
 	b := newBrowser(t)
 	tok := b.signIn(app, secret, "alice", "openid profile email")
@@ -59,7 +57,7 @@ func TestE2ELoginIssuesSignedAccessAndIDTokens(t *testing.T) {
 	idt := parseJWT(t, tok.ID, jwt.WithIssuer(testIssuer), jwt.WithAudience(app.ClientID))
 	claims := idt.Claims.(jwt.MapClaims)
 	if claims["sub"] != user.ID || claims["nonce"] != "n-1" || claims["email"] != "alice@example.com" ||
-		claims["email_verified"] != false || claims["name"] != "Alice A" || claims["preferred_username"] != "alice" {
+		claims["email_verified"] != true || claims["name"] != "Alice A" || claims["preferred_username"] != "alice" {
 		t.Errorf("ID token claims = %v", claims)
 	}
 	if str(claims["sid"]) == "" || claims["sid"] != at["sid"] {
@@ -383,9 +381,7 @@ func TestE2ERefreshTokensAreStableAndRecheckEverything(t *testing.T) {
 	}
 
 	// profile changes show up at the next refresh
-	if _, err := db.UpdateProfile(db.Account{ID: user.ID, DisplayName: "Alice Renamed"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetProfile(t, user.ID, "Alice Renamed", "")
 	if id := parseJWT(t, refreshed(t, app, secret, tok.Refresh).ID).Claims.(jwt.MapClaims); id["name"] != "Alice Renamed" {
 		t.Errorf("the refreshed ID token still says %v", id["name"])
 	}
@@ -429,11 +425,12 @@ func TestE2ESessionTimeoutsEndRefreshes(t *testing.T) {
 	testutil.CreateAccount(t, "alice")
 	app, secret := testutil.CreateApp(t, "billing", testutil.AppOptions{FirstParty: true})
 
-	// idle: not used for longer than SESSION_IDLE_TIMEOUT (30 minutes in these tests)
+	// idle: not used for longer than SESSION_IDLE_TIMEOUT (30 minutes in these tests), plus the 15 minutes
+	// last_seen_at may lag behind
 	b := newBrowser(t)
 	tok := b.signIn(app, secret, "alice", "openid")
 	sid := str(verifyAccessToken(t, app, tok.Access)["sid"])
-	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '31 minutes' WHERE id = $1`, sid)
+	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '46 minutes' WHERE id = $1`, sid)
 	refreshRefused(t, app, secret, tok.Refresh)
 	if status, _ := userinfoStatus(t, tok.Access); status != http.StatusUnauthorized {
 		t.Errorf("userinfo for an idle session = %d", status)

@@ -1,0 +1,12 @@
+# Keeps the pinned GitHub Actions (full commit SHAs, with the tag as a comment) and the base images current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /backend
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /frontend
+    schedule: { interval: weekly }

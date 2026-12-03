@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -63,6 +65,8 @@ type Page struct {
 	Recovery     bool         // S13: asking for a recovery code instead of an authenticator code
 	Key          bool         // S14 / S15: a security key instead of a code
 	KeyOptions   string       // S1, S14, S15: the WebAuthn options (JSON) for the page's script
+	KeyToken     string       // S12: the key dialog's token, beside the link's own Token
+	AskCode      bool         // S12: a passkey-only account with an authenticator app or recovery codes
 	HasTOTP      bool         // S13: the account has an authenticator app (offer it)
 	HasKeys      bool         // S13: the account has security keys (offer them)
 	QRCode       template.URL // S15: the QR code, a data: URI that html/template would otherwise refuse
@@ -88,9 +92,6 @@ var footerLinks struct{ HelpURL, PrivacyURL string }
 // requireEmail makes an email address mandatory at sign-up (REQUIRE_EMAIL).
 var requireEmail bool
 
-// SendLogoutNotices delivers back-channel logouts. The oidc package sets it (web cannot import oidc).
-var SendLogoutNotices = func([]db.LogoutNotice) {}
-
 // Configure must be called once at startup, before serving. The configuration is already validated.
 func Configure(cfg config.Config) {
 	footerLinks.HelpURL = cfg.HelpURL
@@ -105,10 +106,20 @@ func Configure(cfg config.Config) {
 // RequireEmail reports whether sign-up needs an email address.
 func RequireEmail() bool { return requireEmail && mail.Enabled() }
 
-// assetVersions maps each static file to a hash of its content. Pages link to /static/<name>?v=<hash>,
-// so a file can be cached for a year and a new release still loads the new file.
-var assetVersions = func() map[string]string {
-	versions := map[string]string{}
+// asset is a static file as served: its bytes (the stylesheet with its links versioned), a gzipped copy when
+// that is smaller (text formats), its version (a hash of the bytes) and its type.
+type asset struct {
+	body, gz []byte
+	version  string
+	ctype    string
+}
+
+// assets are the files under static/, prepared once. Pages link to /static/<name>?v=<version>, so a file can
+// be cached for a year and a new release still loads the new file; the stylesheet's own links (fonts,
+// background, logo) are versioned the same way. Unversioned requests get an ETag and answer 304 when
+// nothing changed.
+var assets = func() map[string]*asset {
+	out := map[string]*asset{}
 	err := fs.WalkDir(staticFiles, "static", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -117,23 +128,55 @@ var assetVersions = func() map[string]string {
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(b)
-		versions[path.Base(p)] = hex.EncodeToString(sum[:6])
+		out[path.Base(p)] = &asset{body: b}
 		return nil
 	})
 	if err != nil {
 		panic(err)
 	}
-	return versions
+	version := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:6]) }
+	for name, a := range out {
+		if path.Ext(name) != ".css" {
+			a.version = version(a.body)
+		}
+	}
+	for name, a := range out {
+		if path.Ext(name) == ".css" {
+			css := string(a.body)
+			for other, o := range out {
+				css = strings.ReplaceAll(css, "url("+other+")", "url("+other+"?v="+o.version+")")
+			}
+			a.body = []byte(css)
+			a.version = version(a.body)
+		}
+		a.ctype = mime.TypeByExtension(path.Ext(name))
+		if path.Ext(name) == ".woff2" { // not in Go's built-in table, and the image has no mime.types
+			a.ctype = "font/woff2"
+		}
+		if a.ctype == "" {
+			a.ctype = "application/octet-stream"
+		}
+		switch path.Ext(name) {
+		case ".css", ".js", ".svg", ".txt":
+			var buf bytes.Buffer
+			zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+			zw.Write(a.body)
+			zw.Close()
+			if buf.Len() < len(a.body) {
+				a.gz = buf.Bytes()
+			}
+		}
+	}
+	return out
 }()
 
 var funcs = template.FuncMap{
 	"asset": func(name string) string {
-		v, ok := assetVersions[name]
+		a, ok := assets[name]
 		if !ok {
 			panic("unknown static file " + name)
 		}
-		return "/static/" + name + "?v=" + v
+		return "/static/" + name + "?v=" + a.version
 	},
 	"footer": func() any { return footerLinks },
 	// mail reports whether Guardian sends email: the email field, "Forgot password?" and resets need it.
@@ -170,10 +213,10 @@ var pages = func() map[string]*template.Template {
 	return m
 }()
 
-// contentSecurityPolicy allows only Guardian's own styles and script. App logos may come from any https
-// address. There is no form-action directive on purpose: some browsers apply it to the redirect after a
-// POST, which would block the redirect back to the app.
-const contentSecurityPolicy = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https: data:; " +
+// contentSecurityPolicy allows only Guardian's own styles, script and images (app logos are uploaded to
+// Guardian, so showing one tells no other host who looked). There is no form-action directive on purpose:
+// some browsers apply it to the redirect after a POST, which would block the redirect back to the app.
+const contentSecurityPolicy = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; " +
 	"font-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 // Render writes the named page with the headers every sign-in page needs.
@@ -285,36 +328,37 @@ func ScopeLines(appName string, scopes []db.Scope) []string {
 	return lines
 }
 
-// serveStatic serves the files under static/. Requests with the current ?v= are cached for a year.
+// serveStatic serves the files under static/. Requests with the current ?v= are cached for a year; others
+// for an hour, with an ETag. Text formats go gzipped to browsers that accept it.
 func serveStatic(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/static/")
-	version, ok := assetVersions[name]
+	a, ok := assets[strings.TrimPrefix(r.URL.Path, "/static/")]
 	if !ok {
 		Error(w, NotFound)
 		return
 	}
-	b, err := staticFiles.ReadFile("static/" + name)
-	if err != nil {
-		Error(w, NotFound)
-		return
-	}
 	h := w.Header()
-	ctype := mime.TypeByExtension(path.Ext(name))
-	if path.Ext(name) == ".woff2" { // not in Go's built-in table, and the image has no mime.types
-		ctype = "font/woff2"
-	}
-	if ctype == "" {
-		ctype = "application/octet-stream"
-	}
-	h.Set("Content-Type", ctype)
+	h.Set("Content-Type", a.ctype)
 	h.Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Get("v") == version {
+	h.Set("ETag", `"`+a.version+`"`)
+	if r.URL.Query().Get("v") == a.version {
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		h.Set("Cache-Control", "public, max-age=3600")
 	}
-	if r.Method == http.MethodHead {
+	body := a.body
+	if a.gz != nil {
+		h.Set("Vary", "Accept-Encoding")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			h.Set("Content-Encoding", "gzip")
+			body = a.gz
+		}
+	}
+	if r.Header.Get("If-None-Match") == `"`+a.version+`"` {
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.Write(b)
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method != http.MethodHead {
+		w.Write(body)
+	}
 }

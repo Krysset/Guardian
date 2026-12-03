@@ -14,7 +14,7 @@ people sign in to.
 |---|---|---|
 | Username | To sign in, and as `preferred_username` for apps | `account` |
 | Password | To sign in. Only an argon2id hash is kept. | `account` |
-| Display name, given and family name, picture address, language, time zone | Optional. Given to apps that ask for the `profile` scope; the time zone also formats times in emails. | `account` |
+| Display name, given and family name, picture, language, time zone | Optional. Given to apps that ask for the `profile` scope; the time zone also formats times in emails. The picture is uploaded to Guardian, re-encoded without its metadata (such as where a photo was taken), and served to anyone with its random address, which apps get as the `picture` claim. It is deleted when replaced or removed, and when the account is erased. | `account`, `media` |
 | Email address, and when it was confirmed | Optional (required with `REQUIRE_EMAIL`). Password resets and security notices; given to apps with the `email` scope. | `account` |
 | Two-factor: authenticator app secret, security keys and passkeys (public keys, names, last use), recovery codes | To sign in with two-factor. The app secret is encrypted with the keyring; recovery codes are hashed; security keys are only public keys. | `account_mfa` |
 | Group memberships, with who added them and when they expire | To decide which apps someone may use, and what the apps are told | `group_member` |
@@ -22,7 +22,7 @@ people sign in to.
 | Notification choices and the daily summary's hour; notifications waiting for the summary (one line: who asks to join which group, and a link) | So people get the emails they chose, when they chose | `notification_setting`, `notification_schedule`, `notification_pending` |
 | Sessions: when signed in, last active, IP address, browser (user agent), how they signed in | To keep people signed in, to show them where they are signed in, and to sign them out | `session` |
 | Apps a person has used, consents given | To skip asking again, and for "Connected apps" | `app_user`, `account_consent` |
-| Refresh tokens and authorization codes | Sign-in to apps. Only hashes are kept; for apps without a secret, a replaced token keeps its successor encrypted with the keyring for `REFRESH_REUSE_GRACE` (30 seconds), so a retry gets it again. | `refresh_token`, `authorization_code` |
+| Refresh tokens and authorization codes | Sign-in to apps. No token is kept: codes and stable refresh tokens as hashes; for apps without a secret, one key per sign-in, encrypted with the keyring, that checks its tokens. | `refresh_token`, `authorization_code` |
 | One-time links (password reset, email confirmation) | Only hashes, until used or expired | `account_token` |
 | Audit log: what happened, when, by which account, about which account, app or group, and the IP address | Security and accountability | `audit_log` |
 | Rate-limit counters per account and address (a sign-in name that matches no account only as a keyed hash, since it is sometimes a password typed in the wrong field) | Abuse protection | `rate_limit` |
@@ -42,7 +42,7 @@ never carry anything about a person (`docs/METRICS.md`).
 | Who | Sees |
 |---|---|
 | The person | Everything about themselves, in the account area and in their data download |
-| Apps they sign in to | The claims of the scopes the app may ask for: `sub`, and with `profile` the profile fields, with `email` the address, with `groups` the keys of the app's groups they are in. An app that is not first-party asks for consent first. Apps with the machine API can list the active members of their own linked groups; an app that is not first-party gets only `sub`, the groups, and the claims each person consented to. |
+| Apps they sign in to | The claims of the scopes the app may ask for: `sub`, and with `profile` the profile fields, with `email` the address, with `groups` the keys of the app's groups they are in. An app that is not first-party asks for consent first. Apps with the machine API can list the active members of their own linked groups, with their `sub`, username, display name and groups; the email and the rest of the profile only of people who signed in to a first-party app or consented to another, unless a Guardian admin gave the app member details (for an app that must reach members who have not signed in yet). Sign-up says so. |
 | Group owners | The usernames and display names of their groups' members, and of people asking to join, with their messages |
 | App admins | Their app's settings and its audit entries, which name the accounts involved, without IP addresses |
 | Guardian admins | Accounts (email addresses masked until shown), groups, apps and the full audit log, with IP addresses |

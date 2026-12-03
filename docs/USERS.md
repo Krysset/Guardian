@@ -67,7 +67,7 @@ personal details by accident.
 |---|---|---|---|
 | V1 | Sign in with username or email and password. | 0.1 | done |
 | V2 | Clear messages for wrong credentials and too many attempts, never revealing whether an account exists. | 0.1 | done |
-| V3 | Create an account: username and password; email optional, or required when the operator sets `REQUIRE_EMAIL`, and confirmed by a link. The password is typed twice. After sign-up the user is signed in and continues to the app they came from; when they gave an email, only once it is confirmed. The sign-up page shows three notices: without an email only an admin can reset a forgotten password; Guardian is a hobby project under development; use a unique password. | 0.1 (email 0.3) | done |
+| V3 | Create an account: username and password; email optional, or required when the operator sets `REQUIRE_EMAIL`, and confirmed by a link. The password is typed twice. After sign-up the user is signed in and continues to the app they came from; when they gave an email, only once it is confirmed. The sign-up page shows four notices: without an email only an admin can reset a forgotten password; Guardian is a hobby project under development; use a unique password; apps reached through a group see the username, display name and groups, and the email and rest of the profile only after a sign-in or consent. | 0.1 (email 0.3) | done |
 | V4 | Understand what went wrong when an app sends a broken sign-in request, an expired form, or a page that does not exist. | 0.1 | done |
 | V5 | Forgot password: ask for a reset link (the answer is the same whether or not the account exists), then set a new password from the link. Two-factor still applies afterwards. | 0.3 | done |
 | V6 | See the result of an email confirmation link: confirmed, expired, or the address is now used by another account. | 0.3 | done |
@@ -94,7 +94,7 @@ Everything a visitor has, plus:
 
 | Id | Requirement | API / web | Status |
 |---|---|---|---|
-| U7 | View and change their profile: display, given and family name, picture, locale, time zone. The email address is shown masked (for example `a•••@example.com`) until the user chooses to show it. | 0.1 / 0.4 | done |
+| U7 | View and change their profile: display, given and family name, picture (uploaded to Guardian, which serves it; 1.0), locale, time zone. The email address is shown masked (for example `a•••@example.com`) until the user chooses to show it. | 0.1 / 0.4 | done |
 | U8 | Change their username. | 0.1 / 0.4 | done |
 | U9 | Add, change or remove their email; a new address shows as waiting for confirmation until its link is used, and the old address is told. | 0.3 / 0.4 | done |
 | U10 | Change their password with the current one; their other sessions end. | 0.1 / 0.4 | done (the current password is replaced by "Confirm it's you", U16) |
@@ -109,6 +109,7 @@ Everything a visitor has, plus:
 | U19 | A home page (`/`) without personal details: no email, sessions or other data, only their apps (U20), the way to the account area (and the admin area for admins) and any action needed (for example "set up two-factor" or "confirm your new email address", without showing the address). | 0.1 (simple) / 0.4 | done |
 | U20 | See the apps they can use, each opening the app's homepage: the apps they are connected to (have signed in to), and the apps available to them that they have not used yet. Apps without a homepage, or that they may not sign in to, are left out. | 0.1 / 0.4 | done |
 | U21 | Choose how notifications that are not about security come, per kind: an email right away, in one daily summary at an hour they choose (in their time zone), or not at all. They see the security emails, which always come, and the address emails go to. Group owners choose for requests to join their groups; Guardian admins for groups without owners. | 1.0 / 1.0 | done |
+| U22 | Sign in with passkeys only: remove their password after signing in with a passkey on its own (warned when it is their only one), and set one again at any time. The last passkey of such an account stays. A reset link adds a new passkey instead of a password, after their authenticator code or a recovery code when they have one; setting a password instead stays possible. | 1.0 | done |
 
 ## Group owner
 
@@ -120,7 +121,7 @@ Everything a user has, plus, for each group they own:
 | O2 | See each group's active members and when their memberships expire. | 0.1 / 0.4 | done |
 | O3 | Add a member by typing their exact username or email, optionally with an expiry, and remove members. There are no suggestions or partial matches, so nothing leaks: the answer is only "No user found" or "User added". | 0.1 / 0.4 | done |
 | O4 | Two-factor is required for them. | 0.3 | done |
-| O5 | See which apps their groups are linked to (names only; linking stays with admins). | 0.1 / 0.4 | done |
+| O5 | See which apps their groups are linked to (names only; linking is for Guardian admins, and for the app's admins with groups they own, A18). | 0.1 / 0.4 | done |
 
 ## App admin
 
@@ -130,8 +131,8 @@ which Guardian admins choose (A32). Guardian admins can do all of these for ever
 | Id | Requirement | API / web | Status |
 |---|---|---|---|
 | A15 | List apps: Guardian admins see all, app admins their own. | 0.1 / 0.4 | done |
-| A17 | Change the app's settings: names, logo, URLs, redirect URIs, back-channel logout URI, skipping consent, token lifetime, scopes. App admins may not change where codes go (redirect and sign-out URIs), the back-channel URIs, skipping consent, scopes or "Require two-factor"; for Guardian admins those changes, like creating and deleting apps and rotating secrets, need a recent sign-in. | 0.1 / 0.4 | done |
-| A18 | Set the access rule and the linked groups (app admins: only groups they own). Turning machine API access on or off is for Guardian admins only, because it widens what the app can read about users. | 0.1 / 0.4 | done |
+| A17 | Change the app's settings: names, logo (uploaded to Guardian; 1.0), URLs, redirect URIs, back-channel logout URI, skipping consent, token lifetime, scopes. App admins may not change where codes go (redirect and sign-out URIs), the back-channel URIs, skipping consent, scopes or "Require two-factor"; for Guardian admins those changes, like creating and deleting apps and rotating secrets, need a recent sign-in. | 0.1 / 0.4 | done |
+| A18 | Set the access rule and the linked groups (app admins: only groups they own). Turning machine API access on or off, and giving the app its members' details (their email and profile before they sign in to it), is for Guardian admins only, with a recent confirm-it's-you to turn either on, because it widens what the app can read about users. | 0.1 / 0.4 | done |
 | A19 | Rotate the client secret, with a grace period for the old one. | 0.1 / 0.4 | done |
 | A20 | Disable and re-enable the app. | 0.1 / 0.4 | done |
 | A21 | Copy what is needed to configure the app: discovery URL, client id, redirect URIs. | 0.4 | done |
@@ -154,7 +155,7 @@ Everything an app admin has for every app, and everything a group owner has for 
 | A6 | Set a temporary password, typed twice, which signs the account out everywhere and must be changed at the next sign-in (U3). From 0.5 Guardian can also generate one and copy it to the clipboard. | 0.1 / 0.4 | done |
 | A7 | Delete an account: disabled at once, erased after the grace period (0.3), or erased at once ("erase now", 0.3). | 0.1, grace and erase 0.3 / 0.4 | done |
 | A8 | Restore a deleted account during its grace period. | 0.3 / 0.4 | done |
-| A9 | Reset an account's two-factor, giving a reason; the user is emailed. | 0.3 / 0.4 | done |
+| A9 | Reset an account's two-factor, giving a reason; the user is emailed. Refused for an account without a password (U22) until it has a temporary one. | 0.3 / 0.4 | done |
 | A10 | Sign an account out everywhere without disabling it. Admins do not see the account's sessions. | 0.1 / 0.4 | done |
 
 **Groups**
@@ -175,7 +176,7 @@ Everything an app admin has for every app, and everything a group owner has for 
 |---|---|---|---|
 | A16 | Register an app; a confidential app's secret is shown once. | 0.1 / 0.4 | done |
 | A25 | Delete an app, with its secrets, tokens and consents. | 0.1 / 0.4 | done |
-| A30 | Choose how an app's tokens are signed: RS256 (the default, which every OIDC app handles) or ES256 (smaller and faster, for apps that support it). Each algorithm has its own key and rotation, and a change applies at the app's next sign-in or refresh. | 1.0 / 1.0 | done |
+| A30 | Choose how an app's tokens are signed: RS256 (the default, which every OIDC app handles), ES256 (smaller and faster) or ML-DSA-87 (post-quantum, CNSA 2.0), for apps that support them. Each algorithm has its own key and rotation, and a change applies at the app's next sign-in or refresh. | 1.0 / 1.0 | done |
 | A31 | An app can ask for two-factor for a single sign-in (`acr_values=mfa`), for example before a sensitive action; the tokens say whether the sign-in met it (`acr`). | 1.0 / — | done |
 | A32 | Choose an app's admins: an owner group whose members manage the app (A15 to A22), or none. | 1.0 / 1.0 | done |
 | A33 | Let people ask to join a group (only groups marked requestable): from the account area or from the page that refuses them an app. The group's owners decide, or Guardian admins when it has none; both sides are emailed; an approval adds the membership, optionally with an expiry. | 1.0 / 1.0 | done |

@@ -1,4 +1,7 @@
 {{- $bundled := eq .Values.database.mode "bundled" -}}
+{{- if and $bundled (eq .Values.config.tlsPostQuantum "require") }}
+{{- fail "config.tlsPostQuantum require needs TLS to the database, which the bundled Postgres does not offer: use database.mode external with sslMode verify-full, or prefer" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,6 +18,7 @@ data:
   TRUSTED_PROXY_CIDRS: {{ join "," . | quote }}
   {{- end }}
   LOG_FORMAT: {{ .Values.config.logFormat | quote }}
+  TLS_POST_QUANTUM: {{ .Values.config.tlsPostQuantum | quote }}
   LOG_LEVEL: {{ .Values.config.logLevel | quote }}
   {{- with .Values.config.sessionIdleTimeout }}
   SESSION_IDLE_TIMEOUT: {{ . | quote }}

@@ -49,6 +49,8 @@ func Mount(r chi.Router) {
 	r.Post("/request-access", requestAccessSubmit)
 	r.Get("/static/*", serveStatic)
 	r.Head("/static/*", serveStatic)
+	r.Get("/media/{id}", serveMedia)
+	r.Head("/media/{id}", serveMedia)
 }
 
 // Sign-ins on the sign-in pages. Neither metric has anything about who: only how, and why not.
@@ -110,16 +112,11 @@ func MustChangePasswordURL(returnTo string) string {
 
 // signedInPage is S8: the browser already has a session and nowhere to go.
 func signedInPage(w http.ResponseWriter, r *http.Request, sess db.Session) {
-	acct, err := db.GetAccount(sess.AccountID)
-	if err != nil {
-		Error(w, ServerError)
-		return
-	}
-	if acct.MustChangePassword {
+	if sess.MustChangePassword {
 		http.Redirect(w, r, MustChangePasswordURL(""), http.StatusFound)
 		return
 	}
-	Render(w, http.StatusOK, "signedin", Page{Title: "Signed in", Username: acct.Username, CSRF: httpx.CSRFToken(w, r)})
+	Render(w, http.StatusOK, "signedin", Page{Title: "Signed in", Username: sess.Username, CSRF: httpx.CSRFToken(w, r)})
 }
 
 func loginPage(w http.ResponseWriter, r *http.Request) {
@@ -127,10 +124,7 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := httpx.SessionFromRequest(r); ok {
 		// An app asked for a fresh sign-in (prompt=login or max_age): show the form, with the username.
 		if r.URL.Query().Get("again") == "1" && returnTo != "" {
-			page := Page{ReturnTo: returnTo, Notice: "Sign in again to continue."}
-			if acct, err := db.GetAccount(sess.AccountID); err == nil {
-				page.Login = acct.Username
-			}
+			page := Page{ReturnTo: returnTo, Notice: "Sign in again to continue.", Login: sess.Username}
 			renderLogin(w, r, page, http.StatusOK)
 			return
 		}
@@ -142,8 +136,11 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := Page{ReturnTo: returnTo}
-	if r.URL.Query().Get("reset") == "done" {
+	switch r.URL.Query().Get("reset") {
+	case "done":
 		page.Notice = "Your password was changed, and every session was signed out. Sign in with the new one."
+	case "passkey":
+		page.Notice = "Your passkey was added, and every session was signed out. Sign in with it."
 	}
 	renderLogin(w, r, page, http.StatusOK)
 }
@@ -222,6 +219,10 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	finishSignIn(w, r, acct, "passkey", map[string]any{"method": "passkey", "key": name}, returnTo, "hwk", "user")
 }
 
+// signInsPerAccount is how many right passwords one account may send in the login window. Ordinary use is a
+// sign-in per device now and then; more is someone keeping the password checks busy.
+const signInsPerAccount = 20
+
 func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
 	login := strings.TrimSpace(r.PostFormValue("username"))
@@ -252,30 +253,49 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acct, hash, err := db.GetAccountForLogin(login)
-	// The account's id when it exists, so its username and its email share one counter; otherwise a keyed
-	// hash of what was typed, so an unknown name is limited the same way, the limit does not reveal which
-	// names exist, and a password typed into the name field is not stored.
-	subject := "name:" + auth.KeyedHash("login-name", strings.ToLower(login))
+	// What was typed, as a keyed hash: a password typed into the name field is never stored, and the
+	// per-address limit follows the name typed, not the account, so a username's failures never show on
+	// its email address (which would tell whose address it is).
+	typed := "name:" + auth.KeyedHash("login-name", strings.ToLower(login))
+	userKey := "login:" + typed + ":ip:" + httpx.LimitAddress(ip)
+	// Failures from every address count against the account (its id when it exists), and only decide when
+	// a puzzle is needed.
+	accountKey := "login:account:" + typed
 	if err == nil {
-		subject = acct.ID
+		accountKey = "login:account:" + acct.ID
 	}
-	userKey := "login:account:" + subject + ":ip:" + httpx.LimitAddress(ip)
-	accountKey := "login:account:" + subject // failures from every address
 	// The attempt is counted before it is checked, so attempts sent together cannot all slip under the
-	// limits; a correct password gives it back.
-	userN, _ := db.RateLimitHit(userKey, loginLimits.Window)
-	ipN, _ := db.RateLimitHit(ipKey, loginLimits.Window)
-	if userN > loginLimits.PerAccountAndIP || ipN > loginLimits.PerIP {
+	// limits; a correct password gives it back. The address first: once it is over its limit, nothing more
+	// is written, so a flood of names cannot fill the counters.
+	refuse := func() {
 		// No password is checked, and the answer is the same for every account, so nothing needs hiding by
 		// spending the time a check takes: a refusal must stay cheap, or the limit would not limit the load.
 		httpx.CountRefused("login")
 		showError(http.StatusTooManyRequests, "Too many failed attempts. Try again in a few minutes.")
+	}
+	// Right passwords are limited too, per account: one self-made account signing in over and over would
+	// otherwise keep the password checks busy for everyone.
+	successKey := "login-ok:account:" + acct.ID
+	counts, cerr := db.CountLoginAttempt(ipKey, userKey, successKey, accountKey, loginLimits.PerIP, loginLimits.Window)
+	if cerr != nil {
+		slog.Error("failed to count a sign-in attempt", "error", cerr)
+	}
+	ipN := counts.IP
+	if ipN > loginLimits.PerIP || counts.User > loginLimits.PerAccountAndIP {
+		refuse()
 		return
+	}
+	if err == nil {
+		if counts.Successes >= signInsPerAccount {
+			db.RateLimitRefund(ipKey, loginLimits.Window, userKey)
+			httpx.CountRefused("login")
+			showError(http.StatusTooManyRequests, "Too many sign-ins to this account. Try again in a few minutes.")
+			return
+		}
 	}
 	// After a few failures from this address, or many against this account from anywhere, every attempt
 	// must answer a puzzle first. The account is never locked: guessing just gets slow.
-	accountFails, _ := db.RateLimitCount(accountKey, loginLimits.Window)
-	if ipN-1 >= PoWAfterFailures || accountFails >= PoWAfterAccountFailures {
+	if ipN-1 >= PoWAfterFailures || counts.AccountFails >= PoWAfterAccountFailures {
 		powNeeded = true
 		if r.PostFormValue("pow") == "" {
 			// The form was shown without a puzzle: show it again, with one.
@@ -290,8 +310,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if auth.Busy() {
-		db.RateLimitRefund(ipKey, loginLimits.Window)
-		db.RateLimitRefund(userKey, loginLimits.Window)
+		db.RateLimitRefund(ipKey, loginLimits.Window, userKey)
 		httpx.CountRefused("busy")
 		showError(http.StatusServiceUnavailable, "Too many people are signing in right now. Try again in a moment.")
 		return
@@ -324,9 +343,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The right password: the account's owner, so the guessing stops counting against it.
-	db.RateLimitReset(userKey, loginLimits.Window)
-	db.RateLimitReset(accountKey, loginLimits.Window)
-	db.RateLimitRefund(ipKey, loginLimits.Window)
+	db.LoginSucceeded(ipKey, userKey, successKey, accountKey, loginLimits.Window)
 	if acct.Status == "pending" {
 		// The right password, but the sign-up waits for its email confirmation.
 		loginFailures.WithLabelValues("password", "email_unconfirmed").Inc()

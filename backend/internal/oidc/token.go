@@ -3,6 +3,7 @@ package oidc
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -99,7 +100,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	corsForApp(w, r, app)
-	if !slices.Contains(app.GrantTypes, grant) {
+	if !app.AllowsGrant(grant) {
 		refuse(w, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "Grant type not allowed for this client")
 		return
 	}
@@ -119,7 +120,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			refuse(w, app.Name, grant, "bad_code", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
 			return
 		}
-		if ac.CodeChallenge != "" && !verifyPKCE(r.PostFormValue("code_verifier"), ac.CodeChallenge) {
+		if !verifyPKCE(r.PostFormValue("code_verifier"), ac.CodeChallenge) {
 			refuse(w, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 			return
 		}
@@ -168,13 +169,7 @@ var RefreshReuseGrace = 30 * time.Second
 // sign-in's chain, since someone else has a copy. Within the grace period a retry gets the same new token.
 func refreshRotating(w http.ResponseWriter, r *http.Request, app db.App) {
 	const grant = "refresh_token"
-	next, err := auth.RandomToken(32)
-	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
-		return
-	}
-	rot, err := db.RotateRefreshToken(auth.HashToken(r.PostFormValue("refresh_token")), app.ID, next, auth.HashToken(next),
-		RefreshReuseGrace, sealRefresh, openRefresh)
+	rot, err := db.RotateRefreshToken(r.PostFormValue("refresh_token"), app.ID, RefreshReuseGrace, refreshKeys)
 	switch {
 	case errors.Is(err, db.ErrRefreshTokenReused):
 		db.Audit("token.reuse_detected", rot.Token.AccountID, app.ID, httpx.ClientIP(r),
@@ -193,27 +188,47 @@ func refreshRotating(w http.ResponseWriter, r *http.Request, app db.App) {
 	issueTokens(w, grant, app, rot.Token.AccountID, rot.Token.SessionID, rot.Token.Scopes, "", "", rot.Plain)
 }
 
-// liveScopes narrows the scopes of a sign-in to what still holds: scopes the app may still request and, for
-// an app that is not first-party, scopes the person still agrees to. Removing a scope from an app, or a
-// person's consent, takes effect at the next refresh.
-func liveScopes(app db.App, accountID string, scopes []string) ([]string, error) {
+// accessRefusals are the reasons liveAccess refuses, with what the token endpoint says.
+var accessRefusals = map[string]string{
+	"session_ended":     "The sign-in session has ended",
+	"access_lost":       "The account no longer has access to this app",
+	"mfa_required":      "This app now requires two-factor; sign in again",
+	"consent_withdrawn": "The account no longer allows this app; sign in again",
+}
+
+// liveAccess decides from live data, read in one query, whether a sign-in may (still) use the app: the
+// session must be alive and the account's (which also means the account is active), the app's access rule
+// met, two-factor passed if the app requires it, and openid among the scopes that still hold: those the app
+// may still request and, for an app that is not first-party, those the person still agrees to. Every token
+// answer and every /userinfo call passes through here, which is why logout, disabling, group changes and
+// changes to the app or consent reach an app within one token lifetime. reason is "" when access holds, else
+// one of accessRefusals; err is Guardian's own failure.
+func liveAccess(app db.App, accountID, sessionID string, requested []string) (g db.Grant, scopes []string, reason string, err error) {
+	g, err = db.GetGrant(sessionID, app.ID, httpx.SessionIdleTimeout)
+	switch {
+	case errors.Is(err, sql.ErrNoRows) || (err == nil && g.Session.AccountID != accountID):
+		return g, nil, "session_ended", nil
+	case err != nil:
+		return g, nil, "", err
+	case app.AccessRule != "anyone" && len(g.Groups) == 0:
+		return g, nil, "access_lost", nil
+	case app.RequireMFA && !httpx.TwoFactor(g.Session.AMR): // may have been switched on since this sign-in
+		return g, nil, "mfa_required", nil
+	}
 	allowed := app.Scopes
 	if !app.IsFirstParty {
-		consent, err := db.GetConsent(accountID, app.ID)
-		if err != nil {
-			return nil, err
-		}
-		allowed = slices.DeleteFunc(slices.Clone(allowed), func(s string) bool { return !slices.Contains(consent, s) })
+		allowed = slices.DeleteFunc(slices.Clone(allowed), func(s string) bool { return !slices.Contains(g.Consent, s) })
 	}
-	return slices.DeleteFunc(slices.Clone(scopes), func(s string) bool { return !slices.Contains(allowed, s) }), nil
+	scopes = slices.DeleteFunc(slices.Clone(requested), func(s string) bool { return !slices.Contains(allowed, s) })
+	if !slices.Contains(scopes, "openid") {
+		return g, nil, "consent_withdrawn", nil
+	}
+	return g, scopes, "", nil
 }
 
-func sealRefresh(plain string) (string, error) { return auth.Seal("refresh-successor", []byte(plain)) }
-
-func openRefresh(sealed string) (string, error) {
-	b, err := auth.Open("refresh-successor", sealed)
-	return string(b), err
-}
+// refreshKeys seal the keys of rotating sign-ins with the keyring, like every stored secret, so a keyring
+// rotation re-encrypts them too.
+var refreshKeys = db.RefreshKeys{Seal: auth.Encrypt, Open: auth.Decrypt}
 
 // issueTokens answers a token request. It is the one place that decides whether a user may (still) have
 // tokens for an app, and it decides from live data every time: the session must be alive, the account
@@ -231,39 +246,16 @@ func openRefresh(sealed string) (string, error) {
 func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, sessionID string, scopes []string,
 	nonce string, newRefreshFamily string, refreshToken string) bool {
 
-	sess, err := db.GetLiveSession(sessionID, httpx.SessionIdleTimeout)
-	if err != nil || sess.AccountID != accountID {
-		refuse(w, app.Name, grant, "session_ended", http.StatusBadRequest, "invalid_grant", "The sign-in session has ended")
-		return false
-	}
-	acct, err := db.GetAccount(accountID)
-	if err != nil || acct.Status != "active" {
-		refuse(w, app.Name, grant, "account_unavailable", http.StatusBadRequest, "invalid_grant", "Account is not available")
-		return false
-	}
-	groups, err := db.AccountAppGroups(accountID, app.ID)
+	g, scopes, reason, err := liveAccess(app, accountID, sessionID, scopes)
 	if err != nil {
 		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
 		return false
 	}
-	if app.AccessRule != "anyone" && len(groups) == 0 {
-		refuse(w, app.Name, grant, "access_lost", http.StatusBadRequest, "invalid_grant", "The account no longer has access to this app")
+	if reason != "" {
+		refuse(w, app.Name, grant, reason, http.StatusBadRequest, "invalid_grant", accessRefusals[reason])
 		return false
 	}
-	// "Require two-factor" may have been switched on since this sign-in.
-	if app.RequireMFA && !httpx.TwoFactor(sess.AMR) {
-		refuse(w, app.Name, grant, "mfa_required", http.StatusBadRequest, "invalid_grant", "This app now requires two-factor; sign in again")
-		return false
-	}
-	scopes, err = liveScopes(app, accountID, scopes)
-	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
-		return false
-	}
-	if !slices.Contains(scopes, "openid") {
-		refuse(w, app.Name, grant, "consent_withdrawn", http.StatusBadRequest, "invalid_grant", "The account no longer allows this app; sign in again")
-		return false
-	}
+	sess, acct, groups := g.Session, g.Account, g.Groups
 
 	now := time.Now()
 	ttl := time.Duration(app.AccessTokenTTL) * time.Second
@@ -291,8 +283,7 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 		accessClaims["groups"] = groups
 		idClaims["groups"] = groups
 	}
-	names, _ := db.GetScopeClaims(scopes)
-	for k, v := range BuildClaims(acct, names) {
+	for k, v := range BuildClaims(acct, db.ScopeClaims(scopes)) {
 		if _, exists := idClaims[k]; !exists {
 			idClaims[k] = v
 		}
@@ -314,8 +305,11 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 	}
 
 	if newRefreshFamily != "" {
-		refresh, err := auth.RandomToken(32)
-		if err == nil {
+		var refresh string
+		var err error
+		if app.RefreshMode == "rotating" {
+			refresh, err = db.NewRotatingRefresh(newRefreshFamily, app.ID, acct.ID, sess.ID, scopes, refreshKeys)
+		} else if refresh, err = auth.RandomToken(32); err == nil {
 			err = db.SaveRefreshToken(auth.HashToken(refresh), newRefreshFamily, app.ID, acct.ID, sess.ID, scopes)
 		}
 		if err != nil {
@@ -327,7 +321,11 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 	} else if refreshToken != "" {
 		resp["refresh_token"] = refreshToken
 	}
-	db.TrackSessionApp(sess.ID, app.ID) // so back-channel logout knows to notify this app
+	if grant == "authorization_code" {
+		// So back-channel logout knows to notify this app. Once per sign-in: refreshes of the same sign-in
+		// find it there already.
+		db.TrackSessionApp(sess.ID, app.ID)
+	}
 
 	tokensIssued.WithLabelValues(app.Name, grantLabel(grant)).Inc()
 	w.Header().Set("Cache-Control", "no-store")
@@ -356,7 +354,9 @@ func BuildClaims(a db.Account, allowed []string) map[string]any {
 	str("given_name", a.GivenName)
 	str("family_name", a.FamilyName)
 	str("preferred_username", a.Username)
-	str("picture", a.PictureURL)
+	if a.PictureURL != "" {
+		str("picture", httpx.Issuer+a.PictureURL) // uploaded to Guardian: /media/<id>
+	}
 	str("locale", a.Locale)
 	str("zoneinfo", a.Zoneinfo)
 	if want["updated_at"] {
@@ -395,7 +395,7 @@ func revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
-	revoked, err := db.RevokeRefreshToken(auth.HashToken(token), app.ID)
+	revoked, err := db.RevokeRefreshToken(token, auth.HashToken(token), app.ID, refreshKeys)
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", "")
 		return

@@ -2,7 +2,6 @@
 <script lang="ts" module>
 	export type AppSettingsValue = {
 		description: string;
-		logo_url: string;
 		homepage_url: string;
 		post_logout_redirect_uris: string[];
 		backchannel_logout_uris: string[];
@@ -11,7 +10,7 @@
 		access_token_ttl_seconds: number;
 		scopes: string[];
 		require_mfa: boolean;
-		signing_alg: 'RS256' | 'ES256';
+		signing_alg: 'RS256' | 'ES256' | 'ML-DSA-87';
 	};
 
 	export const ttlChoices: [number, string][] = [
@@ -24,14 +23,27 @@
 
 <script lang="ts">
 	import UriList from './UriList.svelte';
+	import ImageUpload from './ImageUpload.svelte';
+	import { api } from '#lib/api/client.ts';
 
 	let {
 		value = $bindable(),
 		scopes,
 		appName = 'the app',
 		locked = false,
-		publicApp = false
-	}: { value: AppSettingsValue; scopes: { name: string; description: string }[]; appName?: string; locked?: boolean; publicApp?: boolean } = $props();
+		publicApp = false,
+		appId = '',
+		logo = $bindable('')
+	}: {
+		value: AppSettingsValue;
+		scopes: { name: string; description: string }[];
+		appName?: string;
+		locked?: boolean;
+		publicApp?: boolean;
+		/** The app, once it exists: its logo is uploaded on its own, at once. */
+		appId?: string;
+		logo?: string;
+	} = $props();
 
 	const choices = $derived(ttlChoices.some(([s]) => s === value.access_token_ttl_seconds) ? ttlChoices : [...ttlChoices, [value.access_token_ttl_seconds, `${value.access_token_ttl_seconds} seconds`] as [number, string]]);
 
@@ -43,7 +55,20 @@
 <div class="grid2">
 	<div><label class="lbl" for="as-desc">Description</label><input class="in" id="as-desc" maxlength="1024" bind:value={value.description} placeholder="Optional" /><p class="hint">Shown on Home.</p></div>
 	<div><label class="lbl" for="as-home">Homepage</label><input class="in" id="as-home" type="url" bind:value={value.homepage_url} placeholder="https://…" /><p class="hint">Where Home opens the app. Without one it is not on Home.</p></div>
-	<div><label class="lbl" for="as-logo">Logo address</label><input class="in" id="as-logo" type="url" bind:value={value.logo_url} placeholder="https://…" /></div>
+	<div class="wide">
+		<span class="lbl">Logo</span>
+		{#if appId}
+			<ImageUpload
+				bind:url={logo}
+				label="Logo"
+				fallback={appName.slice(0, 1).toUpperCase()}
+				upload={async (file) => (await api.put('/apps/{app}/logo', { path: { app: appId }, file })).url}
+				remove={() => api.delete('/apps/{app}/logo', { path: { app: appId } })}
+			/>
+		{:else}
+			<p class="hint">Upload a logo once the app is created. Until then Home and the consent page show its initial.</p>
+		{/if}
+	</div>
 	<div>
 		<label class="lbl" for="as-ttl">Token lifetime</label>
 		<select class="in" id="as-ttl" bind:value={value.access_token_ttl_seconds}>
@@ -56,8 +81,9 @@
 		<select class="in" id="as-alg" bind:value={value.signing_alg}>
 			<option value="RS256">RS256 (works with every app)</option>
 			<option value="ES256">ES256 (smaller and faster)</option>
+			<option value="ML-DSA-87">ML-DSA-87 (post-quantum, about 6.7 KB tokens)</option>
 		</select>
-		<p class="hint">Choose ES256 only if {appName} supports it. A change applies to the next sign-in or refresh.</p>
+		<p class="hint">Choose ES256 or ML-DSA-87 only if {appName} supports it. A change applies to the next sign-in or refresh.</p>
 	</div>
 	<div class="wide"><UriList id="as-logout" label="Sign-out redirect URIs" bind:uris={value.post_logout_redirect_uris} readonly={locked} hint="Where {appName} may send people after signing out. Optional.{locked ? ' Only a Guardian administrator can change them.' : ''}" /></div>
 	{#if publicApp}

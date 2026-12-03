@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"slices"
+	"sync"
 )
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -13,20 +15,19 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 func IsUUID(s string) bool { return uuidRe.MatchString(s) }
 
 // appColumns includes the allowed scopes, so one query loads a complete App.
-const appColumns = `id, name, pretty_name, description, COALESCE(logo_url, ''), COALESCE(homepage_url, ''),
-	client_id, client_type, token_endpoint_auth_method, grant_types, redirect_uris, post_logout_redirect_uris,
-	backchannel_logout_uris, require_pkce, is_first_party, access_token_ttl_seconds, refresh_mode, enabled,
+const appColumns = `id, name, pretty_name, description, COALESCE('/media/' || logo_id, ''), COALESCE(homepage_url, ''),
+	client_id, client_type, machine_api, redirect_uris, post_logout_redirect_uris,
+	backchannel_logout_uris, is_first_party, access_token_ttl_seconds, refresh_mode, enabled,
 	ARRAY(SELECT scope_name FROM app_scope WHERE app_scope.app_id = app.id ORDER BY scope_name),
 	access_rule, ARRAY(SELECT group_id::text FROM app_group WHERE app_group.app_id = app.id ORDER BY 1), require_mfa,
-	signing_alg, COALESCE(owner_group_id::text, '')`
+	signing_alg, COALESCE(owner_group_id::text, ''), member_details`
 
 // appFields are the scan destinations for appColumns, in order; a query may select more after them.
 func appFields(a *App) []any {
 	return []any{&a.ID, &a.Name, &a.PrettyName, &a.Description, &a.LogoURL, &a.HomepageURL,
-		&a.ClientID, &a.ClientType, &a.TokenEndpointAuthMethod,
-		scanArray(&a.GrantTypes), scanArray(&a.RedirectURIs), scanArray(&a.PostLogoutRedirectURIs),
-		scanArray(&a.BackchannelLogoutURIs), &a.RequirePKCE, &a.IsFirstParty, &a.AccessTokenTTL, &a.RefreshMode, &a.Enabled,
-		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID}
+		&a.ClientID, &a.ClientType, &a.MachineAPI, scanArray(&a.RedirectURIs), scanArray(&a.PostLogoutRedirectURIs),
+		scanArray(&a.BackchannelLogoutURIs), &a.IsFirstParty, &a.AccessTokenTTL, &a.RefreshMode, &a.Enabled,
+		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID, &a.MemberDetails}
 }
 
 func scanApp(s scanner) (App, error) {
@@ -44,39 +45,38 @@ func AddApp(a App, scopes []string, secretHash string) (App, error) {
 	}
 	defer tx.Rollback()
 
-	// An app with a secret may refresh: a stolen refresh token is useless without the secret. An app
-	// without one (a browser-only or mobile app) gets no refresh tokens for now.
-	authMethod, grants, refreshMode := "client_secret_basic", []string{"authorization_code", "refresh_token"}, "stable"
+	// An app with a secret gets stable refresh tokens: a stolen one is useless without the secret. An app
+	// without one (a browser-only or mobile app) gets rotating ones, unless it asked for none.
+	refreshMode := "stable"
 	if a.ClientType == "public" {
-		// Apps without a secret get rotating refresh tokens unless they asked for none.
-		authMethod, grants, refreshMode = "none", []string{"authorization_code", "refresh_token"}, "rotating"
+		refreshMode = "rotating"
 		if a.RefreshMode == "none" {
-			grants, refreshMode = []string{"authorization_code"}, "none"
+			refreshMode = "none"
 		}
 	}
 	var id string
 	err = tx.QueryRow(
-		`INSERT INTO app (name, pretty_name, description, logo_url, homepage_url, client_type, token_endpoint_auth_method,
+		`INSERT INTO app (name, pretty_name, description, homepage_url, client_type,
 			redirect_uris, post_logout_redirect_uris, backchannel_logout_uris, is_first_party, access_token_ttl_seconds, access_rule,
-			grant_types, refresh_mode, require_mfa, signing_alg, owner_group_id)
-		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8, $9, $10, $11, COALESCE(NULLIF($12, 0), 300),
-		         COALESCE(NULLIF($13, ''), 'groups'), $14, $15, $16, COALESCE(NULLIF($17, ''), 'RS256'), NULLIF($18, '')::uuid)
+			refresh_mode, require_mfa, signing_alg, owner_group_id)
+		 VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, COALESCE(NULLIF($10, 0), 300),
+		         COALESCE(NULLIF($11, ''), 'groups'), $12, $13, COALESCE(NULLIF($14, ''), 'RS256'), NULLIF($15, '')::uuid)
 		 RETURNING id`,
-		a.Name, a.PrettyName, a.Description, a.LogoURL, a.HomepageURL, a.ClientType, authMethod,
+		a.Name, a.PrettyName, a.Description, a.HomepageURL, a.ClientType,
 		strArray(a.RedirectURIs), strArray(a.PostLogoutRedirectURIs), strArray(a.BackchannelLogoutURIs), a.IsFirstParty,
-		a.AccessTokenTTL, a.AccessRule, grants, refreshMode, a.RequireMFA, a.SigningAlg, a.OwnerGroupID).Scan(&id)
+		a.AccessTokenTTL, a.AccessRule, refreshMode, a.RequireMFA, a.SigningAlg, a.OwnerGroupID).Scan(&id)
 	if err != nil {
 		slog.Error("failed to create an app", "app", a.Name, "error", err)
 		return App{}, err
 	}
 	if secretHash != "" {
-		if _, err := tx.Exec(`INSERT INTO app_secret (app_id, secret_hash, label) VALUES ($1, $2, 'initial')`, id, secretHash); err != nil {
+		if _, err := tx.Exec(`INSERT INTO app_secret (app_id, secret_hash) VALUES ($1, $2)`, id, secretHash); err != nil {
 			return App{}, err
 		}
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO app_scope (app_id, scope_name) SELECT $1::uuid, name FROM scope
-		 WHERE name = ANY($2) AND (app_id IS NULL OR app_id = $1::uuid)`, id, strArray(scopes)); err != nil {
+		 WHERE name = ANY($2)`, id, strArray(scopes)); err != nil {
 		return App{}, err
 	}
 	if err := linkAppGroups(tx, id, a.GroupIDs); err != nil {
@@ -96,6 +96,9 @@ func RemoveApp(id string) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE user_group SET bound_app_deleted_at = now() WHERE bound_app_id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM media WHERE id = (SELECT logo_id FROM app WHERE id = $1)`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM app WHERE id = $1`, id); err != nil {
@@ -128,7 +131,7 @@ func GetAppByClientIDAndSecret(clientID, secretHash string) (App, error) {
 		`SELECT `+appColumns+` FROM app
 		 WHERE client_id = $1 AND enabled
 		   AND EXISTS (SELECT 1 FROM app_secret s WHERE s.app_id = app.id AND s.secret_hash = $2
-		               AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now()))`,
+		               AND (s.expires_at IS NULL OR s.expires_at > now()))`,
 		clientID, secretHash))
 }
 
@@ -170,7 +173,7 @@ func GetScopes(names []string) ([]Scope, error) {
 
 // ListScopes returns every standard scope (the ones not belonging to one app), for the app settings.
 func ListScopes() ([]Scope, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT name, description, claims FROM scope WHERE app_id IS NULL ORDER BY name`)
+	rows, err := GetDatabaseConnection().Query(`SELECT name, description, claims FROM scope ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -186,23 +189,54 @@ func ListScopes() ([]Scope, error) {
 	return out, rows.Err()
 }
 
-// GetScopeClaims returns the claim names released by the given scopes.
-func GetScopeClaims(scopes []string) ([]string, error) {
-	rows, err := GetDatabaseConnection().Query(
-		`SELECT DISTINCT c FROM scope, unnest(claims) AS c WHERE name = ANY($1)`, strArray(scopes))
+// scopeClaims caches the claims of each scope. Scopes are seed data that nothing changes while Guardian
+// runs, so every token and /userinfo answer reads them from memory; a scope not in the cache reloads it.
+var scopeClaims struct {
+	sync.RWMutex
+	byName map[string][]string
+}
+
+// ScopeClaims returns the claim names the scopes grant, each once.
+func ScopeClaims(scopes []string) []string {
+	scopeClaims.RLock()
+	m := scopeClaims.byName
+	scopeClaims.RUnlock()
+	for _, s := range scopes {
+		if _, ok := m[s]; !ok {
+			m = reloadScopeClaims()
+			break
+		}
+	}
+	var out []string
+	for _, s := range scopes {
+		for _, c := range m[s] {
+			if !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+func reloadScopeClaims() map[string][]string {
+	m := map[string][]string{}
+	rows, err := GetDatabaseConnection().Query(`SELECT name, claims FROM scope`)
 	if err != nil {
-		return nil, err
+		slog.Error("failed to read the scopes", "error", err)
+		return m
 	}
 	defer rows.Close()
-	var out []string
 	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			return nil, err
+		var name string
+		var claims []string
+		if rows.Scan(&name, scanArray(&claims)) == nil {
+			m[name] = claims
 		}
-		out = append(out, c)
 	}
-	return out, rows.Err()
+	scopeClaims.Lock()
+	scopeClaims.byName = m
+	scopeClaims.Unlock()
+	return m
 }
 
 // HomeApp is an app on a user's home page (H0).

@@ -501,15 +501,18 @@ func OwnsGroup(accountID, groupID string) (ownerKey string, ok bool, err error) 
 	return ownerKey, err == nil, err
 }
 
-// SetAppAccess sets who may sign in to an app: the access rule ("groups" or "anyone") and the complete
-// set of groups linked to the app.
-func SetAppAccess(appID, accessRule string, groupIDs []string) error {
+// SetAppAccess sets, in one transaction, who may sign in to an app (the access rule, "groups" or "anyone",
+// and the complete set of groups linked to it) and, when not nil, its machine API access and whether the
+// machine API gives its members' details. The schema refuses machine API access for an app without a
+// secret. Machine tokens already issued stop working at once: the machine API checks on every request.
+func SetAppAccess(appID, accessRule string, groupIDs []string, machineAPI, memberDetails *bool) error {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE app SET access_rule = $2 WHERE id = $1`, appID, accessRule)
+	res, err := tx.Exec(`UPDATE app SET access_rule = $2, machine_api = COALESCE($3, machine_api),
+		member_details = COALESCE($4, member_details) WHERE id = $1`, appID, accessRule, machineAPI, memberDetails)
 	if err != nil {
 		return err
 	}

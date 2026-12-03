@@ -99,7 +99,7 @@ func TestE2EErasingAnAccountNow(t *testing.T) {
 	}
 	admin.call("POST", "/api/v1/accounts/"+acct.ID+"/restore", nil, 404)
 	// The username and address are free again.
-	newBrowser(t).postJSON("/api/v1/signup", map[string]any{"username": "yunobo", "password": "long-enough-pw-1"})
+	drain(signUp(t, "yunobo", "long-enough-pw-1"))
 	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'yunobo'`); n != 1 {
 		t.Error("the username of an erased account cannot be used again")
 	}
@@ -129,8 +129,8 @@ func TestE2EDownloadMyData(t *testing.T) {
 		}
 	}
 	// What someone else did to the account is in it, without that person's address.
-	testutil.Exec(t, `INSERT INTO audit_log (event_type, actor_account_id, target_id, ip_address)
-		VALUES ('account.updated', NULL, $1, '203.0.113.77')`, acct.ID)
+	testutil.Exec(t, `INSERT INTO audit_log (event_type, actor_account_id, ip_address, metadata)
+		VALUES ('account.updated', NULL, '203.0.113.77', jsonb_build_object('target', $1::text))`, acct.ID)
 	if body := readBody(t, br.get("/api/v1/me/export")); !strings.Contains(body, `"event_type":"account.updated"`) ||
 		strings.Contains(body, "203.0.113.77") {
 		t.Error("an entry by someone else is missing from the export, or carries their address")

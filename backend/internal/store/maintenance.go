@@ -9,13 +9,13 @@ import (
 )
 
 // StartMaintenance deletes expired rows (tokens, codes, sessions, counters) every hour until ctx ends.
-// Safe to run on every replica: the deletes are idempotent.
+// Every replica runs it, but each round runs on one replica only (RunAlone): the others skip it.
 func StartMaintenance(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
 		for {
-			cleanup()
+			RunAlone(ctx, cleanupLock, cleanup)
 			select {
 			case <-ctx.Done():
 				return
@@ -28,19 +28,15 @@ func StartMaintenance(ctx context.Context) {
 func cleanup() {
 	stmts := []string{
 		`DELETE FROM authorization_code WHERE expires_at < now() - interval '1 day'`,
-		// Refresh tokens of ended sessions go when their session row is deleted below (ON DELETE CASCADE).
+		// The refresh tokens of ended sessions go when their session row is deleted below (ON DELETE CASCADE).
 		`DELETE FROM refresh_token WHERE revoked_at < now() - interval '7 days'`,
-		// A replaced rotating token only needs its successor for the grace period (every rotation clears the
-		// older ones too). The token itself stays while its session lives, so a copy that comes back however
-		// late is recognised and ends the family; once the session has ended, the copy is refused anyway.
-		`UPDATE refresh_token SET successor_sealed = NULL WHERE successor_sealed IS NOT NULL AND replaced_at < now() - interval '5 minutes'`,
-		`DELETE FROM refresh_token rt USING session s
-			WHERE rt.session_id = s.id AND rt.replaced_at IS NOT NULL AND (s.revoked_at IS NOT NULL OR s.expires_at < now())`,
 		`DELETE FROM account_token WHERE expires_at < now() - interval '7 days'`,
 		`DELETE FROM session WHERE expires_at < now() - interval '30 days'`,
 		`DELETE FROM rate_limit WHERE window_start < now() - interval '1 day'`,
 		`DELETE FROM used_challenge WHERE expires_at < now()`,
+		`DELETE FROM keyring_replica WHERE seen_at < now() - interval '1 day'`,
 		pruneGroupRequests,
+		pruneMedia,
 		// Sign-ups whose email was never confirmed; their usernames become free again.
 		`DELETE FROM account WHERE status = 'pending' AND last_login_at IS NULL
 			AND created_at < now() - make_interval(secs => ` + strconv.Itoa(int(PendingSignupLifetime.Seconds())) + `)`,
@@ -97,7 +93,7 @@ func PruneAudit() (int64, error) {
 	for {
 		res, err := GetDatabaseConnection().Exec(
 			`DELETE FROM audit_log WHERE id IN (
-				SELECT id FROM audit_log WHERE occurred_at < now() - make_interval(secs => $1) ORDER BY id LIMIT $2)`,
+				SELECT id FROM audit_log WHERE occurred_at < now() - make_interval(secs => $1) LIMIT $2)`,
 			AuditRetention.Seconds(), auditPruneBatch)
 		if err != nil {
 			return total, err

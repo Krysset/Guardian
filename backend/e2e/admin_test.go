@@ -13,28 +13,6 @@ import (
 	"guardian/internal/testutil"
 )
 
-// items returns the "items" of a list answer.
-func items(t *testing.T, m map[string]any) []map[string]any {
-	t.Helper()
-	raw, ok := m["items"].([]any)
-	if !ok {
-		t.Fatalf("not a list answer: %v", m)
-	}
-	out := make([]map[string]any, 0, len(raw))
-	for _, v := range raw {
-		out = append(out, v.(map[string]any))
-	}
-	return out
-}
-
-func usernames(list []map[string]any) string {
-	var out []string
-	for _, a := range list {
-		out = append(out, str(a["username"]))
-	}
-	return strings.Join(out, ",")
-}
-
 // Covers: A1, A3, A4
 func TestE2EAdminsListCreateAndEditAccounts(t *testing.T) {
 	testutil.Reset(t)

@@ -49,14 +49,17 @@ var keyIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // ParseKeyring reads "k2:<base64>,k1:<base64>" (spaces and newlines around the parts are ignored).
 func ParseKeyring(spec string) (*Keyring, error) {
 	ring := &Keyring{}
+	n := 0
 	for _, part := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == '\n' }) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
+		n++
 		id, b64, ok := strings.Cut(part, ":")
 		if !ok || !keyIDRe.MatchString(id) {
-			return nil, fmt.Errorf("keyring entry %q: expected <id>:<base64 key>, the id in lower case letters, digits, - and _", short(part))
+			// Named by position only: whatever was written there may be the key itself.
+			return nil, fmt.Errorf("keyring entry %d: expected <id>:<base64 key>, the id in lower case letters, digits, - and _", n)
 		}
 		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 		if err != nil || len(key) != 32 {
@@ -71,13 +74,6 @@ func ParseKeyring(spec string) (*Keyring, error) {
 		return nil, errors.New("the keyring is empty (write it as k1:<base64>, generating the key with: openssl rand -base64 32)")
 	}
 	return ring, nil
-}
-
-func short(s string) string {
-	if i := strings.Index(s, ":"); i >= 0 {
-		return s[:i] + ":..."
-	}
-	return "..."
 }
 
 // Primary is the key that encrypts.
@@ -178,13 +174,18 @@ func KeyIDOf(value string) string {
 
 // Decrypt decrypts a value with the key named in it.
 func Decrypt(value, aad string) ([]byte, error) {
-	parts := strings.SplitN(value, ":", 3)
-	if len(parts) != 3 || parts[0] != "v1" {
-		return nil, errors.New("not an encrypted value")
-	}
 	r := CurrentKeyring()
 	if r == nil {
 		return nil, errors.New("the encryption keyring is not set")
+	}
+	return r.decrypt(value, aad)
+}
+
+// decrypt decrypts a value with this keyring's key of the id named in it.
+func (r *Keyring) decrypt(value, aad string) ([]byte, error) {
+	parts := strings.SplitN(value, ":", 3)
+	if len(parts) != 3 || parts[0] != "v1" {
+		return nil, errors.New("not an encrypted value")
 	}
 	k, ok := r.get(parts[1])
 	if !ok {

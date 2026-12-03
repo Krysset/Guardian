@@ -1,7 +1,7 @@
 <!-- AD12 Deleted accounts: accounts in their grace period. Restore one, or erase it now (type the username). -->
 <script lang="ts">
 	import { goto, refreshAll } from '$app/navigation';
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api, isCancelled } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import { formatDate, messageOf } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -37,7 +37,7 @@
 			note = { ok: true, text: `${name} is erased.` };
 			await refreshAll();
 		} catch (e) {
-			if (!(e instanceof ApiError && e.code === 'cancelled')) note = { ok: false, text: messageOf(e) };
+			if (!isCancelled(e)) note = { ok: false, text: messageOf(e) };
 		}
 	}
 </script>

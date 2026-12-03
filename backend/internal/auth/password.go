@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/crypto/argon2"
@@ -30,7 +31,7 @@ var argonMemoryKiB uint32 = 64 * 1024
 func UseCheapHashesInTests() {
 	argonMemoryKiB = 1024
 	recoveryMemoryKiB = 1024
-	dummyHash, _ = HashPassword("guardian-dummy-password")
+	dummyOnce = sync.Once{}
 }
 
 // maxConcurrentHashes bounds simultaneous argon2 runs: each needs argonMemoryKiB of RAM, so an
@@ -60,8 +61,13 @@ func deriveKey(password string, salt []byte, iterations, memory uint32, threads 
 	return argon2.IDKey([]byte(password), salt, iterations, memory, threads, keyLen)
 }
 
-// dummyHash lets us spend the same time on unknown usernames as on wrong passwords.
-var dummyHash, _ = HashPassword("guardian-dummy-password")
+// dummyHash lets us spend the same time on unknown usernames as on wrong passwords. It is made on first use,
+// not at start, so commands that never check a password (the CLI, run with kubectl exec inside the
+// server's container) do not spend 64 MiB on it.
+var (
+	dummyHash string
+	dummyOnce sync.Once
+)
 
 // HashPassword returns a PHC-format argon2id hash.
 func HashPassword(password string) (string, error) {
@@ -109,6 +115,7 @@ func VerifyPassword(password, encoded string) bool {
 
 // DummyVerify burns the same CPU as a real verification (used for unknown users).
 func DummyVerify(password string) {
+	dummyOnce.Do(func() { dummyHash, _ = HashPassword("guardian-dummy-password") })
 	VerifyPassword(password, dummyHash)
 }
 
@@ -126,15 +133,4 @@ func RandomToken(n int) (string, error) {
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
-}
-
-// NewUUID returns a random (v4) UUID.
-func NewUUID() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
 }

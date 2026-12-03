@@ -83,7 +83,7 @@ autoscaling:
 
 # How the database schema is applied:
 #   startup: every backend pod applies pending migrations when it starts (they take turns under a lock).
-#   job:     a Job runs `guardian migrate` (a Helm hook after install and before upgrade; an Argo CD Sync hook
+#   job:     a Job runs `guardian migrate` (a Helm hook before install and before upgrade; an Argo CD Sync hook
 #            in an earlier wave than the Deployment), and the pods only wait until the schema is there.
 migrations:
   mode: startup
@@ -93,14 +93,17 @@ migrations:
 
 # How many reverse proxies in front of Guardian append to X-Forwarded-For (ingress controller, load balancer).
 trustedProxyHops: 1
-# The addresses of those proxies (IPs or CIDRs, for example the ingress controller's pod range). Only
-# requests from them have their X-Forwarded-For believed. Empty believes it from anyone, so a pod that calls
-# Guardian directly could pick the address the rate limits count: set it when apps in the cluster call
-# Guardian without going through the ingress.
+# The addresses those proxies connect from (IPs or CIDRs). Only requests from them have their
+# X-Forwarded-For believed. Name only the proxies: the ingress controller's or gateway's own addresses (a
+# fixed IP, its node addresses with hostNetwork, or a range only it uses), never the whole pod network,
+# which would believe every pod like an empty list does. Empty believes it from anyone, so a pod that calls
+# Guardian directly could pick the address the rate limits count; if you cannot narrow it, limit who reaches
+# Guardian with networkPolicy.publicFrom instead.
 trustedProxies: []
 
 config:
-  # Go durations. Empty keeps Guardian's defaults (168h idle, 720h maximum).
+  # Go durations. Empty keeps Guardian's defaults (168h idle, 720h maximum). An idle session may last up to
+  # half the idle timeout longer (at most 1h), as the time of last use is saved sparingly.
   sessionIdleTimeout: ""
   sessionMaxLifetime: ""
   # How long audit entries are kept, as a Go duration (at least 24h). Single-app groups whose app was deleted
@@ -136,6 +139,11 @@ config:
   # Help and Privacy links in the footer of the sign-in pages; left out when empty.
   helpURL: ""
   privacyURL: ""
+  # Key exchange of the TLS connections Guardian opens (Postgres, SMTP, back-channel logouts). prefer: offer
+  # post-quantum ML-KEM-1024 (CNSA 2.0) first, fall back to classical key exchange for servers without it.
+  # require: only TLS 1.3 with ML-KEM-1024; needs an external database with TLS, and SMTP with TLS.
+  # See docs/CRYPTOGRAPHY.md.
+  tlsPostQuantum: prefer
   logFormat: json
   logLevel: info
   # Extra environment variables for the backend, as name: value.
@@ -169,6 +177,11 @@ frontend:
 # Outgoing traffic is not restricted: Guardian sends email and back-channel logouts to the apps.
 networkPolicy:
   enabled: true
+  # Who may reach the public port (3001). Empty: anyone in the cluster, which apps calling Guardian directly
+  # need. Set it to your Gateway's or ingress controller's namespace (plus any app namespaces) to keep other
+  # pods from reaching Guardian at all, for example:
+  # [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway-system } } }]
+  publicFrom: []
   # Extra NetworkPolicy peers allowed to scrape /metrics on port 3002, for example:
   # [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } } }]
   metricsFrom: []
@@ -185,7 +198,8 @@ serviceMonitor:
 backup:
   enabled: false
   schedule: "0 2 * * *"
-  # age public keys (age1...) the backups are encrypted to. REQUIRED when enabled.
+  # age public keys the backups are encrypted to. REQUIRED when enabled. Prefer post-quantum keys
+  # (age-keygen -pq: age1pq1...); all keys must be of one kind, post-quantum or classic (age1...).
   recipients: []
   # How many backups to keep on the volume; 0 keeps all.
   keep: 14
@@ -217,8 +231,12 @@ ingress:
   tls: []
 
 resources:
-  requests: { cpu: 100m, memory: 128Mi }
-  # Each password check needs 64 MiB and at most 4 run at once.
+  # Idle, the backend uses about 40 MiB; sign-in bursts take it up to about 300 MiB (each password check
+  # needs 64 MiB).
+  requests: { cpu: 100m, memory: 256Mi }
+  # Each password check needs 64 MiB and at most 4 run at once. Guardian tells Go to stay under 75 % of
+  # this limit (unless GOMEMLIMIT is set), so the garbage those checks leave is collected before the pod
+  # would be OOM-killed. Below 384Mi there is too little room for 4 checks.
   limits: { memory: 512Mi }
 
 podDisruptionBudget:

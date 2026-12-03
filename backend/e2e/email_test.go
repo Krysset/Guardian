@@ -48,7 +48,7 @@ func linkIn(t *testing.T, to, subject string) string {
 
 func setEmail(t *testing.T, username, address string) {
 	t.Helper()
-	testutil.Exec(t, `UPDATE account SET email = $2, email_verified_at = now() WHERE username = $1`, username, address)
+	testutil.Exec(t, `UPDATE account SET email = $2 WHERE username = $1`, username, address)
 }
 
 func signupForm(br *browser, username, email, returnTo string) *http.Response {
@@ -144,7 +144,7 @@ func TestE2ESignUpWithAnEmailWaitsForItsConfirmation(t *testing.T) {
 		t.Errorf("the confirmed account was not signed in to the app: %q", loc)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'link' AND status = 'active'
-		AND email = 'link@hyrule.example' AND email_verified_at IS NOT NULL`); n != 1 {
+		AND email = 'link@hyrule.example'`); n != 1 {
 		t.Error("the account is not active with its confirmed address")
 	}
 	if body := readBody(t, br.get(second)); !strings.Contains(body, "already used") {
@@ -398,10 +398,5 @@ func TestE2EEmailOffAndEmailRequired(t *testing.T) {
 	wantStatus(t, resp, http.StatusBadRequest)
 	if body := readBody(t, resp); !strings.Contains(body, "Enter your email address.") {
 		t.Error("REQUIRE_EMAIL did not require an address")
-	}
-	resp = br.postJSON("/api/v1/signup", map[string]any{"username": "kass", "password": "long-enough-pw-1"})
-	wantStatus(t, resp, http.StatusBadRequest)
-	if m := decodeMap(t, resp); m["error"] != "email_required" {
-		t.Errorf("API sign-up with REQUIRE_EMAIL: %v", m)
 	}
 }

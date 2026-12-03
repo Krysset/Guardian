@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"time"
 )
 
@@ -54,17 +55,34 @@ func CountForMetrics(idleTimeout time.Duration) (MetricCounts, error) {
 		return rows.Err()
 	}
 
-	if err := add(c.Accounts, `SELECT CASE WHEN deleted_at IS NOT NULL THEN 'deleted' ELSE status END, count(*)
-		FROM account GROUP BY 1`); err != nil {
+	// Accounts by status and by second factor, in one pass over the accounts (a deleted account has no
+	// second-factor row: "").
+	rows, err := conn.Query(`SELECT CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' ELSE a.status END,
+		       CASE WHEN a.deleted_at IS NOT NULL THEN ''
+		            WHEN f.totp AND f.key THEN 'both' WHEN f.totp THEN 'authenticator_app'
+		            WHEN f.key THEN 'security_key' ELSE 'none' END,
+		       count(*)
+		FROM account a
+		LEFT JOIN (SELECT account_id, bool_or(type = 'totp') AS totp, bool_or(type = 'webauthn') AS key
+		           FROM account_mfa WHERE type IN ('totp', 'webauthn') GROUP BY account_id) f ON f.account_id = a.id
+		GROUP BY 1, 2`)
+	if err != nil {
 		return c, err
 	}
-	if err := add(c.SecondFactor, `SELECT CASE WHEN totp AND key THEN 'both' WHEN totp THEN 'authenticator_app'
-		       WHEN key THEN 'security_key' ELSE 'none' END, count(*)
-		FROM (SELECT a.id,
-		        EXISTS (SELECT 1 FROM account_mfa f WHERE f.account_id = a.id AND f.type = 'totp') AS totp,
-		        EXISTS (SELECT 1 FROM account_mfa f WHERE f.account_id = a.id AND f.type = 'webauthn') AS key
-		      FROM account a WHERE a.deleted_at IS NULL) x
-		GROUP BY 1`); err != nil {
+	for rows.Next() {
+		var status, factor string
+		var n int
+		if err := rows.Scan(&status, &factor, &n); err != nil {
+			rows.Close()
+			return c, err
+		}
+		c.Accounts[status] += n
+		if factor != "" {
+			c.SecondFactor[factor] += n
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return c, err
 	}
 	if err := conn.QueryRow(`SELECT count(DISTINCT a.id)
@@ -79,18 +97,24 @@ func CountForMetrics(idleTimeout time.Duration) (MetricCounts, error) {
 	// its account active.
 	const live = `s.revoked_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $1)
 		AND a.status = 'active' AND a.deleted_at IS NULL`
-	if err := conn.QueryRow(`SELECT count(*) FROM session s JOIN account a ON a.id = s.account_id WHERE `+live,
-		idleTimeout.Seconds()).Scan(&c.Sessions); err != nil {
+	// The live sessions (the row without an app name), and per app the live sessions signed in to it. Every
+	// app is listed, with 0 when nobody uses it, so a graph shows it rather than a gap.
+	sessions := map[string]int{}
+	if err := add(sessions, `WITH live AS (
+		    SELECT s.id FROM session s JOIN account a ON a.id = s.account_id WHERE `+live+`)
+		SELECT '', count(*) FROM live
+		UNION ALL
+		SELECT 'app:' || p.name, count(l.id)
+		FROM app p LEFT JOIN session_app sa ON sa.app_id = p.id LEFT JOIN live l ON l.id = sa.session_id
+		GROUP BY p.name`, idleSeconds(idleTimeout)); err != nil {
 		return c, err
 	}
-	// Every app is listed, with 0 when nobody uses it, so a graph shows it rather than a gap.
-	if err := add(c.AppSessions, `SELECT p.name, count(a.id)
-		FROM app p
-		LEFT JOIN session_app sa ON sa.app_id = p.id
-		LEFT JOIN session s ON s.id = sa.session_id
-		LEFT JOIN account a ON a.id = s.account_id AND `+live+`
-		GROUP BY p.name`, idleTimeout.Seconds()); err != nil {
-		return c, err
+	for k, n := range sessions {
+		if name, ok := strings.CutPrefix(k, "app:"); ok {
+			c.AppSessions[name] = n
+		} else {
+			c.Sessions = n
+		}
 	}
 
 	if err := add(c.Apps, `SELECT CASE WHEN enabled THEN 'enabled' ELSE 'disabled' END, count(*) FROM app GROUP BY 1`); err != nil {
@@ -102,7 +126,7 @@ func CountForMetrics(idleTimeout time.Duration) (MetricCounts, error) {
 	}
 
 	c.SigningKeyActivated = map[string]time.Time{}
-	rows, err := conn.Query(`SELECT alg, activated_at FROM signing_key WHERE status = 'active' AND activated_at IS NOT NULL`)
+	rows, err = conn.Query(`SELECT alg, activated_at FROM signing_key WHERE status = 'active' AND activated_at IS NOT NULL`)
 	if err != nil {
 		return c, err
 	}

@@ -440,7 +440,8 @@ func TestE2EAbuseProtection(t *testing.T) {
 	if len(mailbox.Messages()) != 0 || testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'botty'`) != 0 {
 		t.Error("a trapped form did something")
 	}
-	if testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'honeypot'`) != 2 {
-		t.Error("honeypot hits are not audited")
+	// Audited once an hour per address, however many hits: the second is only counted.
+	if testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'honeypot'`) != 1 {
+		t.Error("honeypot hits are not audited once per address")
 	}
 }

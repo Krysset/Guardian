@@ -1,39 +1,22 @@
-<!-- AC1 Profile: picture, names, username, language and time zone, and the email address (masked until
+<!-- AC1 Profile: picture (uploaded to Guardian), names, username, language and time zone, and the email address (masked until
      shown). The username and the email address are protected changes (AC8). -->
 <script lang="ts">
 	import Avatar from '#lib/components/Avatar.svelte';
+	import ImageUpload from '#lib/components/ImageUpload.svelte';
 	import { refreshAll } from '$app/navigation';
-	import { api, ApiError, type Schema } from '#lib/api/client.ts';
+	import { api, ApiError, isCancelled } from '#lib/api/client.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import { maskEmail, messageOf, formatWhen } from '#lib/format.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
-	import { browserZone, localeOptions, zoneOptions } from '#lib/locales.ts';
+	import LocaleZoneFields from '#lib/components/LocaleZoneFields.svelte';
+	import { changedFields, profileFields, type ProfileFields } from '#lib/profile.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const me = $derived(data.me);
 
-	type Fields = {
-		username: string;
-		display_name: string;
-		given_name: string;
-		family_name: string;
-		picture_url: string;
-		locale: string;
-		zoneinfo: string;
-	};
-
-	function fromAccount(a: Schema<'Account'>): Fields {
-		return {
-			username: a.username,
-			display_name: a.display_name ?? '',
-			given_name: a.given_name ?? '',
-			family_name: a.family_name ?? '',
-			picture_url: a.picture_url ?? '',
-			locale: a.locale ?? '',
-			zoneinfo: a.zoneinfo ?? ''
-		};
-	}
+	type Fields = ProfileFields;
+	const fromAccount = profileFields;
 
 	// The form starts from the account and stays as edited until saved or discarded.
 	// svelte-ignore state_referenced_locally
@@ -44,19 +27,16 @@
 	let fieldError = $state<Partial<Record<keyof Fields, string>>>({});
 	let done = $state(false);
 	let busy = $state(false);
+	// The picture is uploaded on its own, at once, not with the form.
+	// svelte-ignore state_referenced_locally
+	let picture = $state(data.me.picture_url ?? '');
 
-	const changes = $derived(
-		Object.fromEntries(Object.entries(form).filter(([k, v]) => v.trim() !== saved[k as keyof Fields])) as Partial<Fields>
-	);
+	const changes = $derived(changedFields(form, saved));
 	const dirty = $derived(Object.keys(changes).length > 0);
-
-	const locales = $derived(localeOptions(saved.locale));
-	const zones = $derived(zoneOptions(saved.zoneinfo));
 
 	function validate(): boolean {
 		const f: typeof fieldError = {};
 		if (!/^[A-Za-z0-9._-]{3,64}$/.test(form.username.trim())) f.username = 'Use 3–64 letters, digits, dots, dashes or underscores.';
-		if (form.picture_url.trim() && !/^https:\/\/\S+$/.test(form.picture_url.trim())) f.picture_url = 'Enter an https address, or leave it empty.';
 		fieldError = f;
 		return Object.keys(f).length === 0;
 	}
@@ -68,14 +48,13 @@
 		if (!dirty || busy || !validate()) return;
 		busy = true;
 		try {
-			const body = Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v.trim()]));
-			const account = await api.patch('/me', { body, reason: 'change your username' });
+			const account = await api.patch('/me', { body: changes, reason: 'change your username' });
 			saved = fromAccount(account);
 			form = fromAccount(account);
 			done = true;
 			await refreshAll();
 		} catch (e) {
-			if (e instanceof ApiError && e.code === 'cancelled') return;
+			if (isCancelled(e)) return;
 			if (e instanceof ApiError && e.status === 409) fieldError = { username: 'That username is taken.' };
 			else error = messageOf(e);
 		} finally {
@@ -115,7 +94,7 @@
 			emailNote = `We sent a link to ${address}. Open it to confirm the address.`;
 			await refreshAll();
 		} catch (e) {
-			if (!(e instanceof ApiError && e.code === 'cancelled')) emailError = messageOf(e);
+			if (!isCancelled(e)) emailError = messageOf(e);
 		} finally {
 			emailBusy = false;
 		}
@@ -147,7 +126,7 @@
 			showEmail = false;
 			await refreshAll();
 		} catch (e) {
-			if (!(e instanceof ApiError && e.code === 'cancelled')) emailError = messageOf(e);
+			if (!isCancelled(e)) emailError = messageOf(e);
 		}
 	}
 </script>
@@ -163,13 +142,18 @@
 	<section class="card">
 		<h2 class="sec-h">About you</h2>
 		<div class="about">
-			<Avatar name={form.display_name || form.username} picture={saved.picture_url} size={88} />
+			<Avatar name={form.display_name || form.username} {picture} size={88} />
 			<div class="fields">
 				<div class="wide">
-					<label class="lbl" for="pic">Picture address</label>
-					<input class="in" id="pic" type="url" bind:value={form.picture_url} aria-invalid={fieldError.picture_url ? 'true' : undefined} aria-describedby="pic-hint" />
-					{#if fieldError.picture_url}<p class="err-t" id="pic-hint">{fieldError.picture_url}</p>
-					{:else}<p class="hint" id="pic-hint">An https address. Leave empty to use your initial.</p>{/if}
+					<span class="lbl">Picture</span>
+					<ImageUpload
+						bind:url={picture}
+						label="Picture"
+						fallback=""
+						preview={false}
+						upload={async (file) => (await api.put('/me/picture', { file })).url}
+						remove={() => api.delete('/me/picture')}
+					/>
 				</div>
 				<div class="wide">
 					<label class="lbl" for="dn">Display name</label>
@@ -265,23 +249,7 @@
 		<h2 class="sec-h">Language and time</h2>
 		<p class="hint intro">Apps use these to show dates and text the way you expect.</p>
 		<div class="grid2">
-			<div>
-				<label class="lbl" for="lc">Language</label>
-				<select class="in" id="lc" bind:value={form.locale}>
-					<option value="">Not set</option>
-					{#each locales as l (l.tag)}<option value={l.tag}>{l.name} · {l.tag}</option>{/each}
-				</select>
-			</div>
-			<div>
-				<label class="lbl" for="tz">Time zone</label>
-				<select class="in" id="tz" bind:value={form.zoneinfo}>
-					<option value="">Not set</option>
-					{#each zones as z (z)}<option value={z}>{z}</option>{/each}
-				</select>
-				{#if form.zoneinfo !== browserZone}
-					<p class="hint"><button class="link-btn" type="button" onclick={() => (form.zoneinfo = browserZone)}>Use this device's: {browserZone}</button></p>
-				{/if}
-			</div>
+			<LocaleZoneFields bind:locale={form.locale} bind:zoneinfo={form.zoneinfo} savedLocale={saved.locale} savedZone={saved.zoneinfo} offerDeviceZone />
 		</div>
 	</section>
 

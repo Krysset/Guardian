@@ -3,7 +3,7 @@
      done on the app's page. -->
 <script lang="ts">
 	import { goto, refreshAll } from '$app/navigation';
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api, isCancelled } from '#lib/api/client.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import CopyField from '#lib/components/CopyField.svelte';
 	import GroupMembers from '#lib/components/GroupMembers.svelte';
@@ -98,7 +98,7 @@
 			await refreshAll();
 			await goto('/admin/groups');
 		} catch (e) {
-			if (!(e instanceof ApiError && e.code === 'cancelled')) note = { section: 'delete', ok: false, text: messageOf(e) };
+			if (!isCancelled(e)) note = { section: 'delete', ok: false, text: messageOf(e) };
 		}
 	}
 </script>

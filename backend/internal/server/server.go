@@ -153,7 +153,6 @@ func Configure(cfg config.Config, keys *auth.Keys) {
 	db.AuditRetention = cfg.AuditRetention
 	oidc.SetKeys(keys)
 	oidc.RefreshReuseGrace = cfg.RefreshReuseGrace
-	web.SendLogoutNotices = oidc.SendLogoutNotices
 }
 
 func newServer(addr string, h http.Handler) *http.Server {
@@ -174,7 +173,7 @@ func newServer(addr string, h http.Handler) *http.Server {
 func PublicRouter() http.Handler {
 	r := chi.NewRouter()
 	// No request logger on purpose: it would log authorization codes found in query strings.
-	r.Use(middleware.Recoverer, httpx.Metrics("public"), httpx.HSTS)
+	r.Use(middleware.Recoverer, httpx.Metrics("public"), httpx.HSTS, httpx.MaxBody)
 	oidc.Mount(r) // /authorize /consent /token /revoke /userinfo /logout /jwks.json /.well-known/...
 	web.Mount(r)  // / /login /signup /password /static/
 	r.Mount("/api/v1", api.Router())
@@ -192,16 +191,14 @@ func InternalRouter() http.Handler {
 // A given password must follow the same rule as every other (web.PasswordProblem), but only while it is
 // still to be used: once the admin has a password, ADMIN_INITIAL_PASSWORD is ignored.
 func BootstrapAdmin(password string) error {
+	// Usually the admin has a password already: then nothing is hashed (a hash costs 64 MiB at every start).
+	unset, err := db.AdminPasswordUnset()
+	if err != nil || !unset {
+		return err
+	}
 	generated := false
 	if password != "" {
 		if msg := web.PasswordProblem(password, "admin"); msg != "" {
-			unset, err := db.AdminPasswordUnset()
-			if err != nil {
-				return err
-			}
-			if !unset {
-				return nil
-			}
 			return fmt.Errorf("ADMIN_INITIAL_PASSWORD cannot be the first admin's password: %s", msg)
 		}
 	}

@@ -34,16 +34,18 @@ services:
       # The management UI's dev server (npm run dev in frontend/) calls the API from this origin.
       # The gateway of the "ui" profile (below) serves the frontend image from this one.
       ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3008
-      # Dev-only key (base64 of 32 bytes). Generate a real one with: openssl rand -base64 32
-      KEY_ENCRYPTION_KEYS: k1:ZGV2LW9ubHkta2V5LWRvLW5vdC11c2UtYW55d2hlcmU=
+      # Dev-only key (base64 of 32 bytes). For a restore drill, put the real keyring in .env (git-ignored) as
+      # KEY_ENCRYPTION_KEYS=..., never here. Generate a real key with: openssl rand -base64 32
+      KEY_ENCRYPTION_KEYS: ${KEY_ENCRYPTION_KEYS:-k1:ZGV2LW9ubHkta2V5LWRvLW5vdC11c2UtYW55d2hlcmU=}
       ADMIN_INITIAL_PASSWORD: guardian-dev-admin
       # Email goes to Mailpit (http://localhost:3003), which catches everything and delivers nothing.
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       SMTP_SECURITY: none
       MAIL_FROM: Local Guardian <no-reply@guardian.localhost>
+    # This machine only: the admin password above is known, and the sign-in pages run over plain http.
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
       - "127.0.0.1:3002:3002"
     depends_on:
       postgres:
@@ -92,7 +94,7 @@ services:
 
   gateway:
     container_name: guardian-gateway
-    image: nginx:1.27-alpine
+    image: nginx:stable-alpine
     profiles: ["ui"]
     volumes:
       - ./docker/gateway.conf:/etc/nginx/conf.d/default.conf:ro

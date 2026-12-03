@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"guardian/internal/tlspolicy"
 	"mime"
 	"mime/quotedprintable"
 	"net"
@@ -32,7 +33,7 @@ type SMTP struct {
 
 func (s SMTP) Send(ctx context.Context, m Message) error {
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
-	tlsConfig := &tls.Config{ServerName: s.Host, MinVersion: tls.VersionTLS12}
+	tlsConfig := tlspolicy.Apply(&tls.Config{ServerName: s.Host, MinVersion: tls.VersionTLS12})
 	dialer := &net.Dialer{}
 	var conn net.Conn
 	var err error
