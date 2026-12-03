@@ -70,11 +70,17 @@ guardian.dev/database-client: "true"
 {{- end -}}
 
 {{/* The environment of a guardian command outside the Deployment (the migration Job, which runs as a hook
-     and so cannot rely on this release's ConfigMap being current): the database, the issuer and the
-     keyring file. */}}
+     and so cannot rely on this release's ConfigMap being current): the database, the issuer, the keyring
+     file, the TLS policy and config.extraEnv, which the command checks the same way the server does. */}}
 {{- define "guardian.commandEnv" -}}
 - name: ISSUER_URL
   value: {{ trimSuffix "/" .Values.issuerURL | quote }}
+- name: TLS_POST_QUANTUM
+  value: {{ .Values.config.tlsPostQuantum | quote }}
+{{- range $name, $value := .Values.config.extraEnv }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
 - name: LOG_FORMAT
   value: {{ .Values.config.logFormat | quote }}
 - name: KEY_ENCRYPTION_KEYS_FILE
