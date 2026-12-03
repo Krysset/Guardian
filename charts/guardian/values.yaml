@@ -220,7 +220,8 @@ backup:
   keep: 14
   withoutAudit: false
   persistence:
-    # Use an existing claim, or let the chart create one (kept when the release is uninstalled).
+    # Use an existing claim, or let the chart create one once (kept when the release is uninstalled). Tools
+    # that render with `helm template` (Argo CD) cannot see that it exists: give them an existingClaim.
     existingClaim: ""
     size: 10Gi
     storageClass: ""

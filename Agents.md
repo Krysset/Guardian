@@ -272,6 +272,8 @@ current: they are the hand-off between sessions.
     `{reasons: []}`; CLI reset-all keeps operator text (`TwoFactorResetForAll`). Audit key names now
     `key_name`, stripped on erase.
   - CI kind install needs `ALLOW_INSECURE_ISSUER` (fixed in chart.yml).
+  - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
+    forever on a WaitForFirstConsumer claim: the CI upgrade step timed out).
 - **Post-quantum (CNSA 2.0):** owner: CNSA 2.0-ready (no strict mode), phases 1+2 in 1.0, ML-DSA-87 only.
   Phase 1 done: `internal/tlspolicy` (TLS_POST_QUANTUM prefer|require; applied in store.openPool via
   pgx.ParseConfig, mail/smtp.go, logout client; main `loadConfig` calls Configure), chart

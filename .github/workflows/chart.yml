@@ -134,6 +134,8 @@ jobs:
         if: failure()
         run: |
           kubectl get pods -A
+          kubectl get pvc -A
+          kubectl get events -A --sort-by=.lastTimestamp | tail -n 40 || true
           for ns in auth auth2; do
             kubectl -n $ns describe pods | tail -n 80 || true
             kubectl -n $ns logs -l app.kubernetes.io/name=guardian --all-containers --tail=80 || true

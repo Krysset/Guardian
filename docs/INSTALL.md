@@ -249,7 +249,9 @@ keys, since the classic one would undo the protection.
 With `backup.enabled: true` a CronJob takes a backup on `backup.schedule` (default 02:00 every night),
 encrypted to the age public keys in `backup.recipients`, onto a volume (`backup.persistence`, kept when the
 release is uninstalled). Each backup is `guardian-<time>.gbk` with its deletion log `deletions-<time>.log` next
-to it, and only the newest `backup.keep` (default 14) stay.
+to it, and only the newest `backup.keep` (default 14) stay. The chart makes the claim once, as a Helm hook, so
+`helm --wait` does not wait for storage that binds only when the first backup runs; with Argo CD, which
+renders with `helm template`, give it `backup.persistence.existingClaim` instead.
 
 ```yaml
 backup:
