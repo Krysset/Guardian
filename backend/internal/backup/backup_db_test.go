@@ -2,9 +2,11 @@ package backup
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -366,5 +368,62 @@ func TestBackupToAPostQuantumKey(t *testing.T) {
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'alice'`); n != 1 {
 		t.Error("the restore did not bring the accounts back")
+	}
+}
+
+// A backup is signed with the keyring: someone with only the age public key, or with a decrypted backup,
+// cannot make a file that restores. Changing a single row breaks the signature; so does dropping it.
+//
+// Covers: P2
+func TestARestoreRefusesABackupNotSignedByTheKeyring(t *testing.T) {
+	testutil.RequireTestDB(t)
+	ctx := context.Background()
+	conn := db.GetDatabaseConnection()
+	fresh(t)
+	populate(t)
+	file, identity := takeBackup(t, true)
+	var plain bytes.Buffer
+	if err := DecryptFile(bytes.NewReader(file), strings.NewReader(identity), &plain); err != nil {
+		t.Fatal(err)
+	}
+	// rewrite returns the decrypted backup with its rows changed by edit.
+	rewrite := func(edit func(string) string) []byte {
+		r, err := NewReader(bytes.NewReader(plain.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz, err := gzip.NewReader(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := io.ReadAll(gz)
+		var out bytes.Buffer
+		w, _ := NewWriter(&out, r.Manifest)
+		zw := gzip.NewWriter(w)
+		zw.Write([]byte(edit(string(rows))))
+		zw.Close()
+		w.Close()
+		return out.Bytes()
+	}
+	restore := func(b []byte, unsigned bool) error {
+		return Restore(ctx, conn, RestoreOptions{Options: opts(false), AllowUnsigned: unsigned}, bytes.NewReader(b), &bytes.Buffer{})
+	}
+	fresh(t)
+	if err := restore(plain.Bytes(), false); err != nil {
+		t.Fatalf("the decrypted backup keeps its signature: %v", err)
+	}
+	changed := rewrite(func(s string) string { return strings.Replace(s, `"username":"alice"`, `"username":"mallory"`, 1) })
+	if err := restore(changed, false); !errors.Is(err, ErrUnsigned) {
+		t.Errorf("a changed row: %v", err)
+	}
+	unsigned := rewrite(func(s string) string { return s[:strings.LastIndex(strings.TrimSuffix(s, "\n"), "\n")+1] })
+	if err := restore(unsigned, false); !errors.Is(err, ErrUnsigned) {
+		t.Errorf("no signature: %v", err)
+	}
+	if err := Restore(ctx, conn, RestoreOptions{Options: Options{Issuer: testIssur, Keyring: otherRing}}, bytes.NewReader(plain.Bytes()), &bytes.Buffer{}); err == nil {
+		t.Error("another installation's keyring")
+	}
+	if err := restore(changed, true); err != nil {
+		t.Errorf("--allow-unsigned: %v", err)
 	}
 }

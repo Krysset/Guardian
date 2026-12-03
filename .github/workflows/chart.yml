@@ -84,6 +84,8 @@ jobs:
             --from-literal=db-password=ci-db-password
           cat > ci-install.yaml <<'VALUES'
           issuerURL: http://guardian.test
+          # No TLS in the throwaway cluster: Guardian refuses an http:// issuer outside localhost without this.
+          config: { extraEnv: { ALLOW_INSECURE_ISSUER: "true" } }
           image: { repository: guardian-backend, tag: ci, pullPolicy: Never }
           frontend:
             image: { repository: guardian-frontend, tag: ci, pullPolicy: Never }

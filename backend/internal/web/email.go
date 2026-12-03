@@ -257,6 +257,7 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 				Error(w, ServerError)
 				return
 			}
+			rememberDevice(w, r, db.Account{ID: t.AccountID}, false) // its first browser: nothing to tell
 			db.TouchLogin(t.AccountID)
 			http.Redirect(w, r, continueTo(httpx.SafeReturnTo(t.Metadata.ReturnTo)), http.StatusSeeOther)
 			return

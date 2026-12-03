@@ -346,7 +346,7 @@ func recordUse(u *user, cred *webauthn.Credential) (string, error) {
 		if id, err := uuid.FromBytes(u.id); err == nil {
 			accountID = id.String()
 		}
-		db.Audit("mfa.key_clone_warning", accountID, "", "", map[string]any{"key": keyName(u, cred.ID)})
+		db.Audit("mfa.key_clone_warning", accountID, "", "", map[string]any{"key_name": keyName(u, cred.ID)})
 		return "", ErrNotRecognised
 	}
 	for _, row := range u.rows {

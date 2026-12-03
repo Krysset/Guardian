@@ -95,7 +95,7 @@ func TestE2EAdminActionsThatTakeOverAccountsNeedARecentSignIn(t *testing.T) {
 	}
 	account := "/api/v1/accounts/" + bob.ID
 	refused("PUT", account+"/password", map[string]any{"new_password": "temporary-pw-123"})
-	refused("POST", account+"/mfa/reset", map[string]any{"reason": "Lost phone"})
+	refused("POST", account+"/mfa/reset", map[string]any{"reasons": []string{"locked_out"}})
 	refused("PATCH", account, map[string]any{"status": "disabled"})
 	refused("PATCH", account, map[string]any{"email": "mallory@evil.example"})
 	refused("DELETE", account, nil)

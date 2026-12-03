@@ -216,7 +216,7 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db.RateLimitRefund(ipKey, loginLimits.Window)
-	finishSignIn(w, r, acct, "passkey", map[string]any{"method": "passkey", "key": name}, returnTo, "hwk", "user")
+	finishSignIn(w, r, acct, "passkey", map[string]any{"method": "passkey", "key_name": name}, returnTo, "hwk", "user")
 }
 
 // signInsPerAccount is how many right passwords one account may send in the login window. Ordinary use is a

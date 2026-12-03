@@ -16,6 +16,8 @@ once that computer exists, so signatures can follow.
 | TLS from Guardian (Postgres, SMTP, back-channel logouts) | Hybrid SecP384r1MLKEM1024 first, then X25519MLKEM768, SecP256r1MLKEM768, then classical | `TLS_POST_QUANTUM` | `prefer` (default) falls back to classical key exchange; `require` accepts only TLS 1.3 with ML-KEM-1024. |
 | TLS to Guardian | Your gateway or ingress | Your gateway's settings | See below. |
 | Stored secrets (signing keys, authenticator secrets) | AES-256-GCM, keyring | Yes (symmetric, 256-bit) | |
+| Backup signatures | HMAC-SHA-384, keyed from the keyring (HKDF-SHA-384) | Yes (symmetric) | A backup made without the keyring does not restore. |
+| The bundled Postgres' certificate | RSA 4096, made by the chart, ten years | No (signature) | TLS 1.3 only; the key exchange is classical with postgres:16 (OpenSSL 3.0). |
 | Token signatures (ID, access and logout tokens) | RS256 (default), ES256 or ML-DSA-87, per app | With ML-DSA-87 | RFC 9964; tokens of about 6.7 KB. RS256 stays the default: OIDC requires it, and most app libraries cannot verify ML-DSA yet. |
 | Passwords | Argon2id | Yes | |
 | One-time tokens, codes and links | 256-bit random values, stored as SHA-256 | Yes | |
@@ -33,8 +35,8 @@ classical X25519, P-256 and P-384. The server picks; it needs TLS 1.3 and a post
 - `prefer` (default): servers without post-quantum key exchange still work.
 - `require`: only TLS 1.3 with SecP384r1MLKEM1024. Guardian refuses to start unless the database connection
   uses TLS (`DB_SSLMODE` require, verify-ca or verify-full) and SMTP uses TLS (`SMTP_SECURITY` starttls or
-  tls). The chart refuses it with the bundled Postgres, which has no TLS. A server that cannot agree is
-  refused, and Guardian logs why.
+  tls). The chart refuses it with the bundled Postgres: postgres:16 is built with OpenSSL 3.0, which has no
+  post-quantum key exchange. A server that cannot agree is refused, and Guardian logs why.
 
 For Postgres, a server built with OpenSSL 3.5 or newer offers the hybrid groups when its `ssl_groups` (Postgres
 18; `ssl_ecdh_curve` before) lists them, for example `ssl_groups = 'SecP384r1MLKEM1024:X25519MLKEM768:X25519'`.

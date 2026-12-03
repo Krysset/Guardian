@@ -42,6 +42,9 @@ type RestoreOptions struct {
 	Identities io.Reader
 	// AllowOtherIssuer restores a backup taken under another issuer URL.
 	AllowOtherIssuer bool
+	// AllowUnsigned restores a backup without checking its signature (ErrUnsigned), for one whose keyring
+	// key is lost but whose secrets do not need it. Recorded in the audit log.
+	AllowUnsigned bool
 	// Deletions is a deletion log newer than the backup (ReadDeletions): the accounts in it that the backup
 	// still holds are erased in the same transaction.
 	Deletions []db.Deletion
@@ -100,6 +103,7 @@ func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.W
 	if err != nil {
 		return err
 	}
+	m.SignedWith = opt.Keyring.Primary().ID
 	fingerprints := opt.Keyring.Fingerprints()
 	for _, id := range ids {
 		if fingerprints[id] == "" {
@@ -115,7 +119,11 @@ func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.W
 	if err != nil {
 		return err
 	}
-	if err := snap.Dump(ctx, enc); err != nil {
+	mac, err := newMAC(opt.Keyring, m)
+	if err != nil {
+		return err
+	}
+	if err := snap.Dump(ctx, enc, mac); err != nil {
 		return err
 	}
 	if err := enc.Close(); err != nil {
@@ -192,7 +200,11 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 		return err
 	}
 	defer tx.Rollback()
-	counts, err := restoreRows(ctx, tx, payload, m)
+	ring := opt.Keyring
+	if opt.AllowUnsigned {
+		ring = nil
+	}
+	counts, err := restoreRows(ctx, tx, payload, m, ring)
 	if err != nil {
 		return err
 	}
@@ -218,7 +230,7 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 	if err := audit(ctx, tx, "backup.restored", map[string]any{
 		"reason": opt.Reason, "backup_created_at": m.CreatedAt, "backup_issuer": m.Issuer,
 		"audit_log_included": m.AuditLogIncluded, "tables": countMap(counts),
-		"deletions_applied": len(opt.Deletions), "accounts_erased": erased,
+		"deletions_applied": len(opt.Deletions), "accounts_erased": erased, "signature_checked": !opt.AllowUnsigned,
 	}); err != nil {
 		return err
 	}
@@ -267,7 +279,8 @@ func Verify(in io.Reader, identities io.Reader, report io.Writer) (Manifest, err
 		size, sum, m.Encryption, strings.Join(m.KeyringKeys, ", "))
 	printCounts(report, m.Tables)
 	if opened {
-		fmt.Fprintln(report, "The payload was opened and every row count matches the manifest.")
+		fmt.Fprintln(report, "The payload was opened and every row count matches the manifest. Its signature (keyring key "+
+			m.SignedWith+") is checked by a restore, which has the keyring; a dry run of the restore checks it without changing anything.")
 	} else {
 		fmt.Fprintln(report, "The payload was not decrypted (give --identity-file to check the rows too).")
 	}
@@ -310,13 +323,13 @@ func countRows(payload io.Reader, m Manifest) error {
 		return fmt.Errorf("%w: the payload is not compressed data: %v", ErrDamaged, err)
 	}
 	got := map[string]int64{}
-	dec := json.NewDecoder(gz)
+	rows, _ := newRowReader(gz, m, nil) // the operator's machine has no keyring: the restore checks the signature
 	for {
-		var l line
-		if err := dec.Decode(&l); errors.Is(err, io.EOF) {
+		l, err := rows.next()
+		if errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return fmt.Errorf("%w: unreadable row: %v", ErrDamaged, err)
+			return err
 		}
 		got[l.Table]++
 	}

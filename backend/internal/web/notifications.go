@@ -17,7 +17,7 @@ import (
 // NotificationKind is one kind of notification an account can choose how to get.
 type NotificationKind struct {
 	Key   string `json:"kind"`
-	Panel string `json:"panel"` // owner (groups you own) or admin (Guardian administrators)
+	Panel string `json:"panel"` // security (everyone; right away or off), owner (groups you own) or admin (Guardian administrators)
 	Label string `json:"label"`
 	Hint  string `json:"hint"`
 }
@@ -29,12 +29,13 @@ const (
 
 // NotificationKinds are every kind, in the order the account area shows them.
 var NotificationKinds = []NotificationKind{
+	{KindNewSignIn, "security", "Sign-ins from a new browser or device", "An email when your account is signed in to from a browser it has not used before."},
 	{KindGroupRequest, "owner", "Requests to join your groups", "When someone asks to join a group you own."},
 	{KindGroupRequestUnowned, "admin", "Requests to join groups without owners", "Guardian administrators decide these."},
 }
 
-// NotificationKindsFor returns the kinds the account can receive: group owners get requests to join their
-// groups, Guardian administrators those for groups without owners.
+// NotificationKindsFor returns the kinds the account can receive: everyone the security kinds, group owners
+// requests to join their groups, Guardian administrators those for groups without owners.
 func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
 	owner, err := db.OwnsAnyGroup(accountID)
 	if err != nil {
@@ -46,7 +47,7 @@ func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
 	}
 	var out []NotificationKind
 	for _, k := range NotificationKinds {
-		if (k.Panel == "owner" && owner) || (k.Panel == "admin" && admin) {
+		if k.Panel == "security" || (k.Panel == "owner" && owner) || (k.Panel == "admin" && admin) {
 			out = append(out, k)
 		}
 	}

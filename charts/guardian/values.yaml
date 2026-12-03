@@ -66,6 +66,21 @@ database:
       limits: { memory: 512Mi }
     # Extra Postgres settings, passed as -c name=value.
     settings: {}
+    # TLS between Guardian and the bundled Postgres. Postgres refuses connections without it (except from
+    # inside its own pod), and Guardian checks the server's certificate and host name (verify-full).
+    tls:
+      # generate: the chart makes a certificate authority and a server certificate (RSA 4096, ten years)
+      #   and keeps them in the Secret <release>-postgres-tls across upgrades; any upgrade in their last
+      #   year renews both and restarts Postgres and Guardian. Nothing to look after. It needs the chart
+      #   installed with `helm install/upgrade`: `helm template` (Argo CD, Flux with post-rendering) cannot
+      #   read the existing Secret and would make new certificates on every render; use secret there.
+      # secret: a Secret you provide (for example one cert-manager keeps), with ca.crt, tls.crt and tls.key
+      #   for the host names <release>-postgres and <release>-postgres.<namespace>.svc. Postgres reads the
+      #   certificate when it starts, so restart it after a renewal (or use a reloader).
+      # disabled: no TLS. Only the release's pods can reach Postgres (networkPolicy), but its traffic is
+      #   readable by anyone who can see the node's network.
+      mode: generate
+      secretName: ""
     nodeSelector: {}
     tolerations: []
     affinity: {}

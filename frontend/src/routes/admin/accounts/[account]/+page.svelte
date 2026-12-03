@@ -10,7 +10,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import { copyText, generatePassword } from '#lib/password.ts';
-	import { eventWords } from '#lib/events.ts';
+	import { eventWords, resetReasons, type ResetReason } from '#lib/events.ts';
 	import { dateInput, endOfDay, formatDate, formatWhen, maskEmail, messageOf } from '#lib/format.ts';
 	import LocaleZoneFields from '#lib/components/LocaleZoneFields.svelte';
 	import { changedFields, profileFields } from '#lib/profile.ts';
@@ -89,7 +89,8 @@
 		showTemp = true;
 		generated = (await copyText(tempPassword)) ? 'Generated and copied.' : 'Generated. Copy it from the field.';
 	}
-	let reason = $state('');
+	// Reasons are picked from a fixed list, so nothing personal is typed into the audit log or the email.
+	let reasons = $state<ResetReason[]>([]);
 
 	async function signOutEverywhere() {
 		note = null;
@@ -122,11 +123,11 @@
 	async function resetTwoFactor(event: SubmitEvent) {
 		event.preventDefault();
 		note = null;
-		if (reason.trim().length < 3) return say('access', false, 'Give a reason; the user is told it.');
+		if (!reasons.length) return say('access', false, 'Pick a reason; the user is told it.');
 		if (!(await askConfirm({ title: `Reset ${name}'s two-factor?`, message: `${twoFactorMethods(account.mfa)[0].toUpperCase()}${twoFactorMethods(account.mfa).slice(1)} and the recovery codes are removed, and the user is emailed the reason.`, confirm: 'Reset two-factor', danger: true }))) return;
 		try {
-			await api.post('/accounts/{account}/mfa/reset', { path, body: { reason: reason.trim() } });
-			reason = '';
+			await api.post('/accounts/{account}/mfa/reset', { path, body: { reasons } });
+			reasons = [];
 			say('access', true, `Two-factor is reset. ${name} sets it up again at the next sign-in if it is required.`);
 			await refreshAll();
 		} catch (e) {
@@ -309,10 +310,14 @@
 					{#if account.has_password === false}
 						<span class="hint block">{name} signs in with passkeys only, so their passkeys stay until they have a password. Set a temporary password above first.</span>
 					{:else}
-						<span class="hint block">Removes {twoFactorMethods(account.mfa)} and the recovery codes. {name} is emailed. A reason is required.</span>
+						<span class="hint block">Removes {twoFactorMethods(account.mfa)} and the recovery codes. {name} is emailed. Pick one or more reasons.</span>
 					{/if}
-					<label class="visually-hidden" for="reason">Reason</label>
-					<input class="in reason" id="reason" bind:value={reason} maxlength="500" placeholder="Reason, for example: lost their phone" />
+					<fieldset class="reason">
+						<legend class="visually-hidden">Reason</legend>
+						{#each Object.entries(resetReasons) as [code, label] (code)}
+							<label class="check"><input type="checkbox" value={code} bind:group={reasons} disabled={account.has_password === false} />{label}</label>
+						{/each}
+					</fieldset>
 				</span>
 				<button class="btn alt" type="submit" disabled={account.has_password === false}>Reset two-factor</button>
 			</form>
@@ -497,7 +502,18 @@
 		flex: 1 1 320px;
 	}
 	.reason {
-		margin-top: 10px;
+		margin: 10px 0 0;
+		padding: 0;
+		border: 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px 20px;
+	}
+	.check {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 14px;
 	}
 	.end {
 		display: flex;

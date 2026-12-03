@@ -51,6 +51,20 @@
             "caSecret": { "type": "string" },
             "caKey": { "type": "string", "minLength": 1 }
           }
+        },
+        "bundled": {
+          "type": "object",
+          "properties": {
+            "tls": {
+              "type": "object",
+              "properties": {
+                "mode": { "enum": ["generate", "secret", "disabled"] },
+                "secretName": { "type": "string" }
+              },
+              "if": { "required": ["mode"], "properties": { "mode": { "const": "secret" } } },
+              "then": { "required": ["secretName"], "properties": { "secretName": { "minLength": 1, "description": "tls.mode secret needs the Secret's name." } } }
+            }
+          }
         }
       },
       "if": { "properties": { "mode": { "const": "external" } } },

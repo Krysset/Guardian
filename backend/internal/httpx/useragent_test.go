@@ -1,4 +1,4 @@
-package api
+package httpx
 
 import "testing"
 
@@ -16,7 +16,7 @@ func TestDescribeUserAgent(t *testing.T) {
 		"":                              "Unknown browser",
 		"something-else/1.0":            "Unknown browser",
 	} {
-		if got := describeUserAgent(ua); got != want {
+		if got := DescribeUserAgent(ua); got != want {
 			t.Errorf("%q: got %q, want %q", ua, got, want)
 		}
 	}

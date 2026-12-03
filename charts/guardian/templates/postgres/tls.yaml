@@ -1,0 +1,38 @@
+{{- if eq (include "guardian.pgTLSMode" .) "generate" }}
+{{- include "guardian.pgTLSGenerated" . }}
+{{- $tls := .Values.__guardianPgTLS }}
+# The bundled Postgres' certificate authority and server certificate (database.bundled.tls.mode generate):
+# made at install, kept across upgrades, renewed by any upgrade in their last year.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "guardian.pgTLSSecret" . }}
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+  annotations:
+    guardian.dev/not-after: {{ $tls.notAfter | quote }}
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $tls.ca }}
+  tls.crt: {{ $tls.crt }}
+  tls.key: {{ $tls.key }}
+{{- end }}
+{{- if has (include "guardian.pgTLSMode" .) (list "generate" "secret") }}
+---
+# Who may connect to the bundled Postgres: from inside its own pod (initialisation, probes) without a
+# password, from anywhere else only over TLS and with the password.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "guardian.postgresName" . }}-hba
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+data:
+  pg_hba.conf: |
+    local   all all              trust
+    host    all all 127.0.0.1/32 trust
+    host    all all ::1/128      trust
+    hostssl all all all          scram-sha-256
+{{- end }}

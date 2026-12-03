@@ -47,7 +47,7 @@ The account area opens on AC1 Profile.
 | AC5 Groups | Groups they are in (not hidden ones), the groups they own (with waiting requests), linking to AC6; their requests to join, and groups they may ask to join. | U18, O1, A33 | User | 0.4 |
 | AC6 Owned group | One group they own: requests to join, members and expiry, add by exact username or email, remove, linked apps. | O2, O3, O5, A33 | Group owner | 0.4 |
 | AC7 Your data | Download their data; delete the account. | U14, U15 | User | 0.4 |
-| AC9 Notifications | Where emails go, the security emails (always sent), and per kind of other notification: right away, daily summary or off; the summary's hour. Panels only for the roles the account has. | U21 | User | 1.0 |
+| AC9 Notifications | Where emails go, the security emails (always sent), new sign-ins (right away or off), and per kind of other notification: right away, daily summary or off; the summary's hour. Panels only for the roles the account has. | U21, U23 | User | 1.0 |
 | AC8 Confirm it's you (dialog) | Password or second factor before a protected change, then the change is saved. Used by AC1, AC2, AC3, AC4 and AC7. | U16 | User | 0.4 |
 
 ## Admin area (`/admin`)
@@ -89,6 +89,7 @@ Sent only to accounts with a confirmed address (except E1, which confirms it).
 | E11 Someone tried to use your address (an address change to a taken address) | U9 | 1.0 |
 | E12 Your password was removed (the account now signs in with passkeys only) | U22 | 1.0 |
 | E13 A passkey was added with a reset link | U22, V5 | 1.0 |
+| E14 New sign-in to your account (a browser or device it has not used before) | U23 | 1.0 |
 
 ## What each page contains
 
@@ -365,7 +366,8 @@ appear from that release; until then the page is drawn without them.
 - Shows: "How emails reach you": the confirmed address (or that there is none, with a link to Profile) and
   the daily summary's hour, at the top so it is not buried under the panels and always there (for anyone
   with a kind to choose) so choosing Daily summary does not move the page; "Your account": the security
-  emails, each marked "Always sent"; "Groups you own" (group owners) and "Guardian admin" (administrators)
+  emails, each marked "Always sent", and "Sign-ins from a new browser or device" with Right away or Off (a
+  day late it would not help); "Groups you own" (group owners) and "Guardian admin" (administrators)
   with one row per kind and the choice Right away, Daily summary or Off.
 - Changes save at once, and say so where they were made: the chosen button flashes green with "Saved"
   beside it (on its title line on a phone), or "Saved" beside the hour; it fades after a moment, and nothing
@@ -404,7 +406,9 @@ appear from that release; until then the page is drawn without them.
   - Sign out everywhere.
   - Set a temporary password: typed twice by the admin. From 0.5, a Generate button fills in a random one and
     copies it to the clipboard. The user must change it at the next sign-in.
-  - Reset two-factor (0.3): a reason is required; the user is emailed.
+  - Reset two-factor (0.3): one or more reasons are picked from a list (Locked out, Lost security key, Asked
+    by the user; 1.0: nothing typed, so nothing personal by mistake); the user is emailed. Refused for an
+    account that signs in with passkeys only, until it has a temporary password (U22).
 - **Groups:** groups with expiry; add to a group (with expiry); remove.
 - **Activity:** recent audit entries about this account, with a link to the full audit log.
 - **Delete:** type the username. Erase now (0.3). A deleted account (0.3) shows when it will be erased and a
@@ -509,7 +513,7 @@ user. It holds no other personal data.
 - **E3 Your password was changed:** when.
 - **E4 Two-factor was added or removed:** which method, when.
 - **E5 Your email address is being changed:** sent to the old address; the new address masked.
-- **E6 An administrator reset your two-factor:** when, and the reason given.
+- **E6 An administrator reset your two-factor:** when, and the reasons picked.
 - **E7 Someone asks to join a group:** who, the group, their message (plain text, quoted and marked as their
   words), and a link to decide. Not about
   security: it says why it came and links to AC9, and follows the decider's choice there.
@@ -521,6 +525,11 @@ user. It holds no other personal data.
 - **E11 Someone tried to use your address:** instead of E1 when someone changes their address to one that
   belongs to another account; the account area answers the same either way, so it never tells whose address
   is in use. Nothing changes; it says what to do if it was them.
+- **E12 Your password was removed:** when; the account now signs in with passkeys only (U22).
+- **E13 A passkey was added with a reset link:** when; every session was signed out (U22).
+- **E14 New sign-in to your account:** when, the browser and system, the address partly masked
+  (`203.0.113.•••`), and a link to AC3; what to do if it wasn't them. The footer links to AC9, where it can be
+  turned off (U23).
 
 ### What the API still lacks for these pages
 
@@ -568,6 +577,7 @@ Nothing since 0.4: every page gets its data from `/api/v1`.
 | U20 | H0 |
 | U21 | AC9, E7, E10 |
 | U22 | AC2, S11, E12, E13 |
+| U23 | AC9, E14 |
 | O1 | AC5 |
 | O2 | AC6 |
 | O3 | AC6 |

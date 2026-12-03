@@ -61,6 +61,18 @@ func Configure(cfg config.Config) {
 	}
 }
 
+// CookieName returns name with the __Host- prefix when cookies are secure (an https:// issuer), as the
+// session and CSRF cookies have.
+func CookieName(name string) string {
+	if secureCookies {
+		return "__Host-" + name
+	}
+	return name
+}
+
+// SecureCookies reports whether cookies carry Secure (an https:// issuer).
+func SecureCookies() bool { return secureCookies }
+
 // HSTS tells browsers to reach Guardian only over HTTPS for a year (Strict-Transport-Security), when the
 // issuer is https://, so a network attacker cannot strip TLS from a later visit. Without includeSubDomains:
 // other hosts under the same domain are not Guardian's to decide.

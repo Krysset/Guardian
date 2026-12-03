@@ -532,6 +532,25 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
   is refused until the account has a password (a temporary one, A6), and the seeded admin's first password
   (P5) is never given back to an admin that went passkey-only. Emails E12 and E13.
 
+### Hardening from the 1.x list, in 1.0 (owner, 2026-12-03)
+- **New-sign-in emails (U23):** a browser keeps a random cookie (400 days); a sign-in from one the account has
+  not used, by an account that has used another, emails it (E14). On by default; right away or off under
+  Notifications. Browsers unused for a year are forgotten.
+- **Administrator alert:** `guardian_administrators`, with a suggested alert when it rises; the audit log says
+  who. No email for it.
+- **A fresh sign-in counts only for its request:** `login_after` carries a hash of the request (app, redirect,
+  state, nonce, PKCE challenge); `prompt=login` and `max_age` (OIDC Core 3.1.2.1) are met only by the sign-in
+  made for them.
+- **Sliding rate limits:** the previous window counts by how much of it overlaps the last window, so a burst
+  across a window edge is one burst. One more row read; `LOGIN_FAILURE_WINDOW` is at most 24 hours.
+- **Signed backups:** HMAC-SHA-384 keyed from the keyring, over the manifest and the rows (owner chose this
+  over a separate ML-DSA key: no new key to keep). `guardian restore` refuses an unsigned or changed backup;
+  `--allow-unsigned` overrides it, recorded in the audit log.
+- **TLS to the bundled Postgres:** TLS 1.3 only, `verify-full`, certificates the chart makes and renews itself
+  (or your own Secret).
+- **No typed reasons for a two-factor reset:** picked from Locked out, Lost security key, Asked by the user.
+  Security key names leave the audit log when an account is erased.
+
 ### Post-quantum cryptography (CNSA 2.0): in 1.0 (2026-12-03)
 On 2026-12-03 the NSA, CISA and ONCD urged National Security Systems to speed up the move to post-quantum
 cryptography, after AI labs privately reported findings about cryptography in use today. CNSA 2.0 is now
@@ -593,23 +612,13 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 - **S3-compatible backup storage.**
 - **A bundled CloudNativePG option.**
 - **Invites,** and sign-up approval or closed modes, only if needed.
-- **Alerts for a sign-in from a new device, and when someone becomes an administrator** (the second security
-  review, 2026-11-30).
-- **Notes from the re-review before 1.0** (2026-12-01), not vulnerabilities:
-  - `login_after` (a forced fresh sign-in) is sealed but not bound to one authorization request: any sign-in
-    in the last 30 minutes satisfies a later request carrying an older value. Apps must check `auth_time`
-    anyway (INTEGRATION.md); binding it to the client and the request would make the server's side exact.
-  - Rate limits are fixed windows, so up to twice a limit can pass across a window boundary.
-  - Backups are encrypted but not signed: anyone with the recipients' public key could make a backup that
-    restores. Restoring is operator-only with `--confirm`; it matters only if the backup storage is writable
-    by others.
-  - The bundled Postgres connection has TLS off; the NetworkPolicy lets only the release's pods reach it.
-  - Any pod in the release's namespace can read `/metrics` (no personal data in it).
+- **Notes from the re-review before 1.0** (2026-12-01), not vulnerabilities, still open:
   - The bundled Postgres makes Guardian's user a superuser (the image's default); an owner role without
     superuser would limit what an SQL injection could do. No optional egress policy for the backend yet
-    (back-channel URIs are set by Guardian admins). Base images are pinned by tag, not digest.
-  - Erasing an account strips a fixed list of keys from its audit entries; free text such as an
-    administrator's reason for a two-factor reset, or a security key's name, can still hold personal details.
+    (back-channel URIs are set by Guardian admins). Base images are pinned by tag, not digest. Best checked
+    on the cluster.
+  - Accepted (owner, 2026-12-03): any pod in the release's namespace can read `/metrics`. It holds aggregate
+    counts only, nothing about a person, and whoever can run pods there can do worse.
 - **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, theming beyond the built-in design, translations (strings are kept in one place so these can be added later).
 
 ## Change log
@@ -647,3 +656,4 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 - 2026-12-03: ML-DSA-87 tokens built (phase 2); Guardian now needs Go 1.27.
 - 2026-12-03: hosted logos and profile pictures and passkey-only accounts moved into 1.0 (owner); hosted images built.
 - 2026-12-03: passkey-only accounts built (U22).
+- 2026-12-03: hardening from the 1.x list built (new-sign-in emails, the administrator metric, `login_after` bound to its request, sliding rate limits, signed backups, TLS to the bundled Postgres, reset reasons from a list); `/metrics` within the namespace accepted.

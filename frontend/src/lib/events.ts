@@ -2,6 +2,14 @@
 // their type.
 import type { Schema } from '#lib/api/client.ts';
 
+// The reasons an administrator may give for resetting two-factor (A9), as the API names them.
+export type ResetReason = Schema<'ResetReason'>;
+export const resetReasons: Record<ResetReason, string> = {
+	locked_out: 'Locked out',
+	lost_security_key: 'Lost security key',
+	asked_by_user: 'Asked by the user'
+};
+
 const words: Record<string, string> = {
 	'login.success': 'Signed in',
 	'login.failure': 'Failed sign-in',
@@ -123,16 +131,16 @@ export function summary(e: Schema<'AuditEntry'>): string {
 			break;
 		case 'login.success':
 		case 'mfa.step_up':
-			parts.push(m.method === 'passkey' ? 'with a passkey' : m.method === 'security_key' ? `with ${text(m.key) ? `“${text(m.key)}”` : 'a security key'}` : m.method === 'recovery_code' ? 'with a recovery code' : '');
+			parts.push(m.method === 'passkey' ? 'with a passkey' : m.method === 'security_key' ? `with ${text(m.key_name) ? `“${text(m.key_name)}”` : 'a security key'}` : m.method === 'recovery_code' ? 'with a recovery code' : '');
 			break;
 		case 'mfa.key_added':
 		case 'mfa.key_clone_warning':
 		case 'mfa.key_renamed':
 		case 'mfa.key_removed':
-			parts.push(text(m.key) && `“${text(m.key)}”`);
+			parts.push(text(m.key_name) && `“${text(m.key_name)}”`);
 			break;
 		case 'mfa.reset':
-			parts.push(account, text(m.reason) && `“${text(m.reason)}”`);
+			parts.push(account, Array.isArray(m.reasons) ? m.reasons.map((r) => resetReasons[String(r) as ResetReason] ?? String(r)).join(', ') : '');
 			break;
 		case 'app.secret_rotated':
 			parts.push(app, typeof m.grace_seconds === 'number' ? `old secret stops ${durations[m.grace_seconds] ?? `after ${m.grace_seconds} s`}` : '');

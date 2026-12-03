@@ -367,6 +367,41 @@ func TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn(t *testing.T) {
 	}
 }
 
+// A real login_after is bound to the request it was made for: after a fresh sign-in for one request,
+// copying its value onto another request (another state, so another sign-in the app is waiting for) does not
+// skip the fresh sign-in that one asked for.
+//
+// Covers: M1
+func TestE2ELoginAfterCountsOnlyForItsRequest(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	app, _ := testutil.CreateApp(t, "billing", testutil.AppOptions{FirstParty: true})
+	b := newBrowser(t)
+	b.mustLogin("alice")
+	_, challenge := newPKCE(t)
+	first := authParams{app: app, state: "first", challenge: challenge, extra: url.Values{"prompt": {"login"}}}.values()
+	resp := b.get("/authorize?" + first.Encode())
+	drain(resp)
+	u, _ := url.Parse(resp.Header.Get("Location"))
+	returnTo, _ := url.Parse(u.Query().Get("return_to"))
+	sealed := returnTo.Query().Get("login_after")
+	lr := b.login("alice", testutil.DefaultPassword, returnTo.String())
+	drain(lr)
+
+	other := authParams{app: app, state: "second", challenge: challenge, extra: url.Values{"prompt": {"login"}}}.values()
+	other.Set("login_after", sealed)
+	resp = b.get("/authorize?" + other.Encode())
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/login?") {
+		t.Errorf("another request reused the first one's login_after: %s", loc)
+	}
+	if final := b.get(returnTo.String()); !strings.Contains(final.Header.Get("Location"), "code=") {
+		t.Errorf("the request it was made for: %q", final.Header.Get("Location"))
+	} else {
+		drain(final)
+	}
+}
+
 // state and nonce have a size limit, so codes cannot be made a megabyte each.
 //
 // Covers: M1

@@ -95,7 +95,7 @@ func TestE2EMetricsCountHowNotWho(t *testing.T) {
 	for _, series := range []string{
 		`guardian_state_metrics_up`, `guardian_sessions`, `guardian_app_sessions{app="billing"}`,
 		`guardian_accounts{status="active"}`, `guardian_accounts_second_factor{factor="none"}`,
-		`guardian_admins_without_second_factor`, `guardian_apps{state="enabled"}`, `guardian_groups{kind="shared"}`,
+		`guardian_administrators`, `guardian_admins_without_second_factor`, `guardian_apps{state="enabled"}`, `guardian_groups{kind="shared"}`,
 		`guardian_signing_key_activated_timestamp_seconds{alg="RS256"}`, `guardian_signing_key_rotation_due_timestamp_seconds{alg="ES256"}`,
 		`guardian_mail_queue_depth`, `guardian_signups_total{result="confirmed"}`,
 		`guardian_passkey_clone_warnings_total`,
@@ -106,6 +106,12 @@ func TestE2EMetricsCountHowNotWho(t *testing.T) {
 	}
 	if after[`guardian_state_metrics_up`] != 1 {
 		t.Error("the database counts could not be read")
+	}
+	// An alert on new administrators watches this number go up.
+	admins := testutil.Count(t, `SELECT count(DISTINCT m.account_id) FROM group_member m JOIN user_group g ON g.id = m.group_id
+		JOIN account a ON a.id = m.account_id WHERE g.key = 'guardian-admins' AND a.status = 'active'`)
+	if after[`guardian_administrators`] != float64(admins) || admins == 0 {
+		t.Errorf("guardian_administrators = %v, want %d", after[`guardian_administrators`], admins)
 	}
 
 	// Nothing that points to a person or to a raw request value ever becomes part of a series.

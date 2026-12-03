@@ -238,7 +238,7 @@ func resetAllTOTP(c cli, ch change, cfg config.Config) int {
 	emailed := 0
 	for _, a := range accounts {
 		if a.Email != "" {
-			mail.Enqueue(mail.TwoFactorReset(a.Email, ch.reason, time.Now(), a.Zoneinfo))
+			mail.Enqueue(mail.TwoFactorResetForAll(a.Email, ch.reason, time.Now(), a.Zoneinfo))
 			emailed++
 		}
 	}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -208,7 +207,7 @@ func renameKey(w http.ResponseWriter, r *http.Request) {
 		mfaFail(w, err)
 		return
 	}
-	db.Audit("mfa.key_renamed", id, "", httpx.ClientIP(r), map[string]any{"key": name})
+	db.Audit("mfa.key_renamed", id, "", httpx.ClientIP(r), map[string]any{"key_name": name})
 	httpx.JSON(w, http.StatusOK, k)
 }
 
@@ -242,7 +241,7 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 	}
 	method, event, detail := "Authenticator app", "mfa.totp_removed", map[string]any(nil)
 	if factor != "totp" {
-		method, event, detail = web.KeyMethod(name), "mfa.key_removed", map[string]any{"key": name}
+		method, event, detail = web.KeyMethod(name), "mfa.key_removed", map[string]any{"key_name": name}
 	}
 	db.Audit(event, id, "", httpx.ClientIP(r), detail)
 	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
@@ -294,14 +293,14 @@ func finishRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 // two-factor methods, giving a reason. The account is signed out everywhere and told by email.
 func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Reason string `json:"reason"`
+		Reasons []string `json:"reasons"`
 	}
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	req.Reason = strings.TrimSpace(req.Reason)
-	if n := utf8.RuneCountInString(req.Reason); n < 3 || n > 500 {
-		httpx.Error(w, http.StatusBadRequest, "reason must be 3-500 characters: it is recorded and emailed to the user")
+	reasons, ok := mail.ResetReasons(req.Reasons)
+	if !ok {
+		httpx.Error(w, http.StatusBadRequest, "reasons must name one or more of: "+strings.Join(mail.ResetReasonCodes(), ", "))
 		return
 	}
 	if !httpx.RequireReauth(w, r) {
@@ -333,9 +332,9 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 	}
 	logout.Send(notices)
 	db.Audit("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
-		map[string]any{"account": acct.ID, "reason": req.Reason, "sessions_ended": true})
+		map[string]any{"account": acct.ID, "reasons": reasons, "sessions_ended": true})
 	if acct.Email != "" {
-		mail.Enqueue(mail.TwoFactorReset(acct.Email, req.Reason, time.Now(), acct.Zoneinfo))
+		mail.Enqueue(mail.TwoFactorReset(acct.Email, reasons, time.Now(), acct.Zoneinfo))
 	}
 	httpx.NoContent(w)
 }

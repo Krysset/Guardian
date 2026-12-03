@@ -315,6 +315,17 @@ CREATE TABLE IF NOT EXISTS session (
 );
 CREATE INDEX IF NOT EXISTS ix_session_account ON session (account_id);
 
+-- Browsers an account has signed in from (U23): the SHA-256 of a random cookie the browser keeps for
+-- 400 days. A sign-in from one not listed, by an account that has signed in before, emails the account.
+-- Forgotten after a year unused; not backed up.
+CREATE TABLE IF NOT EXISTS known_device (
+	account_id   UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+	device_hash  TEXT NOT NULL,
+	first_seen   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	last_seen    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (account_id, device_hash)
+);
+
 -- Short-lived (~60s), single use
 CREATE TABLE IF NOT EXISTS authorization_code (
 	code_hash              TEXT PRIMARY KEY,

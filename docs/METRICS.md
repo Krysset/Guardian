@@ -114,6 +114,7 @@ These are read from the database, at most every 30 seconds, so several scrapers 
 |---|---|---|
 | `guardian_accounts` | `status`: active, pending, disabled, deleted | Accounts. `pending` is waiting for email confirmation; `deleted` is in the grace period before erasure. |
 | `guardian_accounts_second_factor` | `factor`: none, authenticator_app, security_key, both | Accounts that are not deleted, by the second factor they have: how two-factor and passkeys are adopted. |
+| `guardian_administrators` | none | Active Guardian administrators. A rise means someone was made one; the audit log says who and by whom. |
 | `guardian_admins_without_second_factor` | none | Active administrators with no second factor yet; they must set one up at their next sign-in. |
 | `guardian_sessions` | none | Live sign-in sessions (one per signed-in browser), whatever apps they use. |
 | `guardian_app_sessions` | `app` | Live sessions that have received tokens for the app. Every app is listed, with 0 when unused. |
@@ -151,6 +152,8 @@ Per replica, not from the database:
   expr: increase(guardian_passkey_clone_warnings_total[1h]) > 0
 - alert: GuardianCrossSiteRequests
   expr: sum(increase(guardian_csrf_refusals_total[15m])) > 20
+- alert: GuardianNewAdministrator        # someone became an administrator: check the audit log
+  expr: max(guardian_administrators) > max(guardian_administrators offset 15m)
 - alert: GuardianAdminWithoutTwoFactor
   expr: max(guardian_admins_without_second_factor) > 0
   for: 1d

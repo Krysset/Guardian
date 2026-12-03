@@ -1,6 +1,6 @@
 <!-- AC9 Notifications: where Guardian's emails go and when the daily summary comes (at the top, so it is
-     not buried under the panels, and always there so choosing Daily summary does not move the page), the security emails that always come, and how each
-     other kind comes: right away, in the daily summary, or not at all. A panel shows only when the account
+     not buried under the panels, and always there so choosing Daily summary does not move the page), the security emails that always come, the
+     new-sign-in email (right away or off, U23), and how each other kind comes: right away, in the daily summary, or not at all. A panel shows only when the account
      can receive its kinds (group owners; Guardian administrators). Changes save at once, and say so where
      they were made: the chosen button flashes with "Saved" beside it, or "Saved" beside the hour; a failure
      shows under that row. -->
@@ -38,6 +38,10 @@
 		'Your email address is being changed',
 		'Links to reset your password or confirm an address'
 	];
+	// Security emails come right away or not at all: a day late they no longer help.
+	const securityChoices = choices.filter(([v]) => v !== 'daily');
+	const securitySettings = $derived(view.settings.filter((s) => s.panel === 'security'));
+	const summarised = $derived(view.settings.some((s) => s.panel !== 'security'));
 	const hours = Array.from({ length: 24 }, (_, h) => h);
 	const anyDaily = $derived(view.settings.some((s) => s.delivery === 'daily'));
 	const zone = $derived(data.me.zoneinfo || 'UTC');
@@ -68,7 +72,7 @@
 	{:else}
 		<p class="note warn">You have no confirmed email address, so Guardian can't email you. Add one under <a href="/account">Profile</a>.</p>
 	{/if}
-	{#if view.settings.length}
+	{#if summarised}
 		<div class="summary">
 			<label class="lbl" for="hour">Daily summary at</label>
 			<select class="in hour" id="hour" value={view.summary_hour} onchange={(e) => save('hour', { summary_hour: Number(e.currentTarget.value) })}>
@@ -90,11 +94,29 @@
 
 <section class="card">
 	<h2 class="sec-h">Your account</h2>
-	<p class="hint intro">These are about your account's security, so they always come right away.</p>
+	<p class="hint intro">These are about your account's security, so they come right away.</p>
 	<ul class="rows">
 		{#each security as s (s)}<li class="row keep"><span>{s}</span><span class="badge always">Always sent</span></li>{/each}
+		{#each securitySettings as s (s.kind)}{@render setting(s, securityChoices)}{/each}
 	</ul>
 </section>
+
+{#snippet setting(s: (typeof view.settings)[number], options: [Delivery, string][])}
+	<li class="row">
+		<span><strong>{s.label}</strong><span class="hint block">{s.hint}</span></span>
+		<div class="ctl">
+			<div class="seg" role="radiogroup" aria-label={s.label}>
+				{#each options as [value, label] (value)}
+					<label class:on={s.delivery === value} class:flash={savedAt === s.kind && s.delivery === value}>
+						<input type="radio" name={s.kind} {value} checked={s.delivery === value} onchange={() => save(s.kind, { settings: { [s.kind]: value } })} />
+						{label}
+					</label>
+				{/each}
+			</div>
+			{@render feedback(s.kind)}
+		</div>
+	</li>
+{/snippet}
 
 {#each panels as p (p.key)}
 	{@const rows = view.settings.filter((s) => s.panel === p.key)}
@@ -102,22 +124,7 @@
 		<section class="card">
 			<h2 class="sec-h">{p.title}</h2>
 			<ul class="rows">
-				{#each rows as s (s.kind)}
-					<li class="row">
-						<span><strong>{s.label}</strong><span class="hint block">{s.hint}</span></span>
-						<div class="ctl">
-							<div class="seg" role="radiogroup" aria-label={s.label}>
-								{#each choices as [value, label] (value)}
-									<label class:on={s.delivery === value} class:flash={savedAt === s.kind && s.delivery === value}>
-										<input type="radio" name={s.kind} {value} checked={s.delivery === value} onchange={() => save(s.kind, { settings: { [s.kind]: value } })} />
-										{label}
-									</label>
-								{/each}
-							</div>
-							{@render feedback(s.kind)}
-						</div>
-					</li>
-				{/each}
+				{#each rows as s (s.kind)}{@render setting(s, choices)}{/each}
 			</ul>
 		</section>
 	{/if}

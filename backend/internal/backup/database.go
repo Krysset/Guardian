@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"guardian/internal/auth"
+	"hash"
 	"io"
 	"strings"
 )
@@ -42,9 +44,10 @@ var tables = []table{
 const auditLog = "audit_log"
 
 // notBackedUp are the tables a backup leaves out: sign-in state that is worthless after a restore
-// (everyone signs in again), one-time tokens, rate-limit counters and notifications waiting for a summary. A restore empties them. schema_revision and goose's own
+// (everyone signs in again; the browsers they sign in from count as new, which the accounts are told of),
+// one-time tokens, rate-limit counters and notifications waiting for a summary. A restore empties them. schema_revision and goose's own
 // table belong to the schema, not to the data, and are neither backed up nor touched.
-var notBackedUp = []string{"session", "authorization_code", "refresh_token", "session_app", "account_token", "rate_limit", "used_challenge", "notification_pending", "keyring_replica"}
+var notBackedUp = []string{"session", "authorization_code", "refresh_token", "session_app", "account_token", "rate_limit", "used_challenge", "notification_pending", "keyring_replica", "known_device"}
 
 var schemaTables = []string{"schema_revision", "goose_db_version"}
 
@@ -111,14 +114,17 @@ type line struct {
 	Row   json.RawMessage `json:"r"`
 }
 
-// Dump writes every row of the snapshot, gzip-compressed, to w.
-func (s *Snapshot) Dump(ctx context.Context, w io.Writer) error {
+// Dump writes every row of the snapshot, gzip-compressed, to w, and last the signature of mac over them.
+func (s *Snapshot) Dump(ctx context.Context, w io.Writer, mac hash.Hash) error {
 	gz := gzip.NewWriter(w)
-	enc := json.NewEncoder(gz)
+	enc := json.NewEncoder(io.MultiWriter(gz, mac))
 	for _, t := range s.tables() {
 		if err := dumpTable(ctx, s.tx, enc, t); err != nil {
 			return fmt.Errorf("back up %s: %w", t.name, err)
 		}
+	}
+	if _, err := gz.Write(signatureLine(mac)); err != nil {
+		return err
 	}
 	return gz.Close()
 }
@@ -168,7 +174,7 @@ func CheckFresh(ctx context.Context, db *sql.DB) error {
 // restoreRows replaces the database's data with the rows read from payload (the decrypted, still
 // compressed payload), inside tx. It empties every table it restores and the sign-in tables, inserts the rows, and
 // checks the counts against the manifest. The caller commits or rolls back.
-func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest) ([]TableCount, error) {
+func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest, ring *auth.Keyring) ([]TableCount, error) {
 	var names []string
 	for _, t := range tables {
 		names = append(names, t.name)
@@ -183,13 +189,16 @@ func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest)
 		return nil, fmt.Errorf("%w: the payload is not compressed data: %v", ErrDamaged, err)
 	}
 	ins := &inserter{ctx: ctx, tx: tx, counts: map[string]int64{}}
-	dec := json.NewDecoder(gz)
+	rows, err := newRowReader(gz, m, ring)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		var l line
-		if err := dec.Decode(&l); errors.Is(err, io.EOF) {
+		l, err := rows.next()
+		if errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("%w: unreadable row: %v", ErrDamaged, err)
+			return nil, err
 		}
 		if err := ins.add(l); err != nil {
 			return nil, err

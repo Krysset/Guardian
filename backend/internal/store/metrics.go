@@ -16,6 +16,8 @@ type MetricCounts struct {
 	// AdminsWithoutSecondFactor are active, not deleted members of guardian-admins with neither an
 	// authenticator app nor a security key. They must set one up at their next sign-in.
 	AdminsWithoutSecondFactor int
+	// Admins are the active, not deleted members of guardian-admins.
+	Admins int
 	// Sessions are live sign-in sessions; AppSessions counts, per app (by its name), the live sessions that
 	// have received tokens for it. A session signed in to three apps is one session and three app sessions.
 	Sessions    int
@@ -85,11 +87,12 @@ func CountForMetrics(idleTimeout time.Duration) (MetricCounts, error) {
 	if err := rows.Err(); err != nil {
 		return c, err
 	}
-	if err := conn.QueryRow(`SELECT count(DISTINCT a.id)
+	if err := conn.QueryRow(`SELECT count(DISTINCT a.id),
+		       count(DISTINCT a.id) FILTER (WHERE NOT EXISTS (
+		           SELECT 1 FROM account_mfa f WHERE f.account_id = a.id AND f.type IN ('totp', 'webauthn')))
 		FROM account a JOIN group_member m ON m.account_id = a.id JOIN user_group g ON g.id = m.group_id
-		WHERE g.key = $1 AND `+activeMember+` AND a.status = 'active' AND a.deleted_at IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM account_mfa f WHERE f.account_id = a.id AND f.type IN ('totp', 'webauthn'))`,
-		AdminGroupKey).Scan(&c.AdminsWithoutSecondFactor); err != nil {
+		WHERE g.key = $1 AND `+activeMember+` AND a.status = 'active' AND a.deleted_at IS NULL`,
+		AdminGroupKey).Scan(&c.Admins, &c.AdminsWithoutSecondFactor); err != nil {
 		return c, err
 	}
 

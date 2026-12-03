@@ -103,7 +103,8 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
   believes `X-Forwarded-For` only from them; from anywhere else it uses the connecting address. Left empty,
   any pod that can reach Guardian could claim any address and dodge the rate limits, and Guardian logs a
   warning at startup.
-- `config.loginLimits` adjusts the sign-in limits: `window` (default `15m`), `perAccountAndIP` (failures for one
+- `config.loginLimits` adjusts the sign-in limits: `window` (default `15m`, at most `24h`; the limits look back
+  one window from now, not per fixed period), `perAccountAndIP` (failures for one
   account from one address, default 5) and `perIP` (failures from one address in total, default 50). Raise
   `perIP` if many people share one address, such as an office behind NAT. Accounts are never locked.
 - `config.auditRetention` is how long audit entries are kept (default `4392h`, about 6 months; at least `24h`).
@@ -126,6 +127,18 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
 - `serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor; set `serviceMonitor.labels` to what your
   Prometheus selects.
 - `backup.enabled` schedules backups (see "Scheduled backups" below).
+- The bundled Postgres speaks TLS 1.3 only, and accepts connections from outside its pod only over TLS;
+  Guardian checks its certificate and host name (`verify-full`). `database.bundled.tls.mode`:
+  - `generate` (default): the chart makes a certificate authority and server certificate (ten years) in the
+    Secret `<release>-postgres-tls` and keeps them across upgrades. Any `helm upgrade` in their last year
+    renews both and restarts Postgres and Guardian with them. Nothing to look after. It needs the chart
+    installed with `helm install` or `helm upgrade`: tools that render with `helm template` (Argo CD, some
+    Flux setups) cannot read the existing Secret and would make new certificates on every sync; use
+    `secret` there.
+  - `secret`: your own Secret (`tls.secretName`), with `ca.crt`, `tls.crt` and `tls.key` for the host names
+    `<release>-postgres` and `<release>-postgres.<namespace>.svc`; for example one cert-manager keeps from a
+    CA issuer. Postgres reads the certificate when it starts: restart it after a renewal, or use a reloader.
+  - `disabled`: no TLS, as before 1.0.
 - For an external Postgres, set `database.mode: external` and `database.external.host` (and `port`, `user`,
   `name`). `sslMode` is `verify-full` by default: Guardian checks the server's certificate and host name.
   Set `database.external.caSecret` to a Secret holding the certificate authority that signed it (key
@@ -262,6 +275,11 @@ kubectl -n auth exec deploy/guardian -- /guardian backup --execute --reason "bef
   after a restore.
 - It starts with a manifest in the clear (times, counts, no personal data). Check a file at any time, without
   the private key: `guardian backup verify guardian-2026-11-19.gbk`.
+- **It is signed with the keyring** (HMAC-SHA-384, keyed from the keyring key the manifest names in
+  `signed_with`), over the manifest and every row. The age public key may sit next to the backups; with it
+  alone, anyone could make a file that decrypts, but not one that restores. The signature is inside the
+  encrypted rows, so `backup decrypt` keeps it; `backup verify` runs without the keyring and leaves it to
+  the restore, whose dry run checks it.
 - Every backup is recorded in the audit log, and `guardian_backup_last_success_timestamp_seconds` on the
   metrics port tells when the last one was taken: alert when it gets old.
 - **The backup is useless without the keyring keys it names.** The manifest lists them (id and fingerprint).
@@ -292,7 +310,9 @@ needs the same release (until 1.0) and the keyring keys the backup names (the ma
      --confirm auth.example.com - < plain.gbk
    ```
    The dry run does the whole restore in a transaction and rolls it back, so a dry run that succeeds means the
-   real one will. `--confirm` is the issuer's host, typed back.
+   real one will. `--confirm` is the issuer's host, typed back. A backup whose signature does not match this
+   installation's keyring is refused (`--allow-unsigned` restores it anyway, for a keyring key lost since;
+   the audit entry records that the signature was not checked).
    With the newest deletion log, send it first on the same stream and add `--apply-deletions -` (the image
    has no way to copy a file in): accounts erased after the backup was taken are erased again, in the same
    transaction, so erased people stay erased.

@@ -1,11 +1,11 @@
-package api
+package httpx
 
 import "strings"
 
-// describeUserAgent turns a User-Agent header into "Firefox on Windows", for the sessions page. It knows
-// the common browsers and systems; anything else is "Unknown browser". The order of the checks matters:
-// Edge and Opera also claim to be Chrome, and Chrome claims to be Safari.
-func describeUserAgent(ua string) string {
+// DescribeUserAgent turns a User-Agent header into "Firefox on Windows", for the sessions page and the
+// new-sign-in email. It knows the common browsers and systems; anything else is "Unknown browser". The
+// order of the checks matters: Edge and Opera also claim to be Chrome, and Chrome claims to be Safari.
+func DescribeUserAgent(ua string) string {
 	if ua == "" {
 		return "Unknown browser"
 	}

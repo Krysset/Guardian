@@ -253,6 +253,25 @@ current: they are the hand-off between sessions.
   `?password=1` → passkey registration (+ TOTP/recovery code if the account has one; code checked after
   the key, before the link is used). Emails E12 PasswordRemoved, E13 PasskeyRecovered. e2e
   `passwordless_test.go`.
+- **Hardening batch (2026-12-03, from the 1.x list):**
+  - U23 new-sign-in email: `known_device` table (cookie hash), `web/devices.go` (`guardian_device` cookie via
+    `httpx.CookieName`, `rememberDevice` in finishSignIn; sign-up/confirm register without email), E14
+    `mail.NewSignIn`, notification kind `new_sign_in` panel `security` (now/off only, daily = 400).
+    `httpx.DescribeUserAgent` moved from api. e2e `newdevice_test.go`.
+  - `guardian_administrators` gauge (store MetricCounts.Admins) + METRICS.md alert.
+  - `login_after` sealed with `requestHash` (client_id, redirect_uri, state, nonce, code_challenge).
+  - Rate limits sliding (`store/ratelimit.go`: prev window weighted, ceil); `RateLimitFirst` for once-per-
+    window audits; maintenance keeps 2 days; LOGIN_FAILURE_WINDOW ≤ 24h.
+  - Backup signing `backup/sign.go`: manifest `signed_with`, last plaintext row `{"t":"$signature",...}`,
+    HMAC-SHA-384 with `Keyring.DeriveKey(id,"backup signature")` (HKDF-SHA-384). Restore refuses
+    (`ErrUnsigned`) unless `--allow-unsigned`.
+  - Chart: bundled Postgres TLS (`database.bundled.tls.mode` generate|secret|disabled), helpers
+    `guardian.pgTLSGenerated` (lookup + genCAWithKey, cached in `.Values.__guardianPgTLS`, renews < 1 year),
+    `templates/postgres/tls.yaml` (Secret + hba ConfigMap). minihelm got stub crypto/lookup funcs.
+  - Reset reasons: `mail.ResetReasons` codes locked_out/lost_security_key/asked_by_user; API body
+    `{reasons: []}`; CLI reset-all keeps operator text (`TwoFactorResetForAll`). Audit key names now
+    `key_name`, stripped on erase.
+  - CI kind install needs `ALLOW_INSECURE_ISSUER` (fixed in chart.yml).
 - **Post-quantum (CNSA 2.0):** owner: CNSA 2.0-ready (no strict mode), phases 1+2 in 1.0, ML-DSA-87 only.
   Phase 1 done: `internal/tlspolicy` (TLS_POST_QUANTUM prefer|require; applied in store.openPool via
   pgx.ParseConfig, mail/smtp.go, logout client; main `loadConfig` calls Configure), chart

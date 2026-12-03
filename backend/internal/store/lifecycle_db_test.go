@@ -390,13 +390,43 @@ func TestRateLimitConcurrentHitsAreNotLost(t *testing.T) {
 	}
 }
 
-func TestRateLimitWindowsRollOver(t *testing.T) {
+func TestRateLimitWindowsSlide(t *testing.T) {
 	testutil.Reset(t)
+	nextWindow := func(after time.Duration) {
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)) + after)
+	}
+	nextWindow(50 * time.Millisecond)
 	db.RateLimitHit("roll", time.Second)
 	db.RateLimitHit("roll", time.Second)
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)) + 150*time.Millisecond)
+	// Early in the next window most of the previous one still counts: a burst across the edge is one burst.
+	nextWindow(100 * time.Millisecond)
+	if n, _ := db.RateLimitHit("roll", time.Second); n != 3 {
+		t.Fatalf("just after the edge, want the previous window's 2 counted with this 1, got %d", n)
+	}
+	if n, _ := db.RateLimitCount("roll", time.Second); n != 3 {
+		t.Fatalf("count without adding: %d", n)
+	}
+	// A window later the first two are gone, and only part of the single hit is left (rounded up).
+	nextWindow(500 * time.Millisecond)
+	if n, _ := db.RateLimitCount("roll", time.Second); n != 1 {
+		t.Fatalf("half a window on, want 1, got %d", n)
+	}
+	nextWindow(100 * time.Millisecond)
 	if n, _ := db.RateLimitHit("roll", time.Second); n != 1 {
-		t.Fatalf("a new window must start at 1, got %d", n)
+		t.Fatalf("two windows on, a new count must start at 1, got %d", n)
+	}
+	// Resetting forgets the previous window too.
+	db.RateLimitHit("roll", time.Second)
+	nextWindow(100 * time.Millisecond)
+	db.RateLimitReset("roll", time.Second)
+	if n, _ := db.RateLimitCount("roll", time.Second); n != 0 {
+		t.Fatalf("after a reset: %d", n)
+	}
+	if first, _ := db.RateLimitFirst("once", time.Hour); !first {
+		t.Error("the first event in a window")
+	}
+	if first, _ := db.RateLimitFirst("once", time.Hour); first {
+		t.Error("the second event in a window")
 	}
 }
 

@@ -26,7 +26,7 @@ func TestEveryEmailRendersBothPartsAndEscapes(t *testing.T) {
 		"changing":        EmailChanging("a@b.test", "zelda@castle.example", when, ""),
 		"mfa added":       TwoFactorChanged("a@b.test", true, "Authenticator app", when, ""),
 		"mfa removed":     TwoFactorChanged("a@b.test", false, "Authenticator app", when, ""),
-		"mfa reset":       TwoFactorReset("a@b.test", "Lost <phone>", when, ""),
+		"mfa reset":       TwoFactorReset("a@b.test", []string{"locked_out"}, when, ""),
 		"has account":     AddressHasAccount("a@b.test", link, link),
 		"added elsewhere": AddressAddedElsewhere("a@b.test"),
 	} {
@@ -230,3 +230,17 @@ func TestFailuresAreLoggedWithoutTheAddress(t *testing.T) {
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+func TestResetReasonsComeFromTheList(t *testing.T) {
+	if got, ok := ResetReasons([]string{"asked_by_user", "locked_out", "asked_by_user"}); !ok || strings.Join(got, ",") != "locked_out,asked_by_user" {
+		t.Errorf("known reasons, once each in list order: %v %v", got, ok)
+	}
+	for _, bad := range [][]string{nil, {}, {"Lost my phone"}, {"locked_out", "other"}} {
+		if _, ok := ResetReasons(bad); ok {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if m := TwoFactorReset("a@b.test", []string{"locked_out", "lost_security_key"}, time.Now(), ""); !strings.Contains(m.Text, "Locked out, Lost security key") {
+		t.Errorf("the email names the reasons: %q", m.Text)
+	}
+}

@@ -1,5 +1,6 @@
 {{- if eq .Values.database.mode "bundled" }}
 {{- $pg := .Values.database.bundled }}
+{{- $tls := has (include "guardian.pgTLSMode" .) (list "generate" "secret") }}
 # A single Postgres instance for development and small setups. Its disk claim is not deleted with the release.
 apiVersion: apps/v1
 kind: StatefulSet
@@ -19,6 +20,10 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         app.kubernetes.io/component: postgres
+      {{- with include "guardian.pgTLSChecksum" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -31,9 +36,22 @@ spec:
         - name: postgres
           image: {{ printf "%s:%s" $pg.image.repository $pg.image.tag | quote }}
           imagePullPolicy: {{ $pg.image.pullPolicy }}
-          {{- with $pg.settings }}
+          {{- if or $pg.settings $tls }}
           args:
-            {{- range $name, $value := . }}
+            {{- if $tls }}
+            # TLS 1.3 only; the certificate from the TLS Secret, and connections from outside the pod only over TLS.
+            - "-c"
+            - "ssl=on"
+            - "-c"
+            - "ssl_min_protocol_version=TLSv1.3"
+            - "-c"
+            - "ssl_cert_file=/etc/postgres-tls/tls.crt"
+            - "-c"
+            - "ssl_key_file=/etc/postgres-tls/tls.key"
+            - "-c"
+            - "hba_file=/etc/postgres-hba/pg_hba.conf"
+            {{- end }}
+            {{- range $name, $value := $pg.settings }}
             - "-c"
             - {{ printf "%s=%v" $name $value | quote }}
             {{- end }}
@@ -72,9 +90,31 @@ spec:
               mountPath: /var/lib/postgresql/data
             - name: run
               mountPath: /var/run/postgresql
+            {{- if $tls }}
+            - name: tls
+              mountPath: /etc/postgres-tls
+              readOnly: true
+            - name: hba
+              mountPath: /etc/postgres-hba
+              readOnly: true
+            {{- end }}
       volumes:
         - name: run
           emptyDir: {}
+        {{- if $tls }}
+        # Postgres accepts a key owned by root only if its group (here fsGroup, Postgres' own) may read it
+        # and others may not: 0640.
+        - name: tls
+          secret:
+            secretName: {{ include "guardian.pgTLSSecret" . }}
+            defaultMode: 0640
+            items:
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        - name: hba
+          configMap:
+            name: {{ include "guardian.postgresName" . }}-hba
+        {{- end }}
       {{- with $pg.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

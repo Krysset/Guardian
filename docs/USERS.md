@@ -110,6 +110,7 @@ Everything a visitor has, plus:
 | U20 | See the apps they can use, each opening the app's homepage: the apps they are connected to (have signed in to), and the apps available to them that they have not used yet. Apps without a homepage, or that they may not sign in to, are left out. | 0.1 / 0.4 | done |
 | U21 | Choose how notifications that are not about security come, per kind: an email right away, in one daily summary at an hour they choose (in their time zone), or not at all. They see the security emails, which always come, and the address emails go to. Group owners choose for requests to join their groups; Guardian admins for groups without owners. | 1.0 / 1.0 | done |
 | U22 | Sign in with passkeys only: remove their password after signing in with a passkey on its own (warned when it is their only one), and set one again at any time. The last passkey of such an account stays. A reset link adds a new passkey instead of a password, after their authenticator code or a recovery code when they have one; setting a password instead stays possible. | 1.0 | done |
+| U23 | Be emailed when their account signs in from a browser or device it has not used before (not for its very first), with the browser, a partly masked address and a link to their sessions; turn these emails off under Notifications. | 1.0 | done |
 
 ## Group owner
 
@@ -155,7 +156,7 @@ Everything an app admin has for every app, and everything a group owner has for 
 | A6 | Set a temporary password, typed twice, which signs the account out everywhere and must be changed at the next sign-in (U3). From 0.5 Guardian can also generate one and copy it to the clipboard. | 0.1 / 0.4 | done |
 | A7 | Delete an account: disabled at once, erased after the grace period (0.3), or erased at once ("erase now", 0.3). | 0.1, grace and erase 0.3 / 0.4 | done |
 | A8 | Restore a deleted account during its grace period. | 0.3 / 0.4 | done |
-| A9 | Reset an account's two-factor, giving a reason; the user is emailed. Refused for an account without a password (U22) until it has a temporary one. | 0.3 / 0.4 | done |
+| A9 | Reset an account's two-factor, picking one or more reasons from a list (locked out, lost security key, asked by the user: nothing typed, so nothing personal by mistake); the user is emailed. Refused for an account without a password (U22) until it has a temporary one. | 0.3 / 0.4 | done |
 | A10 | Sign an account out everywhere without disabling it. Admins do not see the account's sessions. | 0.1 / 0.4 | done |
 
 **Groups**
@@ -196,11 +197,11 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | Id | Requirement | Release | Status |
 |---|---|---|---|
 | P1 | Run database migrations (`guardian migrate`, or at startup). | 0.1 | done |
-| P2 | Back up, verify, restore, and export the deletion log. | 0.2 | done |
+| P2 | Back up, verify, restore, and export the deletion log. Backups are signed with the keyring, and a restore refuses one that is not (1.0). | 0.2 | done |
 | P3 | Rotate or emergency-revoke signing keys; add and promote encryption keys. | 0.3 | done |
 | P4 | Reset two-factor for everyone (dry run by default, confirmation required). | 0.3 | done |
 | P5 | Set the first admin password through a Secret. | 0.1 | done |
-| P6 | Metrics for Prometheus, and health and readiness probes. | 0.1 | done |
+| P6 | Metrics for Prometheus, and health and readiness probes; the number of administrators, to alert when it rises (1.0). | 0.1 | done |
 | P7 | Recover a locked-out sole admin with the documented SQL in the runbook. | 0.2 | done |
 
 ## App (machine)

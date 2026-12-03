@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	htmltemplate "html/template"
+	"slices"
 	"strconv"
 	"strings"
 	texttemplate "text/template"
@@ -151,6 +152,35 @@ func PasswordChanged(to string, when time.Time, zone string) Message {
 	}.message(to)
 }
 
+// NewSignIn is E14, sent when the account signs in from a browser it has not used before (U23). The address
+// is partly masked, as on the sessions page; the email links there. settings is the notifications page,
+// where it can be turned off.
+func NewSignIn(to, browser, ip, sessions, settings string, when time.Time, zone string) Message {
+	return email{
+		Subject: "New sign-in to your account",
+		Lines:   []string{"Your Guardian account was signed in to from a browser or device it has not used before."},
+		Button:  &button{"See your sessions", sessions},
+		Facts:   []fact{{"When", When(when, zone)}, {"Browser", browser}, {"Address", MaskIP(ip)}},
+		NotMe:   "Sign that session out on the sessions page, then change your password and check your two-factor methods.",
+		Footer:  "You can turn these emails off under Notifications in your account: " + settings,
+	}.message(to)
+}
+
+// MaskIP hides the end of an address, as the sessions page does: 203.0.113.7 becomes 203.0.113.•••, an
+// IPv6 address keeps its first four groups. Enough to recognise a network, not a person.
+func MaskIP(ip string) string {
+	switch parts := strings.Split(ip, "."); {
+	case ip == "":
+		return "Unknown"
+	case strings.Contains(ip, ":"):
+		return strings.Join(strings.Split(ip, ":")[:min(4, len(strings.Split(ip, ":")))], ":") + ":•••"
+	case len(parts) == 4:
+		return strings.Join(parts[:3], ".") + ".•••"
+	default:
+		return ip
+	}
+}
+
 // PasswordRemoved is E12, sent when the account removes its password to sign in with passkeys only.
 func PasswordRemoved(to string, when time.Time, zone string) Message {
 	return email{
@@ -196,8 +226,62 @@ func TwoFactorChanged(to string, added bool, method string, when time.Time, zone
 	}.message(to)
 }
 
+// The reasons an administrator may give for resetting two-factor (A9). A fixed list rather than free text,
+// so nothing personal is typed into the audit log or the email by mistake.
+var resetReasons = []struct{ code, label string }{
+	{"locked_out", "Locked out"},
+	{"lost_security_key", "Lost security key"},
+	{"asked_by_user", "Asked by the user"},
+}
+
+// ResetReasonCodes lists the codes of the reasons for a two-factor reset.
+func ResetReasonCodes() []string {
+	codes := make([]string, len(resetReasons))
+	for i, r := range resetReasons {
+		codes[i] = r.code
+	}
+	return codes
+}
+
+// ResetReasons checks the reason codes given for a two-factor reset: one or more, each known, and returns
+// them once each, in the list's order.
+func ResetReasons(given []string) ([]string, bool) {
+	var out []string
+	for _, r := range resetReasons {
+		if slices.Contains(given, r.code) {
+			out = append(out, r.code)
+		}
+	}
+	for _, g := range given {
+		if !slices.Contains(out, g) {
+			return nil, false
+		}
+	}
+	return out, len(out) > 0
+}
+
+func resetReasonLabels(codes []string) string {
+	var labels []string
+	for _, r := range resetReasons {
+		if slices.Contains(codes, r.code) {
+			labels = append(labels, r.label)
+		}
+	}
+	return strings.Join(labels, ", ")
+}
+
 // TwoFactorReset is E6, sent when an administrator removes the account's two-factor methods.
-func TwoFactorReset(to, reason string, when time.Time, zone string) Message {
+func TwoFactorReset(to string, reasons []string, when time.Time, zone string) Message {
+	return twoFactorReset(to, resetReasonLabels(reasons), when, zone)
+}
+
+// TwoFactorResetForAll is E6 when the operator removed every authenticator app at once (P4), with the
+// operator's own reason: it is about the installation, not this person.
+func TwoFactorResetForAll(to, reason string, when time.Time, zone string) Message {
+	return twoFactorReset(to, reason, when, zone)
+}
+
+func twoFactorReset(to, reason string, when time.Time, zone string) Message {
 	return email{
 		Subject: "An administrator reset your two-factor",
 		Lines: []string{"An administrator removed the two-factor methods from your Guardian account. " +

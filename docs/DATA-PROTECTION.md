@@ -21,6 +21,7 @@ people sign in to.
 | Requests to join a group, with the optional message | So owners can decide | `group_request` |
 | Notification choices and the daily summary's hour; notifications waiting for the summary (one line: who asks to join which group, and a link) | So people get the emails they chose, when they chose | `notification_setting`, `notification_schedule`, `notification_pending` |
 | Sessions: when signed in, last active, IP address, browser (user agent), how they signed in | To keep people signed in, to show them where they are signed in, and to sign them out | `session` |
+| Browsers an account has signed in from: the hash of a random cookie, first and last use | To email the person when their account signs in from a browser it has not used (U23). Nothing about the browser itself is kept. | `known_device` |
 | Apps a person has used, consents given | To skip asking again, and for "Connected apps" | `app_user`, `account_consent` |
 | Refresh tokens and authorization codes | Sign-in to apps. No token is kept: codes and stable refresh tokens as hashes; for apps without a secret, one key per sign-in, encrypted with the keyring, that checks its tokens. | `refresh_token`, `authorization_code` |
 | One-time links (password reset, email confirmation) | Only hashes, until used or expired | `account_token` |
@@ -30,7 +31,9 @@ people sign in to.
 
 **Cookies.** Guardian sets only cookies it needs to work: the session (`guardian_session`), a form token
 against cross-site requests (`guardian_csrf`), and short-lived cookies that carry one sign-in step
-(`guardian_mfa`, `guardian_passkey`, `guardian_signup`). None tracks people, so no consent banner is needed
+(`guardian_mfa`, `guardian_passkey`, `guardian_signup`), and a random value that tells Guardian a browser has
+signed in before (`guardian_device`, 400 days), so a sign-in from a new one can be reported to the account.
+None tracks people across sites, so no consent banner is needed
 for them. The management UI keeps nothing in the browser's storage beyond what its pages show.
 
 **Logs and metrics.** The server's logs hold account ids at most: never names, email addresses, IP addresses
@@ -63,7 +66,8 @@ and the email's text. It is your processor.
 | Expired one-time links and codes | 1 to 7 days |
 | Decided requests to join a group | 30 days |
 | Notifications waiting for a daily summary | Until the summary goes out (about a day), or the kind is no longer summarised |
-| Rate-limit counters | 1 day |
+| Rate-limit counters | 2 days |
+| Browsers an account signed in from | A year after their last sign-in; not in backups |
 | Audit log | 6 months (`AUDIT_RETENTION`, at least 1 day) |
 | Deletion log | For as long as backups from before an erasure exist; it holds ids only |
 | Backups | As long as you keep them (`backup.keep`, 14 by default for scheduled backups) |
@@ -82,7 +86,9 @@ A maintenance job removes expired data every hour, on whichever replica takes it
   The account is signed out everywhere and disabled at once; its group memberships are taken away. During the
   grace period an administrator can restore it. Then it is erased: the account and everything that refers to
   it is deleted, its id goes into the deletion log, and its audit entries lose their IP addresses and
-  personal details (they keep what happened, and when). An administrator can erase at once.
+  personal details, such as the names people gave their security keys (they keep what happened, and when).
+  An administrator can erase at once. Administrators give the reason for a two-factor reset by picking from a
+  list, never as free text, so nothing personal ends up in the audit log that way.
 - **Objection and restriction.** An administrator can disable an account, which stops all processing except
   keeping the data.
 - **Withdrawing consent from an app.** "Connected apps" in the account area removes an app's consent and its

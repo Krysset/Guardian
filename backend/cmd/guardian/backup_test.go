@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,8 +29,10 @@ func plainBackup(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An empty gzip stream: the payload of a backup with no rows.
-	w.Write([]byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	// No rows, only the signature line (verify reads it but needs the keyring to check it).
+	gz := gzip.NewWriter(w)
+	gz.Write([]byte(`{"t":"$signature","r":{"hmac":"00"}}` + "\n"))
+	gz.Close()
 	w.Close()
 	return buf.Bytes()
 }

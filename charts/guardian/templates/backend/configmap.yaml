@@ -1,6 +1,6 @@
 {{- $bundled := eq .Values.database.mode "bundled" -}}
 {{- if and $bundled (eq .Values.config.tlsPostQuantum "require") }}
-{{- fail "config.tlsPostQuantum require needs TLS to the database, which the bundled Postgres does not offer: use database.mode external with sslMode verify-full, or prefer" }}
+{{- fail "config.tlsPostQuantum require needs a post-quantum key exchange with the database, which the bundled Postgres (postgres:16, OpenSSL 3.0) does not offer: use database.mode external with a Postgres on OpenSSL 3.5 or newer, or prefer" }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -71,7 +71,10 @@ data:
   DB_PORT: "5432"
   DB_USER: {{ .Values.database.bundled.user | quote }}
   DB_NAME: {{ .Values.database.bundled.name | quote }}
-  DB_SSLMODE: "disable"
+  DB_SSLMODE: {{ include "guardian.pgSSLMode" . | quote }}
+  {{- if include "guardian.dbCA" . }}
+  DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
+  {{- end }}
   {{- else }}
   DB_HOST: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
   DB_PORT: {{ .Values.database.external.port | quote }}

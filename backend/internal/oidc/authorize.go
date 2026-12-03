@@ -1,7 +1,11 @@
 package oidc
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -162,18 +166,32 @@ const maxParamLen = 512
 // or max_age exceeded). It holds when that was, in Unix milliseconds, sealed so that nobody can add it by
 // hand to skip the fresh sign-in: a session that signed in since then meets the app's demand when the browser
 // comes back, so the request cannot loop, without a leeway that would let a sign-in from a moment before
-// count as fresh. Only recent values count.
+// count as fresh. Only recent values count, and only for the request that was sent: the value also holds a
+// hash of what identifies it (the app, the redirect URI, state, nonce and the PKCE challenge), so a sign-in
+// made for one request does not satisfy another that carries the value. Prompt and the native confirmation
+// are left out, since the consent page changes them on the way back.
 const (
 	loginAfterParam = "login_after"
 	loginAfterValid = 30 * time.Minute
 )
 
 type sealedTime struct {
-	T int64 `json:"t"`
+	T int64  `json:"t"`
+	R string `json:"r"` // requestHash
 }
 
-func sealLoginAfter(t time.Time) string {
-	b, _ := json.Marshal(sealedTime{t.UnixMilli()})
+// requestHash identifies an authorization request for login_after.
+func requestHash(q url.Values) string {
+	h := sha256.New()
+	for _, k := range []string{"client_id", "redirect_uri", "state", "nonce", "code_challenge"} {
+		v := q.Get(k)
+		fmt.Fprintf(h, "%d:%s\x00", len(v), v)
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
+func sealLoginAfter(t time.Time, q url.Values) string {
+	b, _ := json.Marshal(sealedTime{t.UnixMilli(), requestHash(q)})
 	s, err := auth.Seal("login-after", b)
 	if err != nil {
 		return ""
@@ -181,11 +199,12 @@ func sealLoginAfter(t time.Time) string {
 	return s
 }
 
-// loginAfter returns the time a sealed login_after holds, and whether it is one Guardian made.
-func loginAfter(sealed string) (time.Time, bool) {
+// loginAfter returns the time a sealed login_after holds, and whether it is one Guardian made for the
+// request q.
+func loginAfter(sealed string, q url.Values) (time.Time, bool) {
 	var v sealedTime
 	b, err := auth.Open("login-after", sealed)
-	if err != nil || json.Unmarshal(b, &v) != nil {
+	if err != nil || json.Unmarshal(b, &v) != nil || !hmac.Equal([]byte(v.R), []byte(requestHash(q))) {
 		return time.Time{}, false
 	}
 	return time.UnixMilli(v.T), true
@@ -258,7 +277,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	sess, loggedIn := httpx.SessionFromRequest(r)
 	forceLogin := slices.Contains(req.Prompts, "login") ||
 		(loggedIn && req.MaxAge >= 0 && time.Since(sess.AuthTime) > time.Duration(req.MaxAge)*time.Second)
-	if since, ok := loginAfter(r.URL.Query().Get(loginAfterParam)); ok && loggedIn && forceLogin {
+	if since, ok := loginAfter(r.URL.Query().Get(loginAfterParam), r.URL.Query()); ok && loggedIn && forceLogin {
 		if time.Since(since) < loginAfterValid && !sess.AuthTime.Before(since) {
 			forceLogin = false // signed in after Guardian asked: the fresh sign-in the app wanted
 		}
@@ -274,7 +293,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		// Come back to the same request after signing in, marked with when the sign-in was asked for.
 		q := r.URL.Query()
-		q.Set(loginAfterParam, sealLoginAfter(time.Now()))
+		q.Set(loginAfterParam, sealLoginAfter(time.Now(), q))
 		target := "/login?return_to=" + url.QueryEscape("/authorize?"+q.Encode())
 		if loggedIn {
 			target += "&again=1" // the sign-in page shows its form even though a session exists
@@ -313,7 +332,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		appAccessDenied.WithLabelValues(req.App.Name).Inc()
 		// Audited once an hour per account and app: an account could otherwise fill the audit log by asking
 		// again and again.
-		if n, err := db.RateLimitHit("audit-denied:"+sess.AccountID+":"+req.App.ID, time.Hour); err == nil && n == 1 {
+		if first, err := db.RateLimitFirst("audit-denied:"+sess.AccountID+":"+req.App.ID, time.Hour); err == nil && first {
 			db.Audit("authorize.denied", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"reason": "access_rule"})
 		}
 		if refuseSilently("access_denied", "The account has no access to this app") {

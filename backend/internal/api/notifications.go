@@ -84,9 +84,15 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, err)
 		return
 	}
-	for k := range req.Settings {
-		if !slices.ContainsFunc(kinds, func(n web.NotificationKind) bool { return n.Key == k }) {
+	for k, d := range req.Settings {
+		i := slices.IndexFunc(kinds, func(n web.NotificationKind) bool { return n.Key == k })
+		if i < 0 {
 			httpx.Error(w, http.StatusBadRequest, "No notification "+k+" for this account")
+			return
+		}
+		// Security emails come right away or not at all: a day late they no longer help.
+		if kinds[i].Panel == "security" && d == db.DeliveryDaily {
+			httpx.Error(w, http.StatusBadRequest, k+" is sent right away or not at all")
 			return
 		}
 	}

@@ -18,6 +18,9 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
   repeated failures from an address or to an account. Sign-up never reveals whether an address is in use.
 - Protected changes, and admin actions that could take over an account, ask the signed-in person to confirm
   it is them.
+- Passkey-only accounts: a person can remove their password and sign in with passkeys alone; a reset link
+  then adds a new passkey.
+- An email when an account signs in from a browser it has not used before (can be turned off).
 
 ### OpenID Connect
 - Authorization code flow with PKCE, discovery, JWKS, userinfo, revocation, RP-initiated logout and
@@ -27,7 +30,7 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
   schemes), revocation by `client_id`, and CORS on the OIDC endpoints for the apps' own origins.
 - Lean signed access tokens (RFC 9068) that apps check on their own; stable refresh tokens for apps with a
   secret, each refresh re-checking the session, the account and the app's groups.
-- RS256 or ES256 per app, each with its own key and automatic rotation.
+- RS256, ES256 or ML-DSA-87 (post-quantum) per app, each with its own key and automatic rotation.
 - `acr_values=mfa` asks for two-factor for one sign-in; tokens say which class it met (`acr`).
 - A machine API for apps to read their own groups and members.
 
@@ -47,9 +50,10 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
   admin area (overview, accounts, groups, apps, audit log, deleted accounts).
 
 ### Operations
-- Helm chart with Ingress or Gateway API routing, bundled or external Postgres, migrations at startup or as a
+- Helm chart with Ingress or Gateway API routing, bundled Postgres (TLS with certificates it makes and
+  renews itself) or external Postgres, migrations at startup or as a
   Job, network policies, autoscaling and a ServiceMonitor.
-- Encrypted backups (age) with a manifest, verify and restore, scheduled backups onto a volume, and a
+- Encrypted backups (age, post-quantum keys supported), signed with the keyring, with a manifest, verify and restore, scheduled backups onto a volume, and a
   deletion log that keeps erased accounts erased after a restore.
 - Signing-key rotation, an emergency key withdrawal, a rotatable encryption keyring, and a runbook for a
   locked-out administrator.
@@ -57,5 +61,6 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
   draining, and logs without personal data.
 
 ### Data protection
+- Profile pictures and app logos are uploaded to Guardian and served from it, never loaded from elsewhere.
 - Account deletion with a grace period and erasure, a data download, audit retention, and minimal data
   (`docs/DATA-PROTECTION.md`).

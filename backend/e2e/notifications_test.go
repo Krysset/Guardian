@@ -36,10 +36,10 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 		return out
 	}
 
-	// Someone who owns nothing has nothing to choose, and no address to send to.
+	// Someone who owns nothing chooses only for new sign-ins, and has no address to send to.
 	alice := newBrowser(t)
 	alice.mustLogin("alice")
-	if v := alice.call("GET", "/api/v1/me/notifications", nil, 200); len(kinds(v)) != 0 || v["email"] != "" {
+	if v := alice.call("GET", "/api/v1/me/notifications", nil, 200); strings.Join(kinds(v), ",") != "new_sign_in=now" || v["email"] != "" {
 		t.Errorf("a plain account's notifications: %v", v)
 	}
 	alice.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request": "off"}}, 400)
@@ -48,7 +48,7 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	ob := newBrowser(t)
 	ob.mustLogin("owner")
 	v := ob.call("GET", "/api/v1/me/notifications", nil, 200)
-	if got := strings.Join(kinds(v), ","); got != "group_request=now" || v["email"] != "owner@hyrule.example" || v["summary_hour"] != float64(8) {
+	if got := strings.Join(kinds(v), ","); got != "new_sign_in=now,group_request=now" || v["email"] != "owner@hyrule.example" || v["summary_hour"] != float64(8) {
 		t.Fatalf("the owner's notifications: %v", v)
 	}
 	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request_unowned": "off"}}, 400)
@@ -56,13 +56,13 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"summary_hour": 24}, 400)
 	root := newBrowser(t)
 	root.mustLogin("root")
-	if got := strings.Join(kinds(root.call("GET", "/api/v1/me/notifications", nil, 200)), ","); got != "group_request_unowned=now" {
+	if got := strings.Join(kinds(root.call("GET", "/api/v1/me/notifications", nil, 200)), ","); got != "new_sign_in=now,group_request_unowned=now" {
 		t.Errorf("an administrator's notifications: %s", got)
 	}
 
 	// Daily: no email now; the request waits for the summary at the chosen hour, in UTC without a time zone.
 	v = ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request": "daily"}, "summary_hour": 9}, 200)
-	if got := strings.Join(kinds(v), ","); got != "group_request=daily" || v["summary_hour"] != float64(9) {
+	if got := strings.Join(kinds(v), ","); got != "new_sign_in=now,group_request=daily" || v["summary_hour"] != float64(9) {
 		t.Fatalf("after the change: %v", v)
 	}
 	alice.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": wiki, "message": "I write docs"}, 201)

@@ -3,9 +3,11 @@ package auth
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -95,6 +97,17 @@ func (r *Keyring) get(id string) (Key, bool) {
 		}
 	}
 	return Key{}, false
+}
+
+// DeriveKey derives a 48-byte key for purpose from the keyring key id (HKDF-SHA-384), for keying a MAC
+// with the keyring without using its keys for two things. False if the keyring has no such key.
+func (r *Keyring) DeriveKey(id, purpose string) ([]byte, bool) {
+	k, ok := r.get(id)
+	if !ok {
+		return nil, false
+	}
+	out, err := hkdf.Key(sha512.New384, k.key, nil, "guardian "+purpose, 48)
+	return out, err == nil
 }
 
 // Fingerprints maps each key id to its fingerprint.

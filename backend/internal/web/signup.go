@@ -130,6 +130,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		Error(w, ServerError)
 		return
 	}
+	rememberDevice(w, r, acct, false) // its first browser: nothing to tell
 	db.TouchLogin(acct.ID)
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
 }
@@ -140,7 +141,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 func honeypotHit(r *http.Request, form string) {
 	httpx.CountRefused("honeypot")
 	ip := httpx.ClientIP(r)
-	if n, err := db.RateLimitHit("honeypot:ip:"+httpx.LimitAddress(ip), time.Hour); err == nil && n == 1 {
+	if first, err := db.RateLimitFirst("honeypot:ip:"+httpx.LimitAddress(ip), time.Hour); err == nil && first {
 		db.Audit("honeypot", "", "", ip, map[string]any{"form": form})
 	}
 }

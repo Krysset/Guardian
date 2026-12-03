@@ -67,7 +67,7 @@ func TestE2EResetLinksEndWhenTheAccountChanges(t *testing.T) {
 
 	l = link()
 	testutil.EnableTOTP(t, impa.ID)
-	if resp := admin.sendJSON("POST", "/api/v1/accounts/"+impa.ID+"/mfa/reset", map[string]any{"reason": "Lost phone"}); resp.StatusCode >= 300 {
+	if resp := admin.sendJSON("POST", "/api/v1/accounts/"+impa.ID+"/mfa/reset", map[string]any{"reasons": []string{"locked_out"}}); resp.StatusCode >= 300 {
 		t.Fatalf("two-factor reset: %d %s", resp.StatusCode, readBody(t, resp))
 	} else {
 		drain(resp)

@@ -24,7 +24,7 @@ const backupUsage = `usage:
                   [--out FILE | --out-dir DIR [--keep N]]
   guardian backup verify [--identity-file FILE] [FILE|-]
   guardian backup decrypt --identity-file FILE [--out FILE] [FILE|-]
-  guardian restore [--execute --reason TEXT --confirm HOST] [--identity-file FILE] [--allow-other-issuer]
+  guardian restore [--execute --reason TEXT --confirm HOST] [--identity-file FILE] [--allow-other-issuer] [--allow-unsigned]
                    [--apply-deletions FILE|-] [FILE|-]
   guardian deletions export [--out FILE]
 
@@ -39,6 +39,7 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 type backupFlags struct {
 	change
 	withoutAudit, otherIssuer   bool
+	unsigned                    bool
 	recipientsFile, out, outDir string
 	identityFile, deletionsFile string
 	recipients                  listFlag
@@ -81,6 +82,7 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 		f.change.flags(fs, true)
 		fs.StringVar(&f.identityFile, "identity-file", "", "")
 		fs.BoolVar(&f.otherIssuer, "allow-other-issuer", false, "")
+		fs.BoolVar(&f.unsigned, "allow-unsigned", false, "")
 		fs.StringVar(&f.deletionsFile, "apply-deletions", "", "")
 	case "deletions export":
 		fs.StringVar(&f.out, "out", "", "")
@@ -194,7 +196,7 @@ func restore(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdin io.Re
 		}
 	}
 	err := backup.Restore(context.Background(), conn, backup.RestoreOptions{
-		Options: opt, Confirm: f.confirm, Identities: f.identities, AllowOtherIssuer: f.otherIssuer, Deletions: deletions,
+		Options: opt, Confirm: f.confirm, Identities: f.identities, AllowOtherIssuer: f.otherIssuer, AllowUnsigned: f.unsigned, Deletions: deletions,
 	}, in, c.stderr)
 	if err != nil {
 		return c.fail(err)

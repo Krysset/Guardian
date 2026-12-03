@@ -89,7 +89,11 @@ guardian.dev/database-client: "true"
 - name: DB_NAME
   value: {{ .Values.database.bundled.name | quote }}
 - name: DB_SSLMODE
-  value: disable
+  value: {{ include "guardian.pgSSLMode" . }}
+{{- if include "guardian.dbCA" . }}
+- name: DB_SSLROOTCERT
+  value: {{ include "guardian.dbCAPath" . | quote }}
+{{- end }}
 {{- else }}
 - name: DB_HOST
   value: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
@@ -116,12 +120,18 @@ guardian.dev/database-client: "true"
 {{- end -}}
 
 {{/* The keyring volume, shared by every pod that runs the guardian binary. */}}
-{{/* The database's certificate authority, for an external database with database.external.caSecret. */}}
+{{/* The database's certificate authority: an external database's database.external.caSecret, or the
+     bundled Postgres' own (tls.mode generate or secret). */}}
 {{- define "guardian.dbCA" -}}
 {{- if and (eq .Values.database.mode "external") .Values.database.external.caSecret -}}true{{- end -}}
+{{- if has (include "guardian.pgTLSMode" .) (list "generate" "secret") -}}true{{- end -}}
 {{- end -}}
 
-{{- define "guardian.dbCAPath" -}}/etc/guardian/db-ca/{{ .Values.database.external.caKey }}{{- end -}}
+{{- define "guardian.dbCAKey" -}}
+{{- if eq .Values.database.mode "external" -}}{{ .Values.database.external.caKey }}{{- else -}}ca.crt{{- end -}}
+{{- end -}}
+
+{{- define "guardian.dbCAPath" -}}/etc/guardian/db-ca/{{ include "guardian.dbCAKey" . }}{{- end -}}
 
 {{- define "guardian.dbCAMount" -}}
 {{- if include "guardian.dbCA" . }}
@@ -135,12 +145,58 @@ guardian.dev/database-client: "true"
 {{- if include "guardian.dbCA" . }}
 - name: db-ca
   secret:
-    secretName: {{ .Values.database.external.caSecret }}
+    secretName: {{ ternary .Values.database.external.caSecret (include "guardian.pgTLSSecret" .) (eq .Values.database.mode "external") }}
     defaultMode: 0440
     items:
-      - key: {{ .Values.database.external.caKey }}
-        path: {{ .Values.database.external.caKey }}
+      - key: {{ include "guardian.dbCAKey" . }}
+        path: {{ include "guardian.dbCAKey" . }}
 {{- end }}
+{{- end -}}
+
+{{/* The bundled Postgres' TLS mode: generate, secret or disabled; "" for an external database. */}}
+{{- define "guardian.pgTLSMode" -}}
+{{- if eq .Values.database.mode "bundled" -}}{{ (.Values.database.bundled.tls | default dict).mode | default "generate" }}{{- end -}}
+{{- end -}}
+
+{{/* The DB_SSLMODE of the bundled Postgres. */}}
+{{- define "guardian.pgSSLMode" -}}
+{{- if eq (include "guardian.pgTLSMode" .) "disabled" -}}disable{{- else -}}verify-full{{- end -}}
+{{- end -}}
+
+{{- define "guardian.pgTLSSecret" -}}
+{{- if eq (include "guardian.pgTLSMode" .) "secret" -}}{{ .Values.database.bundled.tls.secretName }}{{- else -}}{{ include "guardian.postgresName" . }}-tls{{- end -}}
+{{- end -}}
+
+{{/* guardian.pgTLSGenerated makes, once per render, the certificate authority and server certificate of
+     tls.mode generate, or reuses those in the cluster while they have more than a year left, and keeps them
+     in .Values.__guardianPgTLS (ca, crt, key: base64; notAfter: Unix time), so every template sees the same.
+     Renewing replaces both: a new authority, which Guardian's pods load when they restart with it. */}}
+{{- define "guardian.pgTLSGenerated" -}}
+{{- if not (hasKey .Values "__guardianPgTLS") -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace (include "guardian.pgTLSSecret" .) | default dict -}}
+{{- $have := $existing.data | default dict -}}
+{{- $annotations := ($existing.metadata | default dict).annotations | default dict -}}
+{{- $notAfter := get $annotations "guardian.dev/not-after" | default "0" | int64 -}}
+{{- $now := now | unixEpoch | int64 -}}
+{{- if and (index $have "tls.crt") (index $have "tls.key") (index $have "ca.crt") (gt $notAfter (add $now 31536000)) -}}
+{{- $_ := set .Values "__guardianPgTLS" (dict "ca" (index $have "ca.crt") "crt" (index $have "tls.crt") "key" (index $have "tls.key") "notAfter" $notAfter) -}}
+{{- else -}}
+{{- $pg := include "guardian.postgresName" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $ca := genCAWithKey (printf "%s certificate authority" $pg) 3650 (genPrivateKey "rsa") -}}
+{{- $hosts := list $pg (printf "%s.%s" $pg $ns) (printf "%s.%s.svc" $pg $ns) (printf "%s.%s.svc.cluster.local" $pg $ns) -}}
+{{- $cert := genSignedCertWithKey $pg nil $hosts 3650 $ca (genPrivateKey "rsa") -}}
+{{- $_ := set .Values "__guardianPgTLS" (dict "ca" ($ca.Cert | b64enc) "crt" ($cert.Cert | b64enc) "key" ($cert.Key | b64enc) "notAfter" (add $now 315360000)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* A pod annotation that changes when the generated certificates do, so the pods load the new ones. */}}
+{{- define "guardian.pgTLSChecksum" -}}
+{{- if eq (include "guardian.pgTLSMode" .) "generate" -}}
+{{- include "guardian.pgTLSGenerated" . -}}
+checksum/postgres-tls: {{ .Values.__guardianPgTLS.crt | sha256sum | quote }}
+{{- end -}}
 {{- end -}}
 
 {{- define "guardian.keyringVolume" -}}

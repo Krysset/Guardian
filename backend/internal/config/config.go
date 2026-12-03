@@ -248,6 +248,9 @@ func Load() (Config, error) {
 	}
 	duration("SIGNING_KEY_LIFETIME", &cfg.SigningKeyLifetime)
 	duration("LOGIN_FAILURE_WINDOW", &cfg.LoginLimits.Window)
+	if w := cfg.LoginLimits.Window; w < time.Second || w > 24*time.Hour {
+		fail("LOGIN_FAILURE_WINDOW must be from 1s to 24h, got %s", w)
+	}
 	if cfg.SigningKeyLifetime < 24*time.Hour {
 		fail("SIGNING_KEY_LIFETIME must be at least 24h, got %s", cfg.SigningKeyLifetime)
 	}

@@ -407,12 +407,12 @@ export interface paths {
         };
         /**
          * How my notifications come
-         * @description The notifications that are not about security, for the kinds this account can receive (requests to join the groups it owns; for Guardian administrators, requests to join groups without owners), each sent right away (now), in the daily summary (daily) or not at all (off). Security emails always come and are not listed. email is the confirmed address they go to, or "" when there is none.
+         * @description The notifications this account can choose for: sign-ins from a new browser (new_sign_in, panel security, for everyone: now or off), requests to join the groups it owns, and for Guardian administrators requests to join groups without owners; the last two are sent right away (now), in the daily summary (daily) or not at all (off). The other security emails always come and are not listed. email is the confirmed address they go to, or "" when there is none.
          */
         get: operations["getMyNotifications"];
         /**
          * Change how my notifications come
-         * @description Only the kinds sent change, and only kinds the account can receive may be sent. summary_hour is when the daily summary comes, in the account's time zone (UTC without one). Notifications waiting for a summary are dropped when their kind stops being daily.
+         * @description Only the kinds sent change, and only kinds the account can receive may be sent; a security kind is now or off (daily is a 400). summary_hour is when the daily summary comes, in the account's time zone (UTC without one). Notifications waiting for a summary are dropped when their kind stops being daily.
          */
         put: operations["updateMyNotifications"];
         post?: never;
@@ -812,7 +812,7 @@ export interface paths {
         put?: never;
         /**
          * Reset someone's two-factor
-         * @description The last step of the recovery ladder, for someone who lost their authenticator app and their recovery codes. Removes the account's two-factor methods, signs it out everywhere, records the reason in the audit log and emails it to the user. An account that must use two-factor sets it up again at its next sign-in. A protected change (403 reauth_required).
+         * @description The last step of the recovery ladder, for someone who lost their authenticator app and their recovery codes. Removes the account's two-factor methods, signs it out everywhere, records the reasons in the audit log and emails them to the user. Reasons come from a fixed list, so nothing personal is typed. An account without a password is refused (409 passwordless). An account that must use two-factor sets it up again at its next sign-in. A protected change (403 reauth_required).
          */
         post: operations["resetAccountMFA"];
         delete?: never;
@@ -1262,7 +1262,7 @@ export interface components {
             settings: {
                 kind: string;
                 /** @enum {string} */
-                panel: "owner" | "admin";
+                panel: "security" | "owner" | "admin";
                 label: string;
                 hint: string;
                 delivery: components["schemas"]["Delivery"];
@@ -1490,6 +1490,11 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * @description Why an administrator reset someone's two-factor; picked from this list so nothing personal is typed.
+         * @enum {string}
+         */
+        ResetReason: "locked_out" | "lost_security_key" | "asked_by_user";
         /** @description The browser's answer (a PublicKeyCredential) as JSON, binary values in base64url: what PublicKeyCredential.toJSON() returns. */
         WebAuthnCredential: {
             [key: string]: unknown;
@@ -3304,7 +3309,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    reason: string;
+                    reasons: components["schemas"]["ResetReason"][];
                 };
             };
         };

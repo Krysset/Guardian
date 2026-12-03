@@ -366,7 +366,7 @@ func saveKey(acct db.Account, k *pendingKey, codeHashes []string, ip string) (db
 	if err != nil {
 		return db.SecurityKey{}, err
 	}
-	db.Audit("mfa.key_added", acct.ID, "", ip, map[string]any{"key": k.Name, "passkey": saved.Passkey})
+	db.Audit("mfa.key_added", acct.ID, "", ip, map[string]any{"key_name": k.Name, "passkey": saved.Passkey})
 	if acct.Email != "" {
 		mail.Enqueue(mail.TwoFactorChanged(acct.Email, true, KeyMethod(k.Name), time.Now(), acct.Zoneinfo))
 	}
@@ -526,7 +526,7 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 			slog.Error("failed to check a security key", "error", err)
 			Error(w, ServerError)
 		default:
-			completeMFAFlow(w, r, f, "hwk", map[string]any{"method": "security_key", "key": name})
+			completeMFAFlow(w, r, f, "hwk", map[string]any{"method": "security_key", "key_name": name})
 		}
 		return
 	}
@@ -616,6 +616,7 @@ func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, metho
 		return
 	}
 	loginsTotal.WithLabelValues(method).Inc()
+	rememberDevice(w, r, acct, true)
 	db.TouchLogin(acct.ID)
 	db.Audit("login.success", acct.ID, "", httpx.ClientIP(r), detail)
 	if acct.MustChangePassword {

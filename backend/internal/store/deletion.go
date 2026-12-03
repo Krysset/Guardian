@@ -104,7 +104,7 @@ var ErrNotDeleted = errors.New("the account is not deleted")
 // personalKeys are the audit metadata keys that can hold personal details; erasing an account removes them
 // from its entries.
 var personalKeys = []string{"username", "email", "login", "name", "display_name", "given_name", "family_name",
-	"picture_url", "pending_email", "user_agent"}
+	"picture_url", "pending_email", "user_agent", "key_name"}
 
 type execQuerier interface {
 	Exec(query string, args ...any) (sql.Result, error)

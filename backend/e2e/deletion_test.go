@@ -76,6 +76,8 @@ func TestE2EErasingAnAccountNow(t *testing.T) {
 	// Audit entries that name the account: a failed sign-in records the typed username and the IP address.
 	drain(newBrowser(t).login("yunobo", "wrong-password-1", ""))
 	newBrowser(t).mustLogin("yunobo")
+	// A security key's name is chosen by its owner ("Yunobo's phone") and goes into the audit entries too.
+	testutil.Exec(t, `INSERT INTO audit_log (event_type, actor_account_id, metadata) VALUES ('mfa.key_added', $1, '{"key_name": "Yunobo''s phone"}')`, acct.ID)
 
 	admin := newBrowser(t)
 	admin.mustLogin("zelda")
@@ -91,7 +93,7 @@ func TestE2EErasingAnAccountNow(t *testing.T) {
 	}
 	// (The erasure's own entry keeps the administrator's address: it is about the administrator.)
 	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE (actor_account_id = $1 OR metadata->>'target' = $1::text)
-		AND event_type <> 'account.erased' AND (ip_address IS NOT NULL OR metadata ? 'username' OR metadata ? 'email')`, acct.ID); n != 0 {
+		AND event_type <> 'account.erased' AND (ip_address IS NOT NULL OR metadata ? 'username' OR metadata ? 'email' OR metadata ? 'key_name')`, acct.ID); n != 0 {
 		t.Errorf("%d audit entries still hold an IP address or personal details", n)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'login.failure' AND actor_account_id = $1`, acct.ID); n != 1 {

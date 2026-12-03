@@ -365,10 +365,13 @@ func TestE2EAdministratorsResetTwoFactor(t *testing.T) {
 	admin.mustLogin("zelda")
 
 	path := "/api/v1/accounts/" + user.ID + "/mfa/reset"
-	admin.call("POST", path, map[string]any{"reason": "x"}, 400)
-	ub.call("POST", path, map[string]any{"reason": "Lost the phone"}, 403)
-	admin.call("POST", path, map[string]any{"reason": "Lost the Sheikah Slate"}, 204)
-	if m, ok := mailbox.WaitFor("link@hyrule.example", "An administrator reset your two-factor"); !ok || !strings.Contains(m.Text, "Lost the Sheikah Slate") {
+	// Reasons come from a fixed list: nothing typed, so nothing personal by mistake.
+	admin.call("POST", path, map[string]any{"reasons": []string{}}, 400)
+	admin.call("POST", path, map[string]any{"reasons": []string{"Lost the Sheikah Slate"}}, 400)
+	admin.call("POST", path, map[string]any{"reason": "Lost the Sheikah Slate"}, 400)
+	ub.call("POST", path, map[string]any{"reasons": []string{"locked_out"}}, 403)
+	admin.call("POST", path, map[string]any{"reasons": []string{"asked_by_user", "locked_out", "locked_out"}}, 204)
+	if m, ok := mailbox.WaitFor("link@hyrule.example", "An administrator reset your two-factor"); !ok || !strings.Contains(m.Text, "Locked out, Asked by the user") {
 		t.Errorf("the reset email lacks the reason: %q", m.Text)
 	}
 	resp := ub.sendJSON("GET", "/api/v1/me", nil)
@@ -377,10 +380,10 @@ func TestE2EAdministratorsResetTwoFactor(t *testing.T) {
 	if st, _ := db.GetMFAStatus(user.ID); st.TOTP {
 		t.Error("the authenticator app is still there")
 	}
-	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'mfa.reset' AND metadata->>'reason' = 'Lost the Sheikah Slate'`); n != 1 {
+	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'mfa.reset' AND metadata->'reasons' = '["locked_out", "asked_by_user"]'::jsonb`); n != 1 {
 		t.Error("the reset is not audited with its reason")
 	}
-	if m := admin.call("POST", path, map[string]any{"reason": "Again"}, 409); m["error"] != "no_totp" {
+	if m := admin.call("POST", path, map[string]any{"reasons": []string{"locked_out"}}, 409); m["error"] != "no_totp" {
 		t.Errorf("resetting nothing: %v", m)
 	}
 }

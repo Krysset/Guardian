@@ -88,6 +88,9 @@ var (
 		"Accounts by status: active, pending (waiting for email confirmation), disabled, deleted (in the grace period before erasure).", "status")
 	secondFactorDesc = stateDesc("accounts_second_factor",
 		"Accounts that are not deleted, by the second factor they have: none, authenticator_app, security_key or both.", "factor")
+	adminsDesc = stateDesc("administrators",
+		"Active Guardian administrators (members of guardian-admins). A rise means someone was made an administrator; "+
+			"the audit log says who and by whom.")
 	adminsNoMFADesc = stateDesc("admins_without_second_factor",
 		"Active administrators with no authenticator app or security key yet; they must set one up at their next sign-in.")
 	sessionsDesc = stateDesc("sessions",
@@ -120,7 +123,7 @@ type stateCollector struct {
 var StateMetricsMaxAge = 30 * time.Second
 
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{accountsDesc, secondFactorDesc, adminsNoMFADesc, sessionsDesc, appSessionsDesc,
+	for _, d := range []*prometheus.Desc{accountsDesc, secondFactorDesc, adminsDesc, adminsNoMFADesc, sessionsDesc, appSessionsDesc,
 		appsDesc, groupsDesc, keyActivatedDesc, keyRotationDesc, stateUpDesc} {
 		ch <- d
 	}
@@ -152,6 +155,7 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	gauges(appSessionsDesc, counts.AppSessions)
 	gauges(appsDesc, counts.Apps)
 	gauges(groupsDesc, counts.Groups)
+	ch <- prometheus.MustNewConstMetric(adminsDesc, prometheus.GaugeValue, float64(counts.Admins))
 	ch <- prometheus.MustNewConstMetric(adminsNoMFADesc, prometheus.GaugeValue, float64(counts.AdminsWithoutSecondFactor))
 	ch <- prometheus.MustNewConstMetric(sessionsDesc, prometheus.GaugeValue, float64(counts.Sessions))
 	for alg, at := range counts.SigningKeyActivated {

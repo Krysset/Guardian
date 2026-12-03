@@ -85,7 +85,7 @@ func TestE2EAnAccountCanSignInWithPasskeysOnly(t *testing.T) {
 	// An administrator cannot reset its two-factor until it has a password again.
 	admin := newBrowser(t)
 	admin.mustLogin("root")
-	if m := admin.call("POST", "/api/v1/accounts/"+alice.ID+"/mfa/reset", map[string]any{"reason": "Lost phone"}, http.StatusConflict); m["error"] != "passwordless" {
+	if m := admin.call("POST", "/api/v1/accounts/"+alice.ID+"/mfa/reset", map[string]any{"reasons": []string{"locked_out"}}, http.StatusConflict); m["error"] != "passwordless" {
 		t.Errorf("two-factor reset of a passkey-only account: %v", m)
 	}
 

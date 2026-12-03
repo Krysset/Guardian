@@ -70,7 +70,7 @@ func listMySessions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]mySession, 0, len(sessions))
 	for _, s := range sessions {
-		out = append(out, mySession{SessionInfo: s, Browser: describeUserAgent(s.UserAgent), Current: s.ID == httpx.SessionID(r)})
+		out = append(out, mySession{SessionInfo: s, Browser: httpx.DescribeUserAgent(s.UserAgent), Current: s.ID == httpx.SessionID(r)})
 	}
 	httpx.JSON(w, http.StatusOK, list(out))
 }

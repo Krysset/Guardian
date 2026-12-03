@@ -687,10 +687,11 @@ paths:
       tags: [me]
       summary: How my notifications come
       description: >-
-        The notifications that are not about security, for the kinds this account can receive (requests to
-        join the groups it owns; for Guardian administrators, requests to join groups without owners), each
-        sent right away (now), in the daily summary (daily) or not at all (off). Security emails always come
-        and are not listed. email is the confirmed address they go to, or "" when there is none.
+        The notifications this account can choose for: sign-ins from a new browser (new_sign_in, panel
+        security, for everyone: now or off), requests to join the groups it owns, and for Guardian
+        administrators requests to join groups without owners; the last two are sent right away (now), in the
+        daily summary (daily) or not at all (off). The other security emails always come and are not listed.
+        email is the confirmed address they go to, or "" when there is none.
       operationId: getMyNotifications
       responses:
         '200':
@@ -703,7 +704,8 @@ paths:
       tags: [me]
       summary: Change how my notifications come
       description: >-
-        Only the kinds sent change, and only kinds the account can receive may be sent. summary_hour is when
+        Only the kinds sent change, and only kinds the account can receive may be sent; a security kind is
+        now or off (daily is a 400). summary_hour is when
         the daily summary comes, in the account's time zone (UTC without one). Notifications waiting for a
         summary are dropped when their kind stops being daily.
       operationId: updateMyNotifications
@@ -1229,8 +1231,9 @@ paths:
       summary: Reset someone's two-factor
       description: >-
         The last step of the recovery ladder, for someone who lost their authenticator app and their recovery
-        codes. Removes the account's two-factor methods, signs it out everywhere, records the reason in the
-        audit log and emails it to the user. An account that must use two-factor sets it up again at its next
+        codes. Removes the account's two-factor methods, signs it out everywhere, records the reasons in the
+        audit log and emails them to the user. Reasons come from a fixed list, so nothing personal is typed.
+        An account without a password is refused (409 passwordless). An account that must use two-factor sets it up again at its next
         sign-in. A protected change (403 reauth_required).
       operationId: resetAccountMFA
       requestBody:
@@ -1240,9 +1243,13 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [reason]
+              required: [reasons]
               properties:
-                reason: { type: string, minLength: 3, maxLength: 500 }
+                reasons:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: { $ref: '#/components/schemas/ResetReason' }
       responses:
         '204': { description: Reset. }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -2131,7 +2138,7 @@ components:
             required: [kind, panel, label, hint, delivery]
             properties:
               kind: { type: string }
-              panel: { type: string, enum: [owner, admin] }
+              panel: { type: string, enum: [security, owner, admin] }
               label: { type: string }
               hint: { type: string }
               delivery: { $ref: '#/components/schemas/Delivery' }
@@ -2359,6 +2366,10 @@ components:
       required: [publicKey]
       properties:
         publicKey: { type: object, additionalProperties: true }
+    ResetReason:
+      type: string
+      enum: [locked_out, lost_security_key, asked_by_user]
+      description: Why an administrator reset someone's two-factor; picked from this list so nothing personal is typed.
     WebAuthnCredential:
       type: object
       description: 'The browser''s answer (a PublicKeyCredential) as JSON, binary values in base64url: what PublicKeyCredential.toJSON() returns.'

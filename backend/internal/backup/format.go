@@ -4,7 +4,7 @@
 //
 //	GUARDIAN-BACKUP 1\n                        magic line with the format version
 //	{"format":1,...}\n                         the manifest: JSON on one line, in the clear, no personal data
-//	<payload>                                  the rows; encrypted with age unless decrypted for a restore
+//	<payload>                                  the rows, signed; encrypted with age unless decrypted for a restore
 //	GUARDIAN-BACKUP-END size=<20 digits> sha256=<64 hex>\n
 //
 // The payload is gzip-compressed JSON, one object per row: {"t":"<table>","r":<row_to_json>}. The trailer
@@ -52,7 +52,9 @@ type Manifest struct {
 	// KeyringKeys are the encryption-keyring keys the backed-up secrets (signing keys, authenticator apps)
 	// are encrypted with, as "<key id>:<fingerprint>". A restore needs every one of them in its keyring.
 	KeyringKeys []string `json:"keyring_keys"`
-	Encryption  string   `json:"encryption"`
+	// SignedWith is the keyring key whose derived key signs the rows (see sign.go).
+	SignedWith string `json:"signed_with"`
+	Encryption string `json:"encryption"`
 	// Recipients are the age public keys the payload is encrypted to.
 	Recipients       []string     `json:"recipients,omitempty"`
 	AuditLogIncluded bool         `json:"audit_log_included"`
