@@ -272,6 +272,30 @@ current: they are the hand-off between sessions.
     `{reasons: []}`; CLI reset-all keeps operator text (`TwoFactorResetForAll`). Audit key names now
     `key_name`, stripped on erase.
   - CI kind install needs `ALLOW_INSECURE_ISSUER` (fixed in chart.yml).
+- **form_post + introspection (2026-12-05, M8/M9):** `authRequest.ResponseMode` parsed first in
+  parseAuthRequest; every answer to the app goes through `answerApp` (query redirect or template
+  `formpost.html`, auto-submitted by guardian.js `form[data-autosubmit]`; CSP has no form-action on purpose).
+  `oidc/introspect.go`: confidential apps only, own tokens only, else `{"active":false}`; access tokens via
+  parseAccessToken + liveAccess, client_credentials tokens need `app.MachineAPI`, stable refresh tokens via
+  GetRefreshToken; `rt1.` never active. e2e `formpost_introspect_test.go`.
+- **Conformance suite (2026-12-05):** `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
+  it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
+  guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via
+  SSL_CERT_FILE, expected-failures/skips.json: unused entries fail the run too). `backend/tools/conformance`
+  makes account + 2 apps (RequirePKCE false) and writes out/guardian.json with browser tasks. Suite source:
+  GitHub mirror openid-certification/conformance-suite is cloneable from the cloud box (GitLab is not).
+  `app.require_pkce` (M10, CHECK app_pkce_public); token endpoint refuses a verifier for a code without a
+  challenge. `resolvePostLogoutRedirect`: an unverifiable hint → no redirect.
+- **S3 backups + login_hint/prompt=create (2026-12-05):** `internal/s3` (own SigV4 client: sign.go with
+  VerifySignature; s3.go Put/Head/Get/List/Delete; ConfigFromEnv BACKUP_S3_*), `internal/s3/s3test` fake store
+  checking signatures/MD5/sha256. Signer verified vs AWS GET example (f0e8bd…) and minio-go signer (harness
+  outside repo). CLI `backup --s3 --keep`, `backup list|download --s3`, `restore --from-s3 latest
+  --apply-deletions s3` (cmd/guardian/backup_s3.go). `BackupOptions.Destination/Stored` → audit `destination`;
+  metric labelled `destination` (`store.LastBackupTimes`). Chart: `backup.recipients/withoutAudit/resources`,
+  `backup.local{enabled,schedule,keep,persistence}`, `backup.s3[]` → `templates/_backup.tpl`
+  guardian.backupCronJob, one CronJob per target (`<fullname>-backup[-name]`). M11 login_hint
+  (`req.LoginHint`, `/login?hint=`), M12 prompt=create (→ /signup), both via `continueAs` page
+  `continueas.html` (S8b) when signed in.
   - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
     forever on a WaitForFirstConsumer claim: the CI upgrade step timed out).
 - **Post-quantum (CNSA 2.0):** owner: CNSA 2.0-ready (no strict mode), phases 1+2 in 1.0, ML-DSA-87 only.

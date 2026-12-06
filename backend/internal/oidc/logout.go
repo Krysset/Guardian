@@ -36,13 +36,20 @@ func parseIDTokenHint(hint string) (jwt.MapClaims, bool) {
 	return claims, true
 }
 
-// resolvePostLogoutRedirect returns uri only if it is registered for the client identified by the hint / client_id.
+// resolvePostLogoutRedirect returns uri only if it is registered for the client identified by the hint / client_id,
+// and the hint, when one is sent, is a valid ID token of Guardian's.
 func resolvePostLogoutRedirect(hint, clientID, uri string) string {
 	if uri == "" {
 		return ""
 	}
 	cid := clientID
-	if claims, ok := parseIDTokenHint(hint); ok {
+	claims, ok := parseIDTokenHint(hint)
+	if hint != "" && !ok {
+		// A hint Guardian cannot verify (altered, or from elsewhere) sends nobody anywhere (RP-Initiated
+		// Logout 1.0, section 4): the person stays on Guardian's signed-out page.
+		return ""
+	}
+	if ok {
 		if aud, err := claims.GetAudience(); err == nil && len(aud) > 0 {
 			if cid != "" && cid != aud[0] {
 				return ""

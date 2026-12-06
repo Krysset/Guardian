@@ -212,6 +212,7 @@ type AppOptions struct {
 	GroupIDs     []string // groups linked to the app
 	MachineAPI   bool     // allow the client_credentials grant (machine API)
 	SigningAlg   string   // "RS256" by default, or "ES256"
+	NoPKCE       bool     // an app with a secret that may sign in without PKCE
 }
 
 // CreateApp registers an app and returns it with its plaintext client secret ("" for public apps).
@@ -250,7 +251,7 @@ func CreateApp(t testing.TB, name string, o AppOptions) (db.App, string) {
 		Name: name, PrettyName: "App " + name, Description: "test app", ClientType: clientType,
 		RedirectURIs: o.RedirectURIs, PostLogoutRedirectURIs: o.PostLogoutURIs, RefreshMode: o.RefreshMode, OwnerGroupID: o.OwnerGroupID,
 		BackchannelLogoutURIs: backchannel, IsFirstParty: o.FirstParty, AccessTokenTTL: o.TTLSeconds,
-		AccessRule: o.AccessRule, GroupIDs: o.GroupIDs, SigningAlg: o.SigningAlg,
+		AccessRule: o.AccessRule, GroupIDs: o.GroupIDs, SigningAlg: o.SigningAlg, RequirePKCE: !o.NoPKCE,
 	}, o.Scopes, secretHash)
 	if err != nil {
 		t.Fatalf("create app %s: %v", name, err)

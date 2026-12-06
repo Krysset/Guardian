@@ -1,5 +1,5 @@
 // Package oidc implements the OpenID Connect provider: discovery and keys, /authorize and consent,
-// /token (authorization_code, refresh_token, client_credentials), /revoke, /userinfo, RP-initiated logout
+// /token (authorization_code, refresh_token, client_credentials), /revoke, /introspect, /userinfo, RP-initiated logout
 // and back-channel logout. It decides from live data, at every token request, whether a user may
 // (still) have tokens for an app.
 package oidc
@@ -61,6 +61,7 @@ func Mount(r chi.Router) {
 	r.Post("/token", corsApps("POST", tokenEndpoint))
 	r.Options("/token", corsApps("POST", tokenEndpoint))
 	r.Post("/revoke", corsApps("POST", revokeEndpoint))
+	r.Post("/introspect", introspectEndpoint) // server to server: no CORS
 	r.Options("/revoke", corsApps("POST", revokeEndpoint))
 	r.Get("/userinfo", corsApps("GET, POST", userinfo))
 	r.Post("/userinfo", corsApps("GET, POST", userinfo))
@@ -91,28 +92,31 @@ func acrOf(amr []string) string {
 func discovery(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600") // it changes only with a new release
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"issuer":                                     httpx.Issuer,
-		"authorization_endpoint":                     httpx.Issuer + "/authorize",
-		"token_endpoint":                             httpx.Issuer + "/token",
-		"userinfo_endpoint":                          httpx.Issuer + "/userinfo",
-		"revocation_endpoint":                        httpx.Issuer + "/revoke",
-		"jwks_uri":                                   httpx.Issuer + "/jwks.json",
-		"end_session_endpoint":                       httpx.Issuer + "/logout",
-		"response_types_supported":                   []string{"code"},
-		"grant_types_supported":                      []string{"authorization_code", "refresh_token", "client_credentials"},
-		"subject_types_supported":                    []string{"public"},
-		"id_token_signing_alg_values_supported":      auth.Algorithms,
-		"scopes_supported":                           []string{"openid", "profile", "email", "groups", "offline_access"},
-		"token_endpoint_auth_methods_supported":      []string{"client_secret_basic", "client_secret_post", "none"},
-		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
-		"code_challenge_methods_supported":           []string{"S256"},
+		"issuer":                                        httpx.Issuer,
+		"authorization_endpoint":                        httpx.Issuer + "/authorize",
+		"token_endpoint":                                httpx.Issuer + "/token",
+		"userinfo_endpoint":                             httpx.Issuer + "/userinfo",
+		"revocation_endpoint":                           httpx.Issuer + "/revoke",
+		"introspection_endpoint":                        httpx.Issuer + "/introspect",
+		"prompt_values_supported":                       []string{"none", "login", "consent", "create"},
+		"jwks_uri":                                      httpx.Issuer + "/jwks.json",
+		"end_session_endpoint":                          httpx.Issuer + "/logout",
+		"response_types_supported":                      []string{"code"},
+		"grant_types_supported":                         []string{"authorization_code", "refresh_token", "client_credentials"},
+		"subject_types_supported":                       []string{"public"},
+		"id_token_signing_alg_values_supported":         auth.Algorithms,
+		"scopes_supported":                              []string{"openid", "profile", "email", "groups", "offline_access"},
+		"token_endpoint_auth_methods_supported":         []string{"client_secret_basic", "client_secret_post", "none"},
+		"revocation_endpoint_auth_methods_supported":    []string{"client_secret_basic", "client_secret_post", "none"},
+		"introspection_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
+		"code_challenge_methods_supported":              []string{"S256"},
 		"claims_supported": []string{"sub", "name", "given_name", "family_name", "preferred_username", "picture",
 			"locale", "zoneinfo", "updated_at", "email", "email_verified", "groups", "sid", "auth_time", "amr", "acr"},
 		"acr_values_supported":                 []string{ACRPassword, ACRMFA},
 		"backchannel_logout_supported":         true,
 		"backchannel_logout_session_supported": true,
 		// What is not supported is said, since Discovery's defaults would claim it is.
-		"response_modes_supported":                       []string{"query"},
+		"response_modes_supported":                       []string{"query", "form_post"},
 		"request_parameter_supported":                    false,
 		"request_uri_parameter_supported":                false,
 		"authorization_response_iss_parameter_supported": true,

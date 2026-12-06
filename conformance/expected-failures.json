@@ -1,0 +1,11 @@
+[
+    {
+        "test-name": "oidcc-server-rotate-keys",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "",
+        "condition": "VerifyNewJwksHasNewSigningKey",
+        "expected-result": "failure",
+        "comment": "The test asks for the signing keys to be rotated by hand while it waits; the CI run does not, and a key from guardian keys rotate signs only after an hour."
+    }
+]

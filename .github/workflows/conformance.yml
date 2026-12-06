@@ -1,0 +1,111 @@
+name: conformance
+# The OpenID Foundation conformance suite against Guardian: the OIDC Basic, Config and Form Post plans and
+# the RP-initiated and back-channel logout plans, the way a certification run would test them (docs/TESTING.md).
+# It takes 10-20 minutes, so it runs on release tags (the release waits for it), once a week on main, and
+# by hand from the Actions tab.
+on:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays, 03:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The suite's release: its images (registry.gitlab.com/openid/conformance-suite) and its run-test-plan.py.
+  # Move both together, and read the suite's release notes for new or changed tests.
+  SUITE_TAG: release-v5.3.5
+  CONFORMANCE_SERVER: https://localhost.emobix.co.uk:8443/
+  CONFORMANCE_DEV_MODE: "1"
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Get the suite's scripts
+        run: |
+          git clone --quiet --depth 1 --branch "$SUITE_TAG" https://gitlab.com/openid/conformance-suite.git "$RUNNER_TEMP/suite"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -r "$RUNNER_TEMP/suite/scripts/requirements.txt"
+
+      - name: Build Guardian
+        run: docker build --quiet --build-arg VERSION=conformance -t guardian-backend:conformance backend
+
+      - name: Start the suite and Guardian
+        env:
+          IMAGE_TAG: ${{ env.SUITE_TAG }}
+        run: |
+          set -euo pipefail
+          conformance/certs.sh
+          keys="k1:$(openssl rand -base64 32)"
+          echo "::add-mask::$keys"
+          echo "KEY_ENCRYPTION_KEYS=$keys" >> "$GITHUB_ENV"
+          export KEY_ENCRYPTION_KEYS="$keys"
+          docker compose --project-name conformance --project-directory conformance \
+            -f "$RUNNER_TEMP/suite/docker-compose-prebuilt.yml" -f conformance/docker-compose.yml up --detach --quiet-pull
+          for i in $(seq 1 90); do
+            g=$(curl -sk -o /dev/null -w '%{http_code}' --resolve guardian.test:9443:127.0.0.1 \
+              https://guardian.test:9443/.well-known/openid-configuration || true)
+            s=$(curl -sk -o /dev/null -w '%{http_code}' "${CONFORMANCE_SERVER}api/plan/available" || true)
+            [ "$g" = 200 ] && [ "$s" = 200 ] && break
+            sleep 2
+          done
+          echo "Guardian $g, suite $s"
+          [ "$g" = 200 ] && [ "$s" = 200 ]
+
+      - name: Make the test account and apps
+        working-directory: backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "15432"
+          DB_USER: guardian
+          DB_PASSWORD: guardian
+          DB_NAME: guardian
+        run: |
+          echo "::add-mask::conformance-$GITHUB_RUN_ID"
+          go run ./tools/conformance -password "conformance-$GITHUB_RUN_ID" -out ../conformance/out
+
+      - name: Run the plans
+        working-directory: conformance
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/suite/scripts/run-test-plan.py" --verbose \
+            --export-dir results \
+            --expected-failures-file expected-failures.json --expected-skips-file expected-skips.json \
+            "oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" out/guardian.json \
+            "oidcc-config-certification-test-plan" out/guardian.json \
+            "oidcc-formpost-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" out/guardian.json \
+            "oidcc-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" out/guardian.json \
+            "oidcc-backchannel-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" out/guardian.json
+
+      - name: Logs
+        if: failure()
+        env:
+          IMAGE_TAG: ${{ env.SUITE_TAG }}
+        run: |
+          docker compose --project-name conformance --project-directory conformance \
+            -f "$RUNNER_TEMP/suite/docker-compose-prebuilt.yml" -f conformance/docker-compose.yml ps
+          docker compose --project-name conformance --project-directory conformance \
+            -f "$RUNNER_TEMP/suite/docker-compose-prebuilt.yml" -f conformance/docker-compose.yml logs --no-color guardian guardian-tls | tail -n 300
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: conformance-results
+          path: conformance/results/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,3 +1,10 @@
+// The answer to an app that asked for response_mode=form_post goes on by itself (OAuth 2.0 Form Post
+// Response Mode); without JavaScript the page has a Continue button.
+(function () {
+  var form = document.querySelector('form[data-autosubmit]');
+  if (form) form.submit();
+})();
+
 // Adds a show button to every password field, and centres the sign-in bar's content vertically.
 // The pages work without this script.
 (function () {

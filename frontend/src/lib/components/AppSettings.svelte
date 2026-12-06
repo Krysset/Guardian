@@ -10,6 +10,7 @@
 		access_token_ttl_seconds: number;
 		scopes: string[];
 		require_mfa: boolean;
+		require_pkce?: boolean; // apps with a secret only: those without always need PKCE
 		signing_alg: 'RS256' | 'ES256' | 'ML-DSA-87';
 	};
 
@@ -117,6 +118,18 @@
 		<span><strong>Require two-factor</strong><span class="hint block">Signing in to {appName} asks for a code, or sets two-factor up first.{locked ? ' Only a Guardian administrator can change this.' : ''}</span></span>
 		<input type="checkbox" bind:checked={value.require_mfa} disabled={locked} />
 	</label>
+	{#if !publicApp && value.require_pkce !== undefined}
+		<label class="switch">
+			<span
+				><strong>Require PKCE</strong><span class="hint block"
+					>Recommended. Turn it off only for an app whose OIDC library cannot send PKCE: its sign-ins then rely on the ID token's nonce.{locked
+						? ' Only a Guardian administrator can change this.'
+						: ''}</span
+				></span
+			>
+			<input type="checkbox" bind:checked={value.require_pkce} disabled={locked} />
+		</label>
+	{/if}
 </div>
 
 <fieldset class="scopes">

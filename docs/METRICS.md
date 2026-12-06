@@ -122,7 +122,7 @@ These are read from the database, at most every 30 seconds, so several scrapers 
 | `guardian_groups` | `kind`: shared, single_app | Groups. |
 | `guardian_signing_key_activated_timestamp_seconds` | `alg`: RS256, ES256 | When each algorithm's signing key in use started signing. |
 | `guardian_signing_key_rotation_due_timestamp_seconds` | `alg` | When it is due to be replaced (`SIGNING_KEY_LIFETIME` later). Rotation is automatic. |
-| `guardian_backup_last_success_timestamp_seconds` | none | When the last backup was written; 0 if there is none. |
+| `guardian_backup_last_success_timestamp_seconds` | `destination`: local, s3:&lt;name&gt;, manual | When the last backup was stored there (for S3: uploaded and checked). A destination appears with its first backup. |
 | `guardian_keyring_values` | `key_id` | Encrypted values per keyring key. A key may leave the keyring once it has none. |
 
 **Sessions and app sessions are different things.** A person signed in once and using three apps is one
@@ -164,8 +164,8 @@ Per replica, not from the database:
   for: 5m
 - alert: GuardianUnconfirmedSignups       # sign-ups that never confirm: likely bots
   expr: sum(increase(guardian_signups_total{result="awaiting_email"}[1d])) - sum(increase(guardian_signups_total{result="confirmed"}[1d])) > 50
-- alert: GuardianBackupOld
-  expr: time() - max(guardian_backup_last_success_timestamp_seconds) > 2 * 86400
+- alert: GuardianBackupOld               # per destination; raise the limit for a weekly store
+  expr: time() - max by (destination) (guardian_backup_last_success_timestamp_seconds{destination!="manual"}) > 2 * 86400
 - alert: GuardianStateMetricsDown
   expr: max(guardian_state_metrics_up) == 0
   for: 10m

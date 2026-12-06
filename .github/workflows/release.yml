@@ -1,7 +1,7 @@
 name: release
 # A tag vX.Y.Z (or vX.Y.Z-rc.1 and the like) publishes Guardian, after the same checks that run on every
 # push: the backend and frontend images to GitHub's container registry for amd64 and arm64, and the chart as an OCI
-# artifact, both versioned X.Y.Z; then a GitHub release with generated notes. A tag with a "-" is a
+# artifact, both versioned X.Y.Z, once the OpenID conformance suite passes too; then a GitHub release with generated notes. A tag with a "-" is a
 # prerelease and does not move the image's "latest" tag.
 on:
   push:
@@ -39,12 +39,15 @@ jobs:
     uses: ./.github/workflows/frontend.yml
   chart:
     uses: ./.github/workflows/chart.yml
+  # The OpenID conformance suite: a release must still pass the plans it passed before.
+  conformance:
+    uses: ./.github/workflows/conformance.yml
 
   image:
     strategy:
       matrix:
         part: [backend, frontend]
-    needs: [version, backend, frontend, chart]
+    needs: [version, backend, frontend, chart, conformance]
     runs-on: ubuntu-latest
     permissions:
       contents: read

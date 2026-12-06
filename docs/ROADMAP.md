@@ -49,6 +49,8 @@ Status: agreed plan, consolidated 2026-11-13 after a full design review and revi
   - Argo CD stays outside Guardian on purpose, so a Guardian outage cannot lock the owner out of the cluster.
 - **Back-channel logout** makes logout and disabling immediate for apps that implement it.
 - **No per-request calls to Guardian.** `/introspect` and the `access_token` table are removed.
+  (2026-12-05: introspection is back as RFC 7662 for apps with a secret, M9, answered from live data with no
+  token table; still not meant for every request.)
   - RFC 7009 revocation covers refresh tokens.
   - The internal listener `:3002` serves only `/metrics`, `/healthz` and `/readyz`.
 - **Outage behaviour for apps** (documented in `INTEGRATION.md`):
@@ -551,6 +553,31 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **No typed reasons for a two-factor reset:** picked from Locked out, Lost security key, Asked by the user.
   Security key names leave the audit log when an account is erased.
 
+### Backups to S3 stores, `login_hint` and `prompt=create`, in 1.0 (owner, 2026-12-05)
+- **Backups per destination:** `backup.local` (the volume) and `backup.s3`, a list of S3-compatible stores,
+  each its own CronJob with its own schedule, retention (`keep`), storage class and credentials (owner: a
+  self-hosted Garage and a cheap cold store at once). Guardian's own small S3 client (Signature Version 4,
+  checked against AWS's worked example and minio-go's signer), no new dependency. A backup counts as taken
+  only once the store holds it; `guardian_backup_last_success_timestamp_seconds` per destination;
+  `guardian backup list|download --s3`, `guardian restore --from-s3 latest --apply-deletions s3`.
+- **`login_hint` (M11)** fills in the sign-in page; someone else signed in is asked to continue as themselves
+  or sign out (owner's choice over going straight to the sign-in page). **`prompt=create` (M12)** goes to
+  sign-up and back; discovery lists `prompt_values_supported`.
+
+### The OpenID conformance suite in CI, in 1.0 (owner, 2026-12-05)
+- `.github/workflows/conformance.yml`: Basic, Config, Form Post Basic, RP-initiated and back-channel logout
+  plans, on release tags (the release waits for it), weekly on main and by hand (docs/TESTING.md).
+- **PKCE per app (M10):** the suite's OIDC plans never send PKCE, which OIDC Core does not require. A Guardian
+  admin may turn it off for an app with a secret (nonce instead, RFC 9700 2.1.1); never for one without. A
+  code from a sign-in without PKCE is refused if a verifier comes with it (RFC 9700 4.8.2).
+- **Sign-out with an altered `id_token_hint`** no longer follows a `post_logout_redirect_uri` registered for the
+  `client_id` it names: the person stays on Guardian's signed-out page.
+
+### Form post answers and token introspection, in 1.0 (owner, 2026-12-05)
+- **`response_mode=form_post` (M8):** the code goes back in a page that posts it, out of URLs and logs.
+- **Introspection (M9, RFC 7662):** an app with a secret asks whether one of its tokens is still good, from
+  live data; any other token is just inactive.
+
 ### Post-quantum cryptography (CNSA 2.0): in 1.0 (2026-12-03)
 On 2026-12-03 the NSA, CISA and ONCD urged National Security Systems to speed up the move to post-quantum
 cryptography, after AI labs privately reported findings about cryptography in use today. CNSA 2.0 is now
@@ -609,7 +636,6 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
     Cloudflare, and that may change, so Guardian should hand out the alias map (a lookup endpoint or an
     export) rather than depend on one provider. Check what the mail provider can forward to, and whether
     aliases need their own subdomain (its MX pointing at something that can expand them).
-- **S3-compatible backup storage.**
 - **A bundled CloudNativePG option.**
 - **Invites,** and sign-up approval or closed modes, only if needed.
 - **Notes from the re-review before 1.0** (2026-12-01), not vulnerabilities, still open:
@@ -619,6 +645,10 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
     on the cluster.
   - Accepted (owner, 2026-12-03): any pod in the release's namespace can read `/metrics`. It holds aggregate
     counts only, nothing about a person, and whoever can run pods there can do worse.
+- **OIDC and OAuth extensions, if a need comes up** (2026-12-05): DPoP (RFC 9449, tokens bound to a key the app
+  holds), pushed authorization requests (PAR, RFC 9126), and device
+  authorization (RFC 8628) for command-line tools. FAPI 2.0 is not a goal (owner, 2026-12-05): not planned
+  as a profile, though hardening may meet parts of it.
 - **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, theming beyond the built-in design, translations (strings are kept in one place so these can be added later).
 
 ## Change log
@@ -657,3 +687,6 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 - 2026-12-03: hosted logos and profile pictures and passkey-only accounts moved into 1.0 (owner); hosted images built.
 - 2026-12-03: passkey-only accounts built (U22).
 - 2026-12-03: hardening from the 1.x list built (new-sign-in emails, the administrator metric, `login_after` bound to its request, sliding rate limits, signed backups, TLS to the bundled Postgres, reset reasons from a list); `/metrics` within the namespace accepted.
+- 2026-12-05: `response_mode=form_post` and token introspection built (M8, M9). The remaining OIDC extensions and the conformance suite listed as 1.x; FAPI 2.0 not a goal.
+- 2026-12-05: the OpenID conformance suite in CI (release tags, weekly, by hand); PKCE may be turned off per app with a secret (M10); an unverifiable `id_token_hint` sends nobody anywhere.
+- 2026-12-05: backups to any number of S3 stores beside the local volume; `login_hint` and `prompt=create` (M11, M12).

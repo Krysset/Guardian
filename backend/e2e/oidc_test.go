@@ -734,7 +734,7 @@ func TestE2EDiscoveryAndJWKS(t *testing.T) {
 	wantStatus(t, resp, 200)
 	disc := decodeMap(t, resp)
 	if disc["issuer"] != testIssuer || disc["jwks_uri"] != testIssuer+"/jwks.json" ||
-		disc["revocation_endpoint"] != testIssuer+"/revoke" || disc["introspection_endpoint"] != nil {
+		disc["revocation_endpoint"] != testIssuer+"/revoke" || disc["introspection_endpoint"] != testIssuer+"/introspect" {
 		t.Errorf("discovery = %v", disc)
 	}
 

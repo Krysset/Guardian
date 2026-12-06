@@ -16,10 +16,19 @@ The management UI: {{ trimSuffix "/" .Values.issuerURL }}/ (Home), /account and 
 
 Migrations run in the Job "{{ include "guardian.fullname" . }}-migrate" before each install and upgrade.
 {{- end }}
-{{- if .Values.backup.enabled }}
+{{- $b := .Values.backup }}
+{{- if or ($b.local | default dict).enabled $b.s3 }}
 
-Backups: CronJob "{{ include "guardian.fullname" . }}-backup" ({{ .Values.backup.schedule }}), keeping {{ .Values.backup.keep }}.
-Copy them off the cluster, and keep the age private key and the keyring safe: a backup needs both.
+Backups (keep the age private key and the keyring safe: a backup needs both):
+{{- if ($b.local | default dict).enabled }}
+  local: CronJob "{{ include "guardian.fullname" . }}-backup" ({{ $b.local.schedule }}), keeping {{ $b.local.keep }}.
+{{- end }}
+{{- range $b.s3 }}
+  s3 {{ .name }}: CronJob "{{ include "guardian.fullname" $ }}-backup-{{ .name }}" ({{ .schedule }}) to {{ .bucket }}/{{ .prefix | default "" }}, keeping {{ .keep | default 0 }}.
+{{- end }}
+{{- if not $b.s3 }}
+  Only on a volume in this cluster: add an S3 store (backup.s3) to keep copies elsewhere.
+{{- end }}
 {{- end }}
 {{- if not .Values.config.mail.host }}
 

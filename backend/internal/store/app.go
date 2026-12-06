@@ -20,14 +20,14 @@ const appColumns = `id, name, pretty_name, description, COALESCE('/media/' || lo
 	backchannel_logout_uris, is_first_party, access_token_ttl_seconds, refresh_mode, enabled,
 	ARRAY(SELECT scope_name FROM app_scope WHERE app_scope.app_id = app.id ORDER BY scope_name),
 	access_rule, ARRAY(SELECT group_id::text FROM app_group WHERE app_group.app_id = app.id ORDER BY 1), require_mfa,
-	signing_alg, COALESCE(owner_group_id::text, ''), member_details`
+	signing_alg, COALESCE(owner_group_id::text, ''), member_details, require_pkce`
 
 // appFields are the scan destinations for appColumns, in order; a query may select more after them.
 func appFields(a *App) []any {
 	return []any{&a.ID, &a.Name, &a.PrettyName, &a.Description, &a.LogoURL, &a.HomepageURL,
 		&a.ClientID, &a.ClientType, &a.MachineAPI, scanArray(&a.RedirectURIs), scanArray(&a.PostLogoutRedirectURIs),
 		scanArray(&a.BackchannelLogoutURIs), &a.IsFirstParty, &a.AccessTokenTTL, &a.RefreshMode, &a.Enabled,
-		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID, &a.MemberDetails}
+		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID, &a.MemberDetails, &a.RequirePKCE}
 }
 
 func scanApp(s scanner) (App, error) {
@@ -58,13 +58,14 @@ func AddApp(a App, scopes []string, secretHash string) (App, error) {
 	err = tx.QueryRow(
 		`INSERT INTO app (name, pretty_name, description, homepage_url, client_type,
 			redirect_uris, post_logout_redirect_uris, backchannel_logout_uris, is_first_party, access_token_ttl_seconds, access_rule,
-			refresh_mode, require_mfa, signing_alg, owner_group_id)
+			refresh_mode, require_mfa, signing_alg, owner_group_id, require_pkce)
 		 VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, COALESCE(NULLIF($10, 0), 300),
-		         COALESCE(NULLIF($11, ''), 'groups'), $12, $13, COALESCE(NULLIF($14, ''), 'RS256'), NULLIF($15, '')::uuid)
+		         COALESCE(NULLIF($11, ''), 'groups'), $12, $13, COALESCE(NULLIF($14, ''), 'RS256'), NULLIF($15, '')::uuid,
+		         $16 OR $5 = 'public')
 		 RETURNING id`,
 		a.Name, a.PrettyName, a.Description, a.HomepageURL, a.ClientType,
 		strArray(a.RedirectURIs), strArray(a.PostLogoutRedirectURIs), strArray(a.BackchannelLogoutURIs), a.IsFirstParty,
-		a.AccessTokenTTL, a.AccessRule, refreshMode, a.RequireMFA, a.SigningAlg, a.OwnerGroupID).Scan(&id)
+		a.AccessTokenTTL, a.AccessRule, refreshMode, a.RequireMFA, a.SigningAlg, a.OwnerGroupID, a.RequirePKCE).Scan(&id)
 	if err != nil {
 		slog.Error("failed to create an app", "app", a.Name, "error", err)
 		return App{}, err

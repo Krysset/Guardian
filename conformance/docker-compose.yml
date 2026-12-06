@@ -1,0 +1,58 @@
+# Guardian for the OpenID Foundation conformance suite (.github/workflows/conformance.yml), started together
+# with the suite's own docker-compose-prebuilt.yml as one project, so both share a network:
+#
+#   docker compose --project-directory conformance -f <suite>/docker-compose-prebuilt.yml -f conformance/docker-compose.yml up -d
+#
+# Guardian is https://guardian.test behind a TLS proxy, as the suite and its browser reach it. The workflow
+# makes a throwaway certificate authority (certs/) that signs both Guardian's certificate and one for the
+# suite's own address, localhost.emobix.co.uk, which Guardian trusts for its back-channel logouts.
+services:
+  guardian-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: guardian
+      POSTGRES_PASSWORD: guardian
+      POSTGRES_DB: guardian
+    ports:
+      - "127.0.0.1:15432:5432" # for the setup tool on the runner
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guardian -d guardian"]
+      interval: 2s
+      retries: 30
+
+  guardian:
+    image: guardian-backend:conformance
+    environment:
+      ISSUER_URL: https://guardian.test
+      DB_HOST: guardian-db
+      DB_USER: guardian
+      DB_PASSWORD: guardian
+      DB_NAME: guardian
+      KEY_ENCRYPTION_KEYS: ${KEY_ENCRYPTION_KEYS:?set by the workflow}
+      TRUSTED_PROXY_HOPS: "1"
+      # Go reads its trusted authorities from here: the throwaway one, for the suite's back-channel endpoint.
+      SSL_CERT_FILE: /certs/ca.crt
+    volumes:
+      - ./certs/ca.crt:/certs/ca.crt:ro
+    depends_on:
+      guardian-db:
+        condition: service_healthy
+
+  guardian-tls:
+    image: nginx:1.27
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs/guardian.crt:/certs/guardian.crt:ro
+      - ./certs/guardian.key:/certs/guardian.key:ro
+    ports:
+      - "127.0.0.1:9443:443" # for the workflow's readiness check
+    networks:
+      default:
+        aliases: [guardian.test]
+    depends_on: [guardian]
+
+  # The suite's nginx, with a certificate for its own address that Guardian trusts.
+  nginx:
+    volumes:
+      - ./certs/suite.crt:/etc/ssl/certs/nginx-selfsigned.crt:ro
+      - ./certs/suite.key:/etc/ssl/private/nginx-selfsigned.key:ro

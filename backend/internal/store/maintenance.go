@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"log/slog"
 	"strconv"
 	"time"
@@ -73,12 +72,25 @@ func cleanup() {
 	}
 }
 
-// LastBackupTime returns when the last backup was written (the newest backup.created audit entry), or the
-// zero time if there is none.
-func LastBackupTime() (time.Time, error) {
-	var t sql.NullTime
-	err := GetDatabaseConnection().QueryRow(`SELECT max(occurred_at) FROM audit_log WHERE event_type = 'backup.created'`).Scan(&t)
-	return t.Time, err
+// LastBackupTimes returns when the last backup was stored at each destination ("local", "s3:<name>",
+// "manual"), from the newest backup.created audit entry of each.
+func LastBackupTimes() (map[string]time.Time, error) {
+	rows, err := GetDatabaseConnection().Query(`SELECT COALESCE(metadata->>'destination', 'manual'), max(occurred_at)
+		FROM audit_log WHERE event_type = 'backup.created' GROUP BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var d string
+		var t time.Time
+		if err := rows.Scan(&d, &t); err != nil {
+			return nil, err
+		}
+		out[d] = t
+	}
+	return out, rows.Err()
 }
 
 // AuditRetention is how long audit entries are kept (AUDIT_RETENTION, about six months by default).

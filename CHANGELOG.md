@@ -33,6 +33,11 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - RS256, ES256 or ML-DSA-87 (post-quantum) per app, each with its own key and automatic rotation.
 - `acr_values=mfa` asks for two-factor for one sign-in; tokens say which class it met (`acr`).
 - A machine API for apps to read their own groups and members.
+- `response_mode=form_post`, and token introspection (RFC 7662) for apps with a secret.
+- PKCE is required by default; an administrator can turn it off for an app with a secret.
+- `login_hint` and `prompt=create`.
+- Scheduled backups to a volume and to any number of S3-compatible stores, each with its own schedule and retention.
+- Tested against the OpenID Foundation conformance suite in CI before every release.
 
 ### Groups and apps
 - Groups decide who may sign in to which app and what the app is told. Owner groups manage members;

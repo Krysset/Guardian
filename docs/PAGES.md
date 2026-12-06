@@ -19,6 +19,7 @@ Page ids: **S** sign-in pages, **H** home (`/`), **AC** account area (`/account`
 | S6 Sign out? | Confirm signing out of Guardian and all apps. | U5 | User | 0.1 |
 | S7 Signed out | Confirmation, and a way back. | U5 | Visitor | 0.1 |
 | S8 Already signed in | Who is signed in; go to the account area, or sign out. | U6 | User | 0.1 |
+| S8b Continue as | Someone is signed in but the app expects someone else (`login_hint`) or a new account (`prompt=create`): continue as them, or sign out and sign in (or sign up) as asked. | M11, M12 | User | 1.0 |
 | S9 Error | Broken requests from apps, expired forms and links, unknown pages, server errors. | V4 | Visitor | 0.1 |
 | S10 Forgot password | Ask for a reset link. | V5 | Visitor | 0.3 |
 | S11 Reset password | Set a new password from the link; an account without a password adds a passkey instead (1.0). | V5, U22 | Visitor | 0.3 |
@@ -27,6 +28,7 @@ Page ids: **S** sign-in pages, **H** home (`/`), **AC** account area (`/account`
 | S14 Security key | Waiting for a security key or passkey (needs JavaScript). | V7, V8 | Visitor | 0.5 |
 | S15 Set up two-factor | Required setup: choose a method, scan the QR code or enter the secret, confirm a code. | U4, O4, A24 | User | 0.3 |
 | S16 Recovery codes | Show the 10 codes once and ask for one back. Also reached from AC2. | U4, U11 | User | 0.3 |
+| S17 Returning to the app | The answer to an app that asked for `response_mode=form_post`: posts itself to the app at once; without JavaScript, a Continue button. | M8 | Visitor | 1.0 |
 
 ## Home (`/`)
 
@@ -475,7 +477,7 @@ appear from that release; until then the page is drawn without them.
 - **Danger zone:** disable or enable; delete (Guardian admins; type the name).
 - **For an app admin:** the same page without choosing the app's admins, the machine API, the audit log link
   and delete. Redirect and sign-out redirect URIs, back-channel logout URIs, skipping consent, scopes and
-  "Require two-factor" are shown read-only, with "Only a Guardian administrator can change …" (2026-11-30). Linked groups they do not own show "not yours" and cannot be unlinked; only groups they own can
+  "Require two-factor" (and "Require PKCE", 1.0, M10: apps with a secret only, on by default) are shown read-only, with "Only a Guardian administrator can change …" (2026-11-30). Linked groups they do not own show "not yours" and cannot be unlinked; only groups they own can
   be picked.
 
 **AD9 New app**
@@ -578,6 +580,8 @@ Nothing since 0.4: every page gets its data from `/api/v1`.
 | U21 | AC9, E7, E10 |
 | U22 | AC2, S11, E12, E13 |
 | U23 | AC9, E14 |
+| M11 | S1, S8b |
+| M12 | S2, S8b |
 | O1 | AC5 |
 | O2 | AC6 |
 | O3 | AC6 |

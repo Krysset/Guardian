@@ -70,7 +70,7 @@ and the email's text. It is your processor.
 | Browsers an account signed in from | A year after their last sign-in; not in backups |
 | Audit log | 6 months (`AUDIT_RETENTION`, at least 1 day) |
 | Deletion log | For as long as backups from before an erasure exist; it holds ids only |
-| Backups | As long as you keep them (`backup.keep`, 14 by default for scheduled backups) |
+| Backups | As long as you keep them: `keep` per destination (14 on the volume by default), or the S3 bucket's own rules. A backup in an S3 store is held by that provider, encrypted: name it as a processor where that applies. |
 
 A maintenance job removes expired data every hour, on whichever replica takes its lock.
 

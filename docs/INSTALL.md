@@ -126,7 +126,8 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
   `networkPolicy.metricsFrom` reach `/metrics`, and only Guardian's own pods reach the bundled Postgres.
 - `serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor; set `serviceMonitor.labels` to what your
   Prometheus selects.
-- `backup.enabled` schedules backups (see "Scheduled backups" below).
+- `backup.local` and `backup.s3` schedule backups, to a volume and to S3-compatible stores (see "Scheduled
+  backups" below).
 - The bundled Postgres speaks TLS 1.3 only, and accepts connections from outside its pod only over TLS;
   Guardian checks its certificate and host name (`verify-full`). `database.bundled.tls.mode`:
   - `generate` (default): the chart makes a certificate authority and server certificate (ten years) in the
@@ -246,23 +247,66 @@ keys, since the classic one would undo the protection.
 
 ### Scheduled backups
 
-With `backup.enabled: true` a CronJob takes a backup on `backup.schedule` (default 02:00 every night),
-encrypted to the age public keys in `backup.recipients`, onto a volume (`backup.persistence`, kept when the
-release is uninstalled). Each backup is `guardian-<time>.gbk` with its deletion log `deletions-<time>.log` next
-to it, and only the newest `backup.keep` (default 14) stay. The chart makes the claim once, as a Helm hook, so
-`helm --wait` does not wait for storage that binds only when the first backup runs; with Argo CD, which
-renders with `helm template`, give it `backup.persistence.existingClaim` instead.
+Backups are scheduled per destination, each its own CronJob with its own schedule and retention: a local
+backup on a volume, for a quick restore, and any number of S3-compatible stores off the cluster (your own
+Garage, AWS with a cold storage class, Backblaze B2...). All are encrypted to the same age public keys in
+`backup.recipients` and signed with the keyring. Each backup is `guardian-<time>.gbk` with its deletion log
+`deletions-<time>.log` beside it.
 
 ```yaml
 backup:
-  enabled: true
   recipients: [age1pq1...]               # the public key from age-keygen -y
+  local:
+    enabled: true                        # CronJob guardian-backup
+    schedule: "0 2 * * *"
+    keep: 14
+  s3:
+    - name: garage                       # CronJob guardian-backup-garage
+      schedule: "30 2 * * *"
+      endpoint: https://garage.example:3900
+      region: garage                     # Garage's s3_region
+      bucket: guardian-backups
+      prefix: guardian/
+      pathStyle: true
+      keep: 30
+      credentialsSecret: garage-backup
+    - name: aws-cold                     # CronJob guardian-backup-aws-cold
+      schedule: "0 4 * * 0"              # weekly
+      endpoint: https://s3.eu-north-1.amazonaws.com
+      region: eu-north-1
+      bucket: example-guardian-archive
+      prefix: guardian/
+      storageClass: DEEP_ARCHIVE
+      keep: 0
+      credentialsSecret: aws-backup
 ```
 
-The volume is in the cluster, so it does not survive losing the cluster: copy its files somewhere else as well
-(your storage's snapshots, or a sync job). To take one now: `kubectl -n auth create job backup-now
---from=cronjob/guardian-backup`. `guardian_backup_last_success_timestamp_seconds` tells when the last one
-finished.
+- **Local:** onto a volume (`backup.local.persistence`, kept when the release is uninstalled); the newest
+  `keep` stay. The chart makes the claim once, as a Helm hook, so `helm --wait` does not wait for storage that
+  binds only when the first backup runs; with Argo CD, which renders with `helm template`, give it
+  `persistence.existingClaim` instead. The volume is in the cluster, so it does not survive losing the cluster.
+- **S3:** the backup is written to the pod's temporary space, uploaded with its SHA-256 signed and its MD5
+  checked by the store, and its size checked after; only then is it recorded as taken, and only then are those
+  beyond `keep` removed. The credentials come from the Secret `credentialsSecret`, with the keys
+  `access-key-id` and `secret-access-key`:
+  `kubectl -n auth create secret generic garage-backup --from-literal=access-key-id=... --from-literal=secret-access-key=...`.
+  - Give the key only what it needs on its bucket and prefix: put, get, list, and delete (none with `keep: 0`).
+  - **Garage:** `pathStyle: true`, `region` = its `s3_region` (often `garage`). A certificate from a private
+    CA: put the CA in a Secret as `ca.crt` and name it in `caSecret`.
+  - **AWS:** the regional endpoint, `pathStyle: false`. `storageClass` `GLACIER_IR` restores at once;
+    `GLACIER` and `DEEP_ARCHIVE` cost least but must be restored in AWS (hours) before a download, and charge
+    for deleting objects within 90 or 180 days, so use `keep: 0` with a lifecycle rule that expires them.
+  - **Backblaze B2, Cloudflare R2, Hetzner:** their S3 endpoint and region; `pathStyle: true` is safe for all.
+  - The backups are encrypted and signed, so the store can neither read nor alter them unnoticed. It can delete
+    them: turn on the bucket's versioning or object lock where it offers it (then `keep: 0`, and let the
+    bucket's rules expire them).
+- **Take one now:** `kubectl -n auth create job backup-now --from=cronjob/guardian-backup-garage` (or
+  `guardian-backup` for the local one).
+- **Watch them:** `guardian_backup_last_success_timestamp_seconds{destination="local"|"s3:garage"|...}` tells
+  when each destination last got one (METRICS.md has an alert for each that falls behind its schedule).
+- **In a store:** `guardian backup list --s3` lists them; `guardian backup download --s3 [latest|NAME|deletions]
+  --out FILE` fetches one, or the newest deletion log, to your machine; both read the `BACKUP_S3_*` variables
+  (`NAME`, `ENDPOINT`, `REGION`, `BUCKET`, `PREFIX`, `PATH_STYLE`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`).
 
 ### Taking a backup
 
@@ -322,6 +366,10 @@ needs the same release (until 1.0) and the keyring keys the backup names (the ma
    cat deletions.log plain.gbk | kubectl -n auth exec -i deploy/guardian -- /guardian restore --execute \
      --reason "lost the database" --confirm auth.example.com --apply-deletions - -
    ```
+   From an S3 store, download the backup and the newest deletion log to your machine first
+   (`guardian backup download --s3 latest --out guardian.gbk` and `... deletions --out deletions.log`), then
+   as above. Where the age private key may be (your machine, with the database reachable), `guardian restore
+   --from-s3 latest --apply-deletions s3 --identity-file key.txt` does it in one step.
 4. `kubectl -n auth rollout restart deploy/guardian`, so every replica loads the restored signing keys.
 
 ### After a restore

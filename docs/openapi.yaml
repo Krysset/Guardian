@@ -1650,6 +1650,7 @@ paths:
                 access_rule: { $ref: '#/components/schemas/AccessRule' }
                 group_ids: { type: array, items: { type: string, format: uuid } }
                 require_mfa: { type: boolean, description: Signing in to the app needs two-factor. }
+                require_pkce: { type: boolean, description: 'Default true. false only for an app with a secret: its sign-ins may go without PKCE and rely on the nonce (400 for an app without one).' }
                 signing_alg: { $ref: '#/components/schemas/SigningAlg' }
                 owner_group_id: { type: string, format: uuid, description: "Its members become the app's admins." }
       responses:
@@ -1724,6 +1725,7 @@ paths:
                 scopes: { type: array, items: { type: string }, description: Replaces the allowed scopes; must include openid. }
                 enabled: { type: boolean }
                 require_mfa: { type: boolean }
+                require_pkce: { type: boolean, description: 'false only for an app with a secret (400 otherwise). Only Guardian admins change it.' }
                 signing_alg: { $ref: '#/components/schemas/SigningAlg' }
                 owner_group_id: { type: string, description: 'The group whose members are the app''s admins, or "" for none. Guardian admins only.' }
       responses:
@@ -2470,6 +2472,7 @@ components:
         group_ids: { type: array, items: { type: string, format: uuid } }
         scopes: { type: array, items: { type: string } }
         require_mfa: { type: boolean, description: 'Signing in to the app needs two-factor: Guardian asks for it, or has it set up, before issuing a code.' }
+        require_pkce: { type: boolean, description: 'Sign-ins must use PKCE. Always true for an app without a secret.' }
         signing_alg: { $ref: '#/components/schemas/SigningAlg' }
         owner_group_id: { type: string, format: uuid, description: "The app's owner group: its members are the app's admins." }
         member_details:

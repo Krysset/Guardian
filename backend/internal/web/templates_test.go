@@ -39,7 +39,7 @@ func TestEveryPageRendersAndEscapesUntrustedData(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"login", "signup", "password", "consent", "noaccess", "signout", "signedout", "signedin", "error",
-		"inbox", "result", "forgot", "reset"} {
+		"inbox", "result", "forgot", "reset", "continueas", "formpost"} {
 		if pages[want] == nil {
 			t.Errorf("page %q is missing", want)
 		}

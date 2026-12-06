@@ -39,6 +39,7 @@
 		access_token_ttl_seconds: a.access_token_ttl_seconds,
 		scopes: [...(a.scopes ?? ['openid'])],
 		require_mfa: a.require_mfa ?? false,
+		...(a.client_type === 'public' ? {} : { require_pkce: a.require_pkce ?? true }),
 		signing_alg: a.signing_alg,
 		owner_group_id: a.owner_group_id ?? ''
 	});

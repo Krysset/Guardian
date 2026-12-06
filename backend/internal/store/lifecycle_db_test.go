@@ -1172,16 +1172,23 @@ func TestADatabaseFromAnotherSchemaRevisionIsRefused(t *testing.T) {
 	}
 }
 
-func TestLastBackupTimeComesFromTheAuditLog(t *testing.T) {
+func TestLastBackupTimesComeFromTheAuditLogPerDestination(t *testing.T) {
 	testutil.Reset(t)
-	if got, err := db.LastBackupTime(); err != nil || !got.IsZero() {
+	if got, err := db.LastBackupTimes(); err != nil || len(got) != 0 {
 		t.Fatalf("no backup yet: %v, %v", got, err)
 	}
-	testutil.Exec(t, `INSERT INTO audit_log (event_type, occurred_at) VALUES
-		('backup.created', now() - interval '2 days'), ('backup.created', now() - interval '1 hour'), ('backup.restored', now())`)
-	got, err := db.LastBackupTime()
-	if err != nil || time.Since(got) < 59*time.Minute || time.Since(got) > 61*time.Minute {
-		t.Errorf("last backup = %v (%v), want an hour ago", got, err)
+	testutil.Exec(t, `INSERT INTO audit_log (event_type, occurred_at, metadata) VALUES
+		('backup.created', now() - interval '2 days', '{"destination": "local"}'),
+		('backup.created', now() - interval '1 hour', '{"destination": "local"}'),
+		('backup.created', now() - interval '3 hours', '{"destination": "s3:garage"}'),
+		('backup.created', now() - interval '5 hours', '{}'),
+		('backup.restored', now(), '{"destination": "local"}')`)
+	got, err := db.LastBackupTimes()
+	near := func(d string, ago time.Duration) bool {
+		return time.Since(got[d]) > ago-time.Minute && time.Since(got[d]) < ago+time.Minute
+	}
+	if err != nil || len(got) != 3 || !near("local", time.Hour) || !near("s3:garage", 3*time.Hour) || !near("manual", 5*time.Hour) {
+		t.Errorf("last backups = %v (%v)", got, err)
 	}
 }
 

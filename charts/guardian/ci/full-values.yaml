@@ -42,10 +42,29 @@ serviceMonitor:
   labels:
     release: kube-prometheus-stack
 backup:
-  enabled: true
   recipients:
     - age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
-  keep: 7
+  local:
+    enabled: true
+    keep: 7
+  s3:
+    - name: garage
+      schedule: "30 2 * * *"
+      endpoint: https://garage.example:3900
+      region: garage
+      bucket: guardian-backups
+      prefix: guardian/
+      pathStyle: true
+      keep: 30
+      credentialsSecret: garage-backup
+      caSecret: garage-ca
+    - name: aws-cold
+      schedule: "0 4 * * 0"
+      endpoint: https://s3.eu-north-1.amazonaws.com
+      region: eu-north-1
+      bucket: example-guardian-archive
+      storageClass: DEEP_ARCHIVE
+      credentialsSecret: aws-backup
 httpRoute:
   enabled: true
   parentRefs:

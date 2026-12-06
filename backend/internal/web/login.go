@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -125,6 +126,9 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 		// An app asked for a fresh sign-in (prompt=login or max_age): show the form, with the username.
 		if r.URL.Query().Get("again") == "1" && returnTo != "" {
 			page := Page{ReturnTo: returnTo, Notice: "Sign in again to continue.", Login: sess.Username}
+			if h := loginHint(r); h != "" {
+				page.Login = h
+			}
 			renderLogin(w, r, page, http.StatusOK)
 			return
 		}
@@ -135,7 +139,8 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 		signedInPage(w, r, sess)
 		return
 	}
-	page := Page{ReturnTo: returnTo}
+	// The app's login_hint fills in the username; the page is the same whether or not it names an account.
+	page := Page{ReturnTo: returnTo, Login: loginHint(r)}
 	switch r.URL.Query().Get("reset") {
 	case "done":
 		page.Notice = "Your password was changed, and every session was signed out. Sign in with the new one."
@@ -143,6 +148,16 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 		page.Notice = "Your passkey was added, and every session was signed out. Sign in with it."
 	}
 	renderLogin(w, r, page, http.StatusOK)
+}
+
+// loginHint is the username an app expects (hint, from login_hint), only with a return_to and when short
+// and printable.
+func loginHint(r *http.Request) string {
+	h := strings.TrimSpace(r.URL.Query().Get("hint"))
+	if r.URL.Query().Get("return_to") == "" || len(h) > 254 || strings.ContainsFunc(h, unicode.IsControl) {
+		return ""
+	}
+	return h
 }
 
 // passkeyCookie holds the sign-in page's passkey challenge, so the answer must come from this browser.

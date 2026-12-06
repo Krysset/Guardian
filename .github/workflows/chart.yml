@@ -107,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           helm upgrade guardian charts/guardian -n auth -f ci-install.yaml --wait --timeout 8m \
-            --set backup.enabled=true \
+            --set backup.local.enabled=true \
             --set 'backup.recipients[0]=age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'
           kubectl -n auth create job backup-now --from=cronjob/guardian-backup
           kubectl -n auth wait --for=condition=complete job/backup-now --timeout=5m

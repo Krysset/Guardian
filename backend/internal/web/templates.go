@@ -39,6 +39,16 @@ type Page struct {
 	CSRF     string
 	ReturnTo string // where to continue after this page (only ever an /authorize URL, see httpx.SafeReturnTo)
 
+	// The answer to an app that asked for response_mode=form_post: the page posts these fields to PostTo,
+	// the app's registered redirect URI, at once (or with a button without JavaScript).
+	// Continue as someone (S8b): where going on as them leads, and the label of signing out instead.
+	ContinueTo  string
+	SwitchLabel string
+
+	PostTo     string
+	PostFields []Field
+	AppName    string
+
 	Login       string            // what was typed as the username, kept after an error
 	FieldErrors map[string]string // by input name
 
@@ -250,6 +260,9 @@ func Render(w http.ResponseWriter, status int, name string, data Page) {
 	w.WriteHeader(status)
 	w.Write(buf.Bytes())
 }
+
+// Field is a name and value of a hidden form field.
+type Field struct{ Name, Value string }
 
 // ErrorKind is one of the error pages (S9). They never show technical details.
 type ErrorKind int

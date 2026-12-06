@@ -1,0 +1,8 @@
+{{define "content"}}
+      <h1>Continue as {{.Username}}?</h1>
+      <p class="sub">{{.Notice}} You're signed in as <strong>{{.Username}}</strong>.</p>
+      <div class="buttons-top">
+        <a class="button" href="{{.ContinueTo}}">Continue as {{.Username}}</a>
+        {{template "signout-to-switch" .}}<button class="button alt" type="submit">{{.SwitchLabel}}</button></form>
+      </div>
+{{end}}

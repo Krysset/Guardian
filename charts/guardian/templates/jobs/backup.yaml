@@ -1,7 +1,14 @@
-{{- if .Values.backup.enabled }}
 {{- $b := .Values.backup }}
-{{- $claim := default (printf "%s-backups" (include "guardian.fullname" .)) $b.persistence.existingClaim }}
-{{- if and (not $b.persistence.existingClaim) (not (lookup "v1" "PersistentVolumeClaim" .Release.Namespace $claim)) }}
+{{- $local := $b.local | default dict }}
+{{- $persistence := $local.persistence | default dict }}
+{{- $claim := default (printf "%s-backups" (include "guardian.fullname" .)) $persistence.existingClaim }}
+{{- $names := list }}
+{{- range $b.s3 }}
+{{- if has .name $names }}{{ fail (printf "backup.s3: the name %q is used twice" .name) }}{{ end }}
+{{- $names = append $names .name }}
+{{- end }}
+{{- if $local.enabled }}
+{{- if and (not $persistence.existingClaim) (not (lookup "v1" "PersistentVolumeClaim" .Release.Namespace $claim)) }}
 # Where the scheduled backups go: made once, as a hook, and never deleted by Helm (not on uninstall either).
 # A hook, because many storage classes (kind's, and most clouds') bind a claim only when a pod first uses
 # it: until the first backup it stays Pending, and `helm --wait` (and Flux) would wait for it forever.
@@ -20,104 +27,23 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
-  {{- with $b.persistence.storageClass }}
+  {{- with $persistence.storageClass }}
   storageClassName: {{ . }}
   {{- end }}
   resources:
     requests:
-      storage: {{ $b.persistence.size }}
+      storage: {{ $persistence.size | default "10Gi" }}
 ---
 {{- end }}
-# Scheduled backups: `guardian backup` encrypts to the age public keys in backup.recipients, writes
-# guardian-<time>.gbk with its deletions-<time>.log next to it, and keeps the newest backup.keep of them.
-# Each backup is audited, and guardian_backup_last_success_timestamp_seconds tells when the last one ran.
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: {{ include "guardian.fullname" . }}-backup
-  labels:
-    {{- include "guardian.labels" . | nindent 4 }}
-    app.kubernetes.io/component: backup
-spec:
-  schedule: {{ $b.schedule | quote }}
-  concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 3
-  jobTemplate:
-    spec:
-      backoffLimit: 2
-      activeDeadlineSeconds: 3600
-      template:
-        metadata:
-          labels:
-            {{- include "guardian.labels" . | nindent 12 }}
-            app.kubernetes.io/component: backup
-            {{- include "guardian.databaseClient" . | nindent 12 }}
-        spec:
-          restartPolicy: Never
-          {{- with .Values.imagePullSecrets }}
-          imagePullSecrets:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          automountServiceAccountToken: false
-          securityContext:
-            {{- toYaml .Values.podSecurityContext | nindent 12 }}
-          containers:
-            - name: backup
-              image: {{ include "guardian.image" . | quote }}
-              imagePullPolicy: {{ .Values.image.pullPolicy }}
-              args:
-                - backup
-                - --execute
-                - --reason
-                - scheduled backup
-                {{- range $b.recipients }}
-                - --recipient
-                - {{ . | quote }}
-                {{- end }}
-                - --out-dir
-                - /backups
-                - --keep
-                - {{ $b.keep | quote }}
-                {{- if $b.withoutAudit }}
-                - --without-audit
-                {{- end }}
-              envFrom:
-                - configMapRef:
-                    name: {{ include "guardian.fullname" . }}
-              env:
-                - name: KEY_ENCRYPTION_KEYS_FILE
-                  value: /etc/guardian/keyring/keys
-                - name: DB_MAX_CONNS
-                  value: "2"
-                - name: DB_PASSWORD
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ include "guardian.dbPasswordSecret" . }}
-                      key: {{ .Values.database.passwordKey }}
-              resources:
-                {{- toYaml $b.resources | nindent 16 }}
-              securityContext:
-                {{- toYaml .Values.securityContext | nindent 16 }}
-              volumeMounts:
-                - name: keyring
-                  mountPath: /etc/guardian/keyring
-                  readOnly: true
-                - name: backups
-                  mountPath: /backups
-                {{- include "guardian.dbCAMount" . | indent 16 }}
-          volumes:
-            {{- include "guardian.keyringVolume" . | nindent 12 }}
-            {{- include "guardian.dbCAVolume" . | indent 12 }}
-            - name: backups
-              persistentVolumeClaim:
-                claimName: {{ $claim }}
-          {{- with .Values.nodeSelector }}
-          nodeSelector:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          {{- with .Values.tolerations }}
-          tolerations:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+# The local backup: guardian-<time>.gbk with its deletions-<time>.log on the volume, keeping the newest
+# backup.local.keep. Each backup is audited, and guardian_backup_last_success_timestamp_seconds{destination}
+# tells when the last one of each destination ran.
+{{ include "guardian.backupCronJob" (dict "root" . "name" "backup" "destination" "local" "schedule" $local.schedule
+     "args" (list "--out-dir" "/backups" "--keep" (toString ($local.keep | default 0))) "claim" $claim) }}
+{{- end }}
+{{- range $b.s3 }}
+---
+# Backups to the S3 store "{{ .name }}": uploaded, checked, and the newest {{ .keep | default 0 }} kept (0: all).
+{{ include "guardian.backupCronJob" (dict "root" $ "name" (printf "backup-%s" .name) "destination" (printf "s3:%s" .name)
+     "schedule" .schedule "args" (list "--s3" "--keep" (toString (.keep | default 0))) "s3" .) }}
 {{- end }}

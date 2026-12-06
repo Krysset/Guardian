@@ -46,8 +46,8 @@ func TestDiscoveryDocument(t *testing.T) {
 			t.Errorf("%s = %v, want %s", key, m[key], want)
 		}
 	}
-	if _, present := m["introspection_endpoint"]; present {
-		t.Error("introspection was removed and must not be advertised")
+	if m["introspection_endpoint"] != "https://auth.test/introspect" {
+		t.Errorf("introspection_endpoint = %v", m["introspection_endpoint"])
 	}
 	asStrings := func(key string) []string {
 		var out []string

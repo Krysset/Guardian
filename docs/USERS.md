@@ -215,6 +215,11 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | M5 | An app without a secret revokes its own refresh token with its `client_id` alone. | 1.0 | done |
 | M6 | A browser app without a server calls discovery, the JWKS, `/token`, `/userinfo` and `/revoke` directly (CORS), from an origin among its redirect URIs. | 1.0 | done |
 | M7 | Several servers that share one app each get its back-channel logouts: up to 10 addresses per app, set by Guardian admins. | 1.0 | done |
+| M8 | Get the sign-in answer as a form POST (`response_mode=form_post`), so the code stays out of the browser's history and the app's access logs. | 1.0 | done |
+| M9 | An app with a secret asks whether one of its tokens is still good (introspection, RFC 7662): it answers from live data, as a refresh does, and tells nothing about other apps' tokens. | 1.0 | done |
+| M10 | An app with a secret signs in without PKCE when a Guardian admin allows it (OIDC Core's code flow, with the nonce instead, as RFC 9700 allows); PKCE stays required for every app without a secret and by default. | 1.0 | done |
+| M11 | Send who is expected (`login_hint`): the sign-in page fills in that username or address, the same whether or not it exists; someone else signed in is asked to continue as themselves or sign out first, and a silent request (`prompt=none`) answers `login_required`. | 1.0 | done |
+| M12 | Send someone straight to sign-up (`prompt=create`, OpenID Connect Prompt Create 1.0), coming back to the app after it; someone signed in is asked to continue as themselves or sign out and create an account. | 1.0 | done |
 
 ## Change log
 

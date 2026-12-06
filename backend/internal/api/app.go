@@ -32,9 +32,14 @@ type appSettings struct {
 	AccessTokenTTLSeconds  *int      `json:"access_token_ttl_seconds"` // 15-86400, default 300
 	Scopes                 *[]string `json:"scopes"`                   // defaults to openid, profile, email, groups
 	RequireMFA             *bool     `json:"require_mfa"`              // signing in to the app needs two-factor
+	RequirePKCE            *bool     `json:"require_pkce"`             // default true; false only for an app with a secret
 	SigningAlg             *string   `json:"signing_alg"`              // "RS256" (default) or "ES256"
 	OwnerGroupID           *string   `json:"owner_group_id"`           // its members are the app's admins; "" for none
 }
+
+// pkceRule: an app without a secret cannot prove at the token endpoint that it started the sign-in, other
+// than with PKCE.
+const pkceRule = "require_pkce cannot be turned off for an app without a secret"
 
 // problem says what is wrong with the settings for an app without a secret (public) or with one, or "".
 // A new app (creating) must have a pretty name and a redirect URI.
@@ -114,6 +119,10 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 	if req.AccessRule == "" {
 		req.AccessRule = "groups"
 	}
+	if req.ClientType == "public" && req.RequirePKCE != nil && !*req.RequirePKCE {
+		httpx.Error(w, http.StatusBadRequest, pkceRule)
+		return
+	}
 	if msg := req.problem(req.ClientType == "public", true); msg != "" {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return
@@ -147,6 +156,7 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		BackchannelLogoutURIs: deref(req.BackchannelLogoutURIs), RefreshMode: deref(req.RefreshMode),
 		IsFirstParty: deref(req.IsFirstParty), AccessTokenTTL: deref(req.AccessTokenTTLSeconds), AccessRule: req.AccessRule,
 		GroupIDs: req.GroupIDs, RequireMFA: deref(req.RequireMFA), SigningAlg: deref(req.SigningAlg),
+		RequirePKCE:  req.RequirePKCE == nil || *req.RequirePKCE,
 		OwnerGroupID: deref(req.OwnerGroupID),
 	}, *req.Scopes, secretHash)
 	if err != nil {
@@ -367,6 +377,9 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusBadRequest, msg)
 			return
 		}
+	} else if req.RequirePKCE != nil && !*req.RequirePKCE {
+		httpx.Error(w, http.StatusBadRequest, pkceRule)
+		return
 	}
 	// What the people signing in rely on stays with Guardian admins: where their codes go (redirect and
 	// sign-out addresses; consent is given per app, not per address, so moving them would carry everyone's
@@ -384,6 +397,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 		{req.IsFirstParty != nil && *req.IsFirstParty != current.IsFirstParty, "whether it is first-party"},
 		{req.Scopes != nil && !sameSet(*req.Scopes, current.Scopes), "scopes"},
 		{req.RequireMFA != nil && *req.RequireMFA != current.RequireMFA, "whether it requires two-factor"},
+		{req.RequirePKCE != nil && *req.RequirePKCE != current.RequirePKCE, "whether it requires PKCE"},
 		{req.OwnerGroupID != nil && *req.OwnerGroupID != current.OwnerGroupID, "admins"},
 	}
 	anySensitive := false
@@ -410,6 +424,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 		PostLogoutRedirectURIs: req.PostLogoutRedirectURIs, Scopes: req.Scopes,
 		IsFirstParty: req.IsFirstParty, Enabled: req.Enabled, AccessTokenTTL: req.AccessTokenTTLSeconds,
 		RequireMFA: req.RequireMFA, SigningAlg: req.SigningAlg, OwnerGroupID: req.OwnerGroupID,
+		RequirePKCE: req.RequirePKCE,
 	})
 	if err != nil {
 		appFail(w, err)
@@ -427,6 +442,9 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.RequireMFA != nil {
 		detail["require_mfa"] = *req.RequireMFA
+	}
+	if req.RequirePKCE != nil {
+		detail["require_pkce"] = *req.RequirePKCE
 	}
 	db.Audit("app.updated", httpx.AccountID(r), app.ID, httpx.ClientIP(r), detail)
 	httpx.JSON(w, http.StatusOK, app)

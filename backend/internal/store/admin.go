@@ -280,7 +280,7 @@ func AccountGroups(accountID string) ([]Membership, error) {
 type AppUpdate struct {
 	PrettyName, Description, HomepageURL, SigningAlg, OwnerGroupID, RefreshMode *string
 	RedirectURIs, PostLogoutRedirectURIs, BackchannelLogoutURIs, Scopes         *[]string
-	IsFirstParty, Enabled, RequireMFA                                           *bool
+	IsFirstParty, Enabled, RequireMFA, RequirePKCE                              *bool
 	AccessTokenTTL                                                              *int
 }
 
@@ -309,11 +309,12 @@ func UpdateApp(id string, u AppUpdate) (App, error) {
 			enabled                   = COALESCE($11, enabled),
 			access_token_ttl_seconds  = COALESCE($12, access_token_ttl_seconds),
 			signing_alg               = COALESCE($13, signing_alg),
-			owner_group_id            = CASE WHEN $14::text IS NULL THEN owner_group_id ELSE NULLIF($14, '')::uuid END
+			owner_group_id            = CASE WHEN $14::text IS NULL THEN owner_group_id ELSE NULLIF($14, '')::uuid END,
+			require_pkce              = COALESCE($15, require_pkce)
 		 WHERE id = $1`,
 		id, u.PrettyName, u.Description, u.HomepageURL, u.BackchannelLogoutURIs, u.RefreshMode,
 		u.RedirectURIs, u.PostLogoutRedirectURIs, u.IsFirstParty, u.RequireMFA, u.Enabled, u.AccessTokenTTL,
-		u.SigningAlg, u.OwnerGroupID)
+		u.SigningAlg, u.OwnerGroupID, u.RequirePKCE)
 	if err != nil {
 		return App{}, err
 	}

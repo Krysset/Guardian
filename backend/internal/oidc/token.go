@@ -120,7 +120,13 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			refuse(w, app.Name, grant, "bad_code", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
 			return
 		}
-		if !verifyPKCE(r.PostFormValue("code_verifier"), ac.CodeChallenge) {
+		// A code from a sign-in without PKCE (an app that may go without) is refused with a verifier: someone
+		// is replaying it into a sign-in that used PKCE (RFC 9700 4.8.2).
+		if ac.CodeChallenge == "" && r.PostFormValue("code_verifier") != "" {
+			refuse(w, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "The sign-in did not use PKCE")
+			return
+		}
+		if ac.CodeChallenge != "" && !verifyPKCE(r.PostFormValue("code_verifier"), ac.CodeChallenge) {
 			refuse(w, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 			return
 		}

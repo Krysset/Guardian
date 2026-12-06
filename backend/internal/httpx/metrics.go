@@ -62,16 +62,7 @@ func CountRefused(endpoint string) {
 // key signs (SIGNING_KEY_LIFETIME).
 func RegisterDBMetrics(keyLifetime time.Duration) {
 	prometheus.MustRegister(collectors.NewDBStatsCollector(db.GetDatabaseConnection(), "guardian"))
-	prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-		Namespace: "guardian", Name: "backup_last_success_timestamp_seconds",
-		Help: "When the last backup was written (Unix time), from the audit log; 0 if there is none. " + sameOnEveryReplica,
-	}, func() float64 {
-		t, err := db.LastBackupTime()
-		if err != nil || t.IsZero() {
-			return 0
-		}
-		return float64(t.Unix())
-	}))
+	prometheus.MustRegister(backupCollector{})
 	prometheus.MustRegister(&stateCollector{keyLifetime: keyLifetime})
 }
 
@@ -200,4 +191,25 @@ func metricMethod(m string) string {
 		return m
 	}
 	return "other"
+}
+
+// backupCollector reports when the last backup was stored at each destination (local, s3:<name>, manual),
+// from the audit log at each scrape: one series per destination that has had a backup.
+type backupCollector struct{}
+
+var backupDesc = prometheus.NewDesc("guardian_backup_last_success_timestamp_seconds",
+	"When the last backup was stored (Unix time), per destination: local (the volume), s3:<name> (an S3 store, "+
+		"once uploaded and checked) or manual; from the audit log. "+sameOnEveryReplica, []string{"destination"}, nil)
+
+func (backupCollector) Describe(ch chan<- *prometheus.Desc) { ch <- backupDesc }
+
+func (backupCollector) Collect(ch chan<- prometheus.Metric) {
+	times, err := db.LastBackupTimes()
+	if err != nil {
+		slog.Warn("failed to read the last backups for /metrics", "error", err)
+		return
+	}
+	for dest, t := range times {
+		ch <- prometheus.MustNewConstMetric(backupDesc, prometheus.GaugeValue, float64(t.Unix()), dest)
+	}
 }

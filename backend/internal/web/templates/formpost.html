@@ -1,0 +1,8 @@
+{{define "content"}}
+      <h1>Returning to {{if .AppName}}{{.AppName}}{{else}}the app{{end}}</h1>
+      <p class="sub">If nothing happens, continue below.</p>
+      <form method="post" action="{{.PostTo}}" data-autosubmit>
+        {{range .PostFields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+        {{end}}<div class="buttons-top"><button class="button" type="submit">Continue</button></div>
+      </form>
+{{end}}

@@ -451,22 +451,19 @@ func TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens(t *testing.T) 
 		t.Errorf("another app's secret: %d", status)
 	}
 
-	// introspection is gone, and the internal endpoints are not on the public listener
-	for _, path := range []string{"/introspect", "/metrics", "/healthz", "/readyz"} {
+	// the internal endpoints are not on the public listener, nor introspection (an app's own, M9) on the
+	// internal one
+	for _, path := range []string{"/metrics", "/healthz", "/readyz"} {
 		r := br.get(path)
 		if r.StatusCode != http.StatusNotFound && r.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("public listener answers %s with %d", path, r.StatusCode)
 		}
 		drain(r)
 	}
-	for _, srv := range []string{pubSrv.URL, intSrv.URL} {
-		resp, err := http.Post(srv+"/introspect", "application/x-www-form-urlencoded", strings.NewReader("token="+tokA.Access))
-		if err != nil || resp.StatusCode != http.StatusNotFound {
-			t.Errorf("POST /introspect on %s must be 404", srv)
-		}
-		if resp != nil {
-			drain(resp)
-		}
+	if resp, err := http.Post(intSrv.URL+"/introspect", "application/x-www-form-urlencoded", strings.NewReader("token="+tokA.Access)); err != nil || resp.StatusCode != http.StatusNotFound {
+		t.Error("POST /introspect on the internal listener must be 404")
+	} else {
+		drain(resp)
 	}
 }
 

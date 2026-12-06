@@ -158,18 +158,49 @@
     "backup": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" },
-        "schedule": { "type": "string", "minLength": 9 },
         "recipients": { "type": "array", "items": { "type": "string", "pattern": "^age1[0-9a-z]{20,}$" } },
-        "keep": { "type": "integer", "minimum": 0 },
         "withoutAudit": { "type": "boolean" },
-        "persistence": {
+        "local": {
           "type": "object",
-          "properties": { "existingClaim": { "type": "string" }, "size": { "type": "string" }, "storageClass": { "type": "string" } }
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "schedule": { "type": "string", "minLength": 9 },
+            "keep": { "type": "integer", "minimum": 0 },
+            "persistence": {
+              "type": "object",
+              "properties": { "existingClaim": { "type": "string" }, "size": { "type": "string" }, "storageClass": { "type": "string" } }
+            }
+          }
+        },
+        "s3": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "schedule", "endpoint", "bucket", "credentialsSecret"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$", "description": "Lowercase letters, digits and dashes, at most 20: names the CronJob and labels the metric." },
+              "schedule": { "type": "string", "minLength": 9 },
+              "endpoint": { "type": "string", "pattern": "^https?://[^/]+/?$" },
+              "region": { "type": "string" },
+              "bucket": { "type": "string", "minLength": 1 },
+              "prefix": { "type": "string" },
+              "pathStyle": { "type": "boolean" },
+              "storageClass": { "type": "string" },
+              "keep": { "type": "integer", "minimum": 0 },
+              "credentialsSecret": { "type": "string", "minLength": 1 },
+              "caSecret": { "type": "string" }
+            }
+          }
         }
       },
-      "if": { "properties": { "enabled": { "const": true } } },
-      "then": { "properties": { "recipients": { "minItems": 1, "description": "The age public keys to encrypt to. Required when backups are enabled." } } }
+      "if": {
+        "anyOf": [
+          { "required": ["local"], "properties": { "local": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } } },
+          { "required": ["s3"], "properties": { "s3": { "minItems": 1 } } }
+        ]
+      },
+      "then": { "properties": { "recipients": { "minItems": 1, "description": "The age public keys to encrypt to. Required when any backup is on." } } }
     },
     "httpRoute": {
       "type": "object",

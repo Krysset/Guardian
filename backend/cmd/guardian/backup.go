@@ -13,6 +13,7 @@ import (
 
 	"guardian/internal/backup"
 	"guardian/internal/config"
+	"guardian/internal/s3"
 	db "guardian/internal/store"
 )
 
@@ -21,14 +22,18 @@ import (
 
 const backupUsage = `usage:
   guardian backup [--execute --reason TEXT] (--recipient KEY ... | --recipients-file FILE) [--without-audit]
-                  [--out FILE | --out-dir DIR [--keep N]]
+                  [--out FILE | --out-dir DIR [--keep N] | --s3 [--keep N]]
+  guardian backup list --s3
+  guardian backup download --s3 [--out FILE] [latest|NAME|deletions]
   guardian backup verify [--identity-file FILE] [FILE|-]
   guardian backup decrypt --identity-file FILE [--out FILE] [FILE|-]
   guardian restore [--execute --reason TEXT --confirm HOST] [--identity-file FILE] [--allow-other-issuer] [--allow-unsigned]
-                   [--apply-deletions FILE|-] [FILE|-]
+                   [--apply-deletions FILE|-|s3] [FILE|- | --from-s3 NAME|latest]
   guardian deletions export [--out FILE]
 
-Without --execute, backup and restore only show what they would do. See docs/INSTALL.md, "Backup and restore".`
+Without --execute, backup and restore only show what they would do. --s3 and --from-s3 use the S3 store in
+BACKUP_S3_NAME, _ENDPOINT, _REGION, _BUCKET, _PREFIX, _PATH_STYLE, _STORAGE_CLASS, _ACCESS_KEY_ID and
+_SECRET_ACCESS_KEY. See docs/INSTALL.md, "Backup and restore".`
 
 type listFlag []string
 
@@ -44,6 +49,7 @@ type backupFlags struct {
 	identityFile, deletionsFile string
 	recipients                  listFlag
 	keep                        int
+	s3, fromS3                  string    // --s3 (as "on"), --from-s3 NAME
 	identities                  io.Reader // read from identityFile
 	in                          io.Reader // the file named on the command line, or stdin
 	fileNamed                   bool      // a file other than - was named
@@ -53,7 +59,7 @@ type backupFlags struct {
 func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
 	c := cli{stderr, backupUsage}
 	command, args := args[0], args[1:]
-	if command == "backup" && len(args) > 0 && (args[0] == "verify" || args[0] == "decrypt") {
+	if command == "backup" && len(args) > 0 && (args[0] == "verify" || args[0] == "decrypt" || args[0] == "list" || args[0] == "download") {
 		command, args = "backup "+args[0], args[1:]
 	}
 	if command == "deletions" {
@@ -73,6 +79,12 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 		fs.StringVar(&f.out, "out", "", "")
 		fs.StringVar(&f.outDir, "out-dir", "", "")
 		fs.IntVar(&f.keep, "keep", 0, "")
+		fs.BoolFunc("s3", "", func(string) error { f.s3 = "on"; return nil })
+	case "backup list":
+		fs.BoolFunc("s3", "", func(string) error { f.s3 = "on"; return nil })
+	case "backup download":
+		fs.BoolFunc("s3", "", func(string) error { f.s3 = "on"; return nil })
+		fs.StringVar(&f.out, "out", "", "")
 	case "backup verify":
 		fs.StringVar(&f.identityFile, "identity-file", "", "")
 	case "backup decrypt":
@@ -84,6 +96,7 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 		fs.BoolVar(&f.otherIssuer, "allow-other-issuer", false, "")
 		fs.BoolVar(&f.unsigned, "allow-unsigned", false, "")
 		fs.StringVar(&f.deletionsFile, "apply-deletions", "", "")
+		fs.StringVar(&f.fromS3, "from-s3", "", "")
 	case "deletions export":
 		fs.StringVar(&f.out, "out", "", "")
 	}
@@ -94,11 +107,32 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 	if f.outDir != "" && (f.out != "" || !f.execute) {
 		return c.usage("--out-dir needs --execute, and not --out")
 	}
-	if f.keep < 0 || (f.keep > 0 && f.outDir == "") {
-		return c.usage("--keep needs --out-dir and a number of backups to keep")
+	if f.s3 != "" && command == "backup" && (f.out != "" || f.outDir != "" || !f.execute) {
+		return c.usage("--s3 needs --execute, and not --out or --out-dir")
 	}
-	wantsFile := command != "backup" && command != "deletions export"
+	if f.keep < 0 || (f.keep > 0 && f.outDir == "" && f.s3 == "") {
+		return c.usage("--keep needs --out-dir or --s3 and a number of backups to keep")
+	}
+	if (command == "backup list" || command == "backup download") && f.s3 == "" {
+		return c.usage(command + " works on an S3 store: --s3")
+	}
+	wantsFile := command != "backup" && command != "deletions export" && command != "backup list" && command != "backup download" && f.fromS3 == ""
+	if command == "backup download" {
+		if len(rest) > 1 {
+			return c.usage("unexpected arguments: " + strings.Join(rest[1:], " "))
+		}
+		f.fromS3 = "latest"
+		if len(rest) == 1 {
+			f.fromS3, rest = rest[0], nil
+		}
+	}
+	if f.deletionsFile == "s3" && f.fromS3 == "" {
+		return c.usage("--apply-deletions s3 takes the newest deletion log from the store of --from-s3")
+	}
 	if (!wantsFile && len(rest) > 0) || len(rest) > 1 {
+		if f.fromS3 != "" {
+			return c.usage("--from-s3 restores from the store: no file as well")
+		}
 		return c.usage("unexpected arguments: " + strings.Join(rest, " "))
 	}
 	if f.identityFile != "" {
@@ -118,8 +152,26 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 		f.in, f.fileNamed = file, true
 	}
 
-	// verify and decrypt run on the operator's machine: no configuration, no database.
+	var store *s3.Client
+	if f.s3 != "" || f.fromS3 != "" {
+		cfg, err := s3.ConfigFromEnv()
+		if err != nil {
+			return c.fail(err)
+		}
+		if store, err = s3.New(cfg); err != nil {
+			return c.fail(err)
+		}
+		if store.Insecure() {
+			fmt.Fprintf(stderr, "Warning: %s is reached without TLS. The backups are encrypted and signed, but the network can see and drop them.\n", store.Describe())
+		}
+	}
+
+	// verify, decrypt and list run on the operator's machine: no configuration, no database.
 	switch command {
+	case "backup list":
+		return listS3(c, store, stdout)
+	case "backup download":
+		return downloadS3(c, store, f, stdout)
 	case "backup verify":
 		if _, err := backup.Verify(f.in, f.identities, stderr); err != nil {
 			return c.fail(err)
@@ -152,7 +204,13 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 	case "deletions export":
 		return exportDeletions(c, conn, f.out, stdout)
 	case "restore":
+		if store != nil {
+			return restoreFromS3(c, conn, opt, f, store)
+		}
 		return restore(c, conn, opt, f, stdin)
+	}
+	if store != nil {
+		return backupToS3(c, conn, opt, f, store)
 	}
 	return runBackup(c, conn, opt, f, stdout)
 }
@@ -207,13 +265,9 @@ func restore(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdin io.Re
 // runBackup writes an encrypted backup (backup). With --out-dir, as the chart's scheduled backup does, its
 // deletion log goes next to it and backups beyond --keep are removed.
 func runBackup(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdout io.Writer) int {
-	list := strings.Join(f.recipients, "\n")
-	if f.recipientsFile != "" {
-		b, err := os.ReadFile(f.recipientsFile)
-		if err != nil {
-			return c.fail(err)
-		}
-		list += "\n" + string(b)
+	list, err := recipientList(f)
+	if err != nil {
+		return c.fail(err)
 	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	out := f.out
@@ -228,7 +282,12 @@ func runBackup(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdout io
 			return c.fail(err)
 		}
 	}
-	if err := finish(backup.Backup(ctx, conn, backup.BackupOptions{Options: opt, Recipients: list, WithAudit: !f.withoutAudit}, w, c.stderr)); err != nil {
+	destination := "manual"
+	if f.outDir != "" {
+		destination = "local"
+	}
+	if err := finish(backup.Backup(ctx, conn, backup.BackupOptions{Options: opt, Recipients: list, WithAudit: !f.withoutAudit,
+		Destination: destination}, w, c.stderr)); err != nil {
 		return c.fail(err)
 	}
 	if f.outDir == "" {
@@ -251,6 +310,19 @@ func runBackup(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdout io
 		return c.fail(err)
 	}
 	return 0
+}
+
+// recipientList is the --recipient keys and the --recipients-file, one per line.
+func recipientList(f backupFlags) (string, error) {
+	list := strings.Join(f.recipients, "\n")
+	if f.recipientsFile != "" {
+		b, err := os.ReadFile(f.recipientsFile)
+		if err != nil {
+			return "", err
+		}
+		list += "\n" + string(b)
+	}
+	return list, nil
 }
 
 // pruneBackups keeps the newest keep backups in dir (guardian-<time>.gbk, with their deletions-<time>.log)

@@ -31,6 +31,12 @@ type BackupOptions struct {
 	// Recipients are age public keys, one per line; blank lines and # comments are ignored.
 	Recipients string
 	WithAudit  bool
+	// Destination names where the backup goes, for the audit entry and the metric of the last backup per
+	// destination: "local" (a volume), "s3:<name>", or "manual" (a file or stdout).
+	Destination string
+	// Stored, when set, runs once the backup is written and before it is recorded: an upload, say. If it
+	// fails, the backup is not recorded as taken.
+	Stored func() error
 }
 
 // RestoreOptions configure `guardian restore`.
@@ -135,9 +141,18 @@ func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.W
 	snap.Close()
 
 	size, sum := w.Sum()
+	if opt.Stored != nil {
+		if err := opt.Stored(); err != nil {
+			return err
+		}
+	}
+	destination := opt.Destination
+	if destination == "" {
+		destination = "manual"
+	}
 	if err := audit(ctx, db, "backup.created", map[string]any{
 		"reason": opt.Reason, "created_at": m.CreatedAt, "size": size, "sha256": sum, "recipients": recipients,
-		"audit_log_included": opt.WithAudit, "tables": countMap(m.Tables),
+		"audit_log_included": opt.WithAudit, "tables": countMap(m.Tables), "destination": destination,
 	}); err != nil {
 		return fmt.Errorf("the backup was written, but recording it in the audit log failed: %w", err)
 	}

@@ -1617,6 +1617,8 @@ export interface components {
             scopes?: string[];
             /** @description Signing in to the app needs two-factor: Guardian asks for it, or has it set up, before issuing a code. */
             require_mfa?: boolean;
+            /** @description Sign-ins must use PKCE. Always true for an app without a secret. */
+            require_pkce?: boolean;
             signing_alg: components["schemas"]["SigningAlg"];
             /**
              * Format: uuid
@@ -3818,6 +3820,8 @@ export interface operations {
                     group_ids?: string[];
                     /** @description Signing in to the app needs two-factor. */
                     require_mfa?: boolean;
+                    /** @description Default true. false only for an app with a secret: its sign-ins may go without PKCE and rely on the nonce (400 for an app without one). */
+                    require_pkce?: boolean;
                     signing_alg?: components["schemas"]["SigningAlg"];
                     /**
                      * Format: uuid
@@ -3931,6 +3935,8 @@ export interface operations {
                     scopes?: string[];
                     enabled?: boolean;
                     require_mfa?: boolean;
+                    /** @description false only for an app with a secret (400 otherwise). Only Guardian admins change it. */
+                    require_pkce?: boolean;
                     signing_alg?: components["schemas"]["SigningAlg"];
                     /** @description The group whose members are the app's admins, or "" for none. Guardian admins only. */
                     owner_group_id?: string;

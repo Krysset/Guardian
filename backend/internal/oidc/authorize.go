@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"guardian/internal/auth"
 	"guardian/internal/httpx"
@@ -30,6 +32,13 @@ type authRequest struct {
 	MaxAge      int // -1 when absent
 	Scopes      []string
 	ACRValues   []string // what the app asked for this sign-in; "mfa" makes it need two-factor
+	// ResponseMode is how the answer goes back: query (the default) or form_post (a page that posts it, so the
+	// code stays out of the browser's history and the app's access logs).
+	ResponseMode string
+	// LoginHint is the username or email address the app expects (login_hint, OIDC Core 3.1.2.1): it fills
+	// in the sign-in page, and a session of someone else asks first. "" without one, or for one that is too
+	// long or holds control characters (ignored, as a hint may be).
+	LoginHint string
 	// HintSub is the sub of a valid id_token_hint ("" without one): a silent request (prompt=none) for
 	// another user than the browser's session answers login_required.
 	HintSub string
@@ -61,6 +70,16 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	fail := func(code, desc string) (*authRequest, *authError) {
 		return req, &authError{code, desc, true}
 	}
+	// First, so that the errors below go back the way the app asked.
+	switch m := q.Get("response_mode"); m {
+	case "", "query":
+		req.ResponseMode = "query"
+	case "form_post":
+		req.ResponseMode = "form_post"
+	default:
+		req.ResponseMode = "query"
+		return fail("invalid_request", "response_mode must be query or form_post")
+	}
 
 	// state comes back to the app and nonce is stored with the code and put into the ID token: neither needs
 	// to be long, and unbounded they would let anyone fill the database with codes of a megabyte each.
@@ -85,11 +104,11 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	if q.Get("request_uri") != "" {
 		return fail("request_uri_not_supported", "request_uri is not supported")
 	}
-	if m := q.Get("response_mode"); m != "" && m != "query" {
-		return fail("invalid_request", "Only response_mode=query is supported")
-	}
 	if slices.Contains(req.Prompts, "none") && len(req.Prompts) > 1 {
 		return fail("invalid_request", "prompt=none cannot be combined with other values")
+	}
+	if h := strings.TrimSpace(q.Get("login_hint")); len(h) <= 254 && !strings.ContainsFunc(h, unicode.IsControl) {
+		req.LoginHint = h
 	}
 	// A hint that cannot be checked (another issuer, a retired key) is ignored, as OIDC allows.
 	if claims, ok := parseIDTokenHint(q.Get("id_token_hint")); ok {
@@ -104,8 +123,12 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 			return fail("invalid_scope", "Scope not allowed for this application: "+sc)
 		}
 	}
-	// PKCE is required of every app.
+	// PKCE is required of every app unless an administrator turned it off for an app with a secret, which
+	// then relies on the ID token's nonce (RFC 9700 2.1.1). Sent anyway, it is checked as usual.
 	if req.Challenge == "" {
+		if !app.RequirePKCE && q.Get("code_challenge_method") == "" {
+			return req, nil
+		}
 		return fail("invalid_request", "PKCE is required: send code_challenge and code_challenge_method=S256")
 	}
 	if q.Get("code_challenge_method") != "S256" || len(req.Challenge) != 43 {
@@ -124,21 +147,40 @@ func authorizePost(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/authorize?"+r.PostForm.Encode(), http.StatusSeeOther)
 }
 
-func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, desc string) {
-	u, err := url.Parse(redirectURI)
+func redirectWithError(w http.ResponseWriter, r *http.Request, req *authRequest, code, desc string) {
+	params := url.Values{"error": {code}}
+	if desc != "" {
+		params.Set("error_description", desc)
+	}
+	answerApp(w, r, req, params)
+}
+
+// answerApp sends the answer to an authorization request (a code, or an error) to the app's redirect URI,
+// with state and iss (RFC 9207): in its query, or for response_mode=form_post as a page that posts them.
+func answerApp(w http.ResponseWriter, r *http.Request, req *authRequest, params url.Values) {
+	if req.State != "" {
+		params.Set("state", req.State)
+	}
+	params.Set("iss", httpx.Issuer)
+	w.Header().Set("Cache-Control", "no-store")
+	if req.ResponseMode == "form_post" {
+		fields := make([]web.Field, 0, len(params))
+		for _, k := range slices.Sorted(maps.Keys(params)) {
+			fields = append(fields, web.Field{Name: k, Value: params.Get(k)})
+		}
+		web.Render(w, http.StatusOK, "formpost", web.Page{Title: "Returning to " + req.App.Name,
+			PostTo: req.RedirectURI, PostFields: fields, AppName: req.App.Name})
+		return
+	}
+	u, err := url.Parse(req.RedirectURI)
 	if err != nil {
 		web.Error(w, web.BrokenLink)
 		return
 	}
 	q := u.Query()
-	q.Set("error", code)
-	if desc != "" {
-		q.Set("error_description", desc)
+	for k := range params {
+		q.Set(k, params.Get(k))
 	}
-	if state != "" {
-		q.Set("state", state)
-	}
-	q.Set("iss", httpx.Issuer)
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
@@ -148,7 +190,7 @@ func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, stat
 // so it is logged for whoever runs the app.
 func refuseAuthRequest(w http.ResponseWriter, r *http.Request, req *authRequest, aerr *authError) {
 	if aerr.Redirect {
-		redirectWithError(w, r, req.RedirectURI, req.State, aerr.Code, aerr.Description)
+		redirectWithError(w, r, req, aerr.Code, aerr.Description)
 		return
 	}
 	clientID := r.FormValue("client_id") // what the request sent, so possibly anything: cut short
@@ -269,7 +311,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	silent := slices.Contains(req.Prompts, "none")
 	refuseSilently := func(code, desc string) bool {
 		if silent {
-			redirectWithError(w, r, req.RedirectURI, req.State, code, desc)
+			redirectWithError(w, r, req, code, desc)
 		}
 		return silent
 	}
@@ -287,6 +329,31 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	if loggedIn && req.HintSub != "" && req.HintSub != sess.AccountID && refuseSilently("login_required", "") {
 		return
 	}
+	// The app expects someone else (login_hint), or wants a new account (prompt=create, OpenID Connect Prompt
+	// Create 1.0) while someone is signed in: ask whether to go on as them or sign out first.
+	if loggedIn && !forceLogin {
+		create := slices.Contains(req.Prompts, "create")
+		other := req.LoginHint != "" && !hintMatches(sess, req.LoginHint)
+		if other && refuseSilently("login_required", "") {
+			return
+		}
+		if other || create {
+			continueAs(w, r, req, sess, create)
+			return
+		}
+	}
+	// A new account: the sign-up page, then on with the same request (without prompt=create, so it does not
+	// ask again).
+	if !loggedIn && slices.Contains(req.Prompts, "create") {
+		q := r.URL.Query()
+		if rest := without(req.Prompts, "create"); len(rest) > 0 {
+			q.Set("prompt", strings.Join(rest, " "))
+		} else {
+			q.Del("prompt")
+		}
+		http.Redirect(w, r, "/signup?return_to="+url.QueryEscape("/authorize?"+q.Encode()), http.StatusFound)
+		return
+	}
 	if !loggedIn || forceLogin {
 		if refuseSilently("login_required", "") {
 			return
@@ -297,6 +364,9 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		target := "/login?return_to=" + url.QueryEscape("/authorize?"+q.Encode())
 		if loggedIn {
 			target += "&again=1" // the sign-in page shows its form even though a session exists
+		}
+		if req.LoginHint != "" {
+			target += "&hint=" + url.QueryEscape(req.LoginHint)
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 		return
@@ -325,7 +395,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	// Nobody else gets a code, so the app never has to notice and refuse them itself.
 	allowed, err := db.AccountMayUseApp(sess.AccountID, req.App)
 	if err != nil {
-		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
+		redirectWithError(w, r, req, "server_error", "")
 		return
 	}
 	if !allowed {
@@ -358,7 +428,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	if !req.App.IsFirstParty {
 		granted, err := db.GetConsent(sess.AccountID, req.App.ID)
 		if err != nil {
-			redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
+			redirectWithError(w, r, req, "server_error", "")
 			return
 		}
 		needConsent = !subset(req.Scopes, granted) || slices.Contains(req.Prompts, "consent")
@@ -396,7 +466,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 
 	code, err := auth.RandomToken(32)
 	if err != nil {
-		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
+		redirectWithError(w, r, req, "server_error", "")
 		return
 	}
 	err = db.SaveAuthCode(auth.HashToken(code), db.AuthCode{
@@ -405,21 +475,12 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	}, 60*time.Second)
 	if err != nil {
 		slog.Error("failed to save the authorization code", "error", err)
-		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
+		redirectWithError(w, r, req, "server_error", "")
 		return
 	}
 
 	appSignins.WithLabelValues(req.App.Name).Inc()
-	u, _ := url.Parse(req.RedirectURI)
-	q := u.Query()
-	q.Set("code", code)
-	if req.State != "" {
-		q.Set("state", req.State)
-	}
-	q.Set("iss", httpx.Issuer)
-	u.RawQuery = q.Encode()
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	answerApp(w, r, req, url.Values{"code": {code}})
 }
 
 func consentSubmit(w http.ResponseWriter, r *http.Request) {
@@ -443,12 +504,12 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.PostFormValue("decision") != "allow" {
-		redirectWithError(w, r, req.RedirectURI, req.State, "access_denied", "The user denied the request")
+		redirectWithError(w, r, req, "access_denied", "The user denied the request")
 		return
 	}
 	existing, _ := db.GetConsent(sess.AccountID, req.App.ID)
 	if err := db.SaveConsent(sess.AccountID, req.App.ID, union(existing, req.Scopes)); err != nil {
-		redirectWithError(w, r, req.RedirectURI, req.State, "server_error", "")
+		redirectWithError(w, r, req, "server_error", "")
 		return
 	}
 	// Audited when the consent grows, not each time the same one is given again.
@@ -467,4 +528,37 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 		q.Set(confirmParam, sealConfirmation(sess.ID, req))
 	}
 	http.Redirect(w, r, "/authorize?"+q.Encode(), http.StatusSeeOther)
+}
+
+// hintMatches reports whether a login_hint names the signed-in account: its username or its email
+// address, in any case.
+func hintMatches(sess db.Session, hint string) bool {
+	if strings.EqualFold(hint, sess.Username) {
+		return true
+	}
+	acct, err := db.GetAccount(sess.AccountID)
+	return err == nil && acct.Email != "" && strings.EqualFold(hint, acct.Email)
+}
+
+// continueAs asks someone signed in whether to go on to the app as themselves or to sign out first: the
+// app expects another account (login_hint), or a new one (prompt=create). Going on drops the hint and
+// prompt=create; signing out comes back to the request as it is.
+func continueAs(w http.ResponseWriter, r *http.Request, req *authRequest, sess db.Session, create bool) {
+	q := r.URL.Query()
+	q.Del("login_hint")
+	if rest := without(req.Prompts, "create"); len(rest) > 0 {
+		q.Set("prompt", strings.Join(rest, " "))
+	} else {
+		q.Del("prompt")
+	}
+	page := web.Page{Title: "Continue as " + sess.Username + "?", App: req.App, Username: sess.Username,
+		CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + r.URL.RawQuery, ContinueTo: "/authorize?" + q.Encode()}
+	if create {
+		page.Notice = req.App.PrettyName + " asked to create a new account."
+		page.SwitchLabel = "Sign out and create an account"
+	} else {
+		page.Notice = req.App.PrettyName + " asked for " + req.LoginHint + "."
+		page.SwitchLabel = "Sign out and sign in as " + req.LoginHint
+	}
+	web.Render(w, http.StatusOK, "continueas", page)
 }

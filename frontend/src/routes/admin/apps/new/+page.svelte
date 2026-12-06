@@ -28,6 +28,7 @@
 		access_token_ttl_seconds: 300,
 		scopes: ['openid', 'profile', 'email', 'groups'],
 		require_mfa: false,
+		require_pkce: true,
 		signing_alg: 'RS256'
 	});
 	let errors = $state<{ name?: string; display?: string; redirects?: string; form?: string }>({});
@@ -67,6 +68,7 @@
 					access_token_ttl_seconds: settings.access_token_ttl_seconds,
 					scopes: settings.scopes,
 					require_mfa: settings.require_mfa,
+					...(type === 'public' ? {} : { require_pkce: settings.require_pkce }),
 					signing_alg: settings.signing_alg
 				}
 			});

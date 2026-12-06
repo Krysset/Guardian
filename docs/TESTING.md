@@ -34,6 +34,29 @@ The management UI (`frontend/`) has no automated tests in the repository (the ow
 checked in a real browser (Playwright, at desktop and phone width) before it is handed over. Its requirements
 count as covered by the API and end-to-end tests of the same behaviour.
 
+### The OpenID Foundation conformance suite
+
+`.github/workflows/conformance.yml` runs the suite (`SUITE_TAG`, pinned) against a Guardian built from the
+commit, with the plans a certification would use: OIDC Basic, Config and Form Post Basic (discovery, static
+clients), RP-initiated logout and back-channel logout. It runs on every release tag (the release waits for
+it), on Mondays on main, and by hand from the Actions tab; the results are kept as the run's artifact.
+
+- The suite's own images run beside Guardian in one Compose project (`conformance/docker-compose.yml`), with
+  Guardian at `https://guardian.test` behind a TLS proxy. `conformance/certs.sh` makes a throwaway authority
+  that signs Guardian's certificate and one for the suite's address, which Guardian trusts so its
+  back-channel logouts reach the suite.
+- `backend/tools/conformance` makes the test account and two apps with secrets (without PKCE, which the
+  suite's OIDC plans never send, M10), and writes the suite's configuration: the client secrets, and the
+  browser steps that fill Guardian's sign-in page, confirm its sign-out page, and capture the pages the
+  suite asks to see (the broken-link page, the sign-in page again for `prompt=login` and `max_age`).
+- `conformance/expected-failures.json` and `expected-skips.json` list what is accepted, each with its reason.
+  The run fails on anything else, and also on an entry that no longer happens, so the lists stay current.
+  `--verbose` prints a ready entry for each new failure; add one only with a reason that holds for a
+  certification too.
+
+Locally: the same commands as the workflow, with Docker; the suite's page is then at
+`https://localhost.emobix.co.uk:8443/` (that name points at 127.0.0.1).
+
 ## Layers
 
 | Layer | Where | Needs DB | What it proves |
@@ -125,19 +148,24 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A23 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone`, `TestE2ETheLastAdministratorIsProtected` |
 | A28 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone` |
 | P1 | done | `TestMigrateSurvivesConcurrentStartups`, `TestMigrationsAreRecordedAndRunOnce` |
-| P2 | done | `TestARestoreRefusesABackupNotSignedByTheKeyring`, `TestBackupCommandLine`, `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupToAPostQuantumKey`, `TestBackupWithoutAuditLogAndDryRun`, `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestRestoreAppliesANewerDeletionLog` |
+| P2 | done | `TestARestoreRefusesABackupNotSignedByTheKeyring`, `TestBackupCommandLine`, `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupToAPostQuantumKey`, `TestBackupToAnS3Store`, `TestBackupWithoutAuditLogAndDryRun`, `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestRestoreAppliesANewerDeletionLog` |
 | P3 | done | `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn`, `TestKeyringRotationReencryptsEverything`, `TestKeysCommandLine`, `TestKeysFollowARotation`, `TestPostQuantumKeyExchange`, `TestPostQuantumTLSSetting`, `TestSigningKeysMoveThroughTheirStages` |
 | P4 | done | `TestKeysCommandLine`, `TestResettingEveryAuthenticatorAppKeepsSecurityKeys` |
 | P5 | done | `TestE2EAnAccountCanSignInWithPasskeysOnly`, `TestE2EFirstAdminPasswordFollowsTheRule`, `TestSeededAdminHasNoPasswordUntilBootstrapped` |
 | P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessFollowsTheDatabaseAndShutdown` |
 | P7 | done | `TestTheRunbookRecoversALockedOutAdministrator` |
-| M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
+| M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAnAlteredLogoutHintSendsNobodyAnywhere`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
 | M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIKeepsToConsent`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
 | M3 | done | `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EALateCopyOfARotatedTokenStillEndsTheSignIn`, `TestE2ERotatingRefreshTokens`, `TestRotatingRefreshTokensAreOneRowPerSignIn` |
 | M4 | done | `TestE2ENativeAppRedirectURIs`, `TestE2ENativeSignInsAreConfirmed`, `TestRedirectURIsFollowRFC8252` |
 | M5 | done | `TestE2EAppsWithoutASecretRevokeTheirOwnTokens` |
 | M6 | done | `TestE2EBrowserAppsCallGuardianDirectly` |
 | M7 | done | `TestE2EBackChannelLogoutReachesEveryAddress` |
+| M8 | done | `TestE2EFormPostResponseMode` |
+| M9 | done | `TestE2EIntrospection` |
+| M10 | done | `TestE2EAnAppWithASecretMayGoWithoutPKCE` |
+| M11 | done | `TestE2ELoginHint` |
+| M12 | done | `TestE2EPromptCreate` |
 
 <!-- requirements:end -->
 
@@ -160,7 +188,7 @@ What holds across requirements: security properties, behaviour under concurrency
 | Logout ends everything everywhere | `TestE2ESingleSignOnAndLogoutEverywhere`, `TestRevokeSessionEndsEverythingUnderIt` |
 | Account deletion / app disabling stop refreshes and userinfo at once | `TestE2EAdminDeletionLocksTheUserOutImmediately`, `TestE2EDisablingAnAppStopsItsRefreshesAndLogins`, `TestSoftDeleteLocksTheAccountOutEverywhere` |
 | Access tokens are lean signed JWTs that apps verify themselves | `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens` |
-| Introspection is gone; internal endpoints are not public | `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestInternalRouterBasics` |
+| Internal endpoints are not public (nor introspection on the internal listener) | `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestInternalRouterBasics` |
 | Open sign-up with rate limiting | `TestE2ESignUpIsOpenButRateLimited`, `TestE2ELoginThrottlingAndNoUserEnumeration`, `TestE2EAbuseProtection`, `TestRateLimit*` |
 | Secrets never stored in plaintext | cookie, token, code, secret and password assertions in the e2e and database tests |
 | A database from another schema revision is refused, not half-used | `TestADatabaseFromAnotherSchemaRevisionIsRefused`, `TestInitMigrationCarriesItsFingerprint` |
@@ -192,7 +220,8 @@ What holds across requirements: security properties, behaviour under concurrency
 
 ## Not covered (yet)
 
-* Real browsers, TLS and the `Secure` / `__Host-` cookie path (tests run over plain HTTP). The sign-in pages'
+* Real browsers, TLS and the `Secure` / `__Host-` cookie path (tests run over plain HTTP; the conformance
+  run goes through TLS with the suite's own browser, without checking the cookies themselves). The sign-in pages'
   JavaScript (password show buttons, vertical centring) and their look are checked by hand.
 * `TRUSTED_PROXY_HOPS` and `TRUSTED_PROXY_CIDRS` end to end (only the IP function is unit tested).
 * Graceful SIGTERM shutdown, `/readyz` failing when the database is down, connection-pool limits.

@@ -68,7 +68,8 @@ alone (`token_endpoint_auth_method: none`), and PKCE with `S256` is required.
 Use your OIDC library with:
 
 - discovery URL `https://<guardian>/.well-known/openid-configuration`;
-- the authorization code flow with PKCE;
+- the authorization code flow with PKCE (required by default; a Guardian administrator can turn it off for an
+  app with a secret whose library cannot send it, which then relies on the `nonce`: send one);
 - scopes `openid profile email groups`.
 
 The token response holds:
@@ -96,7 +97,26 @@ after switching accounts), the answer is `login_required` instead of that other 
 **compare `sub`** in the new ID token with the user you had.
 
 Requests go to `/authorize` as a GET, or as a form POST (answered with a redirect to the same GET). Request
-objects (`request`, `request_uri`) and response modes other than `query` are refused, not ignored.
+objects (`request`, `request_uri`) are refused, not ignored.
+
+### Expecting someone, or a new account
+
+- `login_hint=<username or email>`: the sign-in page fills it in. If someone else is signed in, Guardian asks
+  whether to continue as them or sign out and sign in as the one expected; with `prompt=none` it answers
+  `login_required` instead. Continuing as them drops the hint: check `sub` (or `preferred_username`) in what
+  comes back rather than assume it is the one you hinted.
+- `prompt=create`: the sign-up page instead of the sign-in page, then back to your app signed in with the new
+  account (after confirming the email address, when that is required). Someone signed in is asked first. It
+  cannot be combined with `none`.
+
+### The answer as a form POST
+
+With `response_mode=form_post`, Guardian answers with a page that posts `code`, `state` and `iss` (or
+`error`) to your redirect URI, instead of a redirect with them in the URL: the code stays out of the
+browser's history, `Referer` headers and your access logs. Your callback must accept a POST. The post comes
+from Guardian's origin, so a session cookie of yours with `SameSite=Lax` or `Strict` is not sent with it:
+keep the sign-in state (`state`, the PKCE verifier) in a cookie with `SameSite=None; Secure`, or check it
+after the callback redirects within your own site. Other response modes are refused.
 
 ### Two-factor for one sign-in
 
@@ -126,6 +146,25 @@ encoded as FIPS 204 does (base64url). The signature is ML-DSA over the JWS signi
 context. Check that your library supports it before you switch (Go 1.27's `crypto/mldsa` verifies it in a few
 lines). Tokens are about 6.7 KB: send the access token in the `Authorization` header (most servers allow 8 KB
 per header), not in a cookie, which is limited to 4 KB.
+
+### Asking Guardian whether a token is still good
+
+A token you checked yourself stays valid until it expires, even if the user signed out, was disabled or
+lost access meanwhile. When that matters (before something hard to undo, or for a long-lived token), an app
+with a secret can ask: `POST /introspect` with `token=<access or refresh token>` and its client credentials
+(RFC 7662). Guardian decides from live data, as at a refresh:
+
+- `{"active": true, "token_type": "access_token", "sub", "client_id", "scope", "sid", "aud", "exp", "iat",
+  "iss"}` while the sign-in lasts, the account is active, it may still use the app and the scopes still
+  hold (`scope` is what holds now). A refresh token answers the same without `exp` and `aud`.
+- `{"active": false}` otherwise, and for any token not issued to your app: you learn nothing about other
+  apps' tokens.
+- Your app's own `client_credentials` token is active while it has not expired and the app may still use
+  the machine API.
+
+It costs a call to Guardian, so do not do it on every request: that is what checking tokens yourself is
+for. Apps without a secret cannot introspect; `/userinfo` with the access token answers the same question
+for them.
 
 Identify users by `sub`. Never by username or email: both can change, and a freed username can be taken by
 someone else.

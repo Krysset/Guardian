@@ -133,6 +133,9 @@ CREATE TABLE IF NOT EXISTS app (
 	                            CHECK (access_rule IN ('groups', 'anyone')),
 	-- Signing in to this app needs two-factor. Guardian asks for it, or has it set up, before the code.
 	require_mfa                 BOOLEAN NOT NULL DEFAULT FALSE,
+	-- PKCE at sign-in. Always for an app without a secret; an app with one may go without, relying on the ID
+	-- token's nonce instead (RFC 9700 2.1.1), as OIDC Core allows: see app_pkce_public.
+	require_pkce                BOOLEAN NOT NULL DEFAULT TRUE,
 	-- The machine API gives this app the full claims of every member of its linked groups, also of people who
 	-- never signed in to it (set only by Guardian admins). Otherwise those people show only sub, username,
 	-- display name and groups.
@@ -147,7 +150,8 @@ CREATE TABLE IF NOT EXISTS app (
 	owner_group_id              UUID,
 	created_at                  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	-- Apps with a secret keep stable refresh tokens; apps without one rotate them or get none.
-	CHECK ((client_type = 'confidential') = (refresh_mode = 'stable'))
+	CHECK ((client_type = 'confidential') = (refresh_mode = 'stable')),
+	CONSTRAINT app_pkce_public CHECK (require_pkce OR client_type = 'confidential')
 );
 
 -- Multiple active secrets per app => zero-downtime rotation. "Regenerate" = add new, revoke old later.
