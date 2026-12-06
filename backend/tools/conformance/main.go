@@ -58,17 +58,23 @@ func main() {
 	}
 
 	base := fmt.Sprintf("%s/test/a/%s", *suite, *alias)
-	client := func(name string) map[string]string {
+	// Only the back-channel plan's app has a back-channel logout URI: the other plans' tests do not serve it,
+	// and a notice they refuse is retried into whichever test runs next.
+	client := func(name string, backchannel bool) map[string]string {
 		secret, err := auth.RandomToken(32)
 		if err != nil {
 			log.Fatal(err)
 		}
 		// The suite's OIDC plans never send PKCE: these apps rely on the nonce, as an admin may allow for an
 		// app with a secret (M10).
+		var bcl []string
+		if backchannel {
+			bcl = []string{base + "/backchannel_logout"}
+		}
 		app, err := db.AddApp(db.App{
 			Name: name, PrettyName: "Conformance " + name, Description: "OpenID conformance suite", ClientType: "confidential",
 			RedirectURIs: []string{base + "/callback"}, PostLogoutRedirectURIs: []string{base + "/post_logout_redirect"},
-			BackchannelLogoutURIs: []string{base + "/backchannel_logout"}, IsFirstParty: true, AccessRule: "anyone",
+			BackchannelLogoutURIs: bcl, IsFirstParty: true, AccessRule: "anyone",
 			RequirePKCE: false,
 		}, []string{"openid", "profile", "email", "groups", "offline_access"}, auth.HashToken(secret))
 		if err != nil {
@@ -76,9 +82,10 @@ func main() {
 		}
 		return map[string]string{"client_id": app.ClientID, "client_secret": secret}
 	}
-	first, second := client("conformance-1"), client("conformance-2")
+	first, second := client("conformance-1", false), client("conformance-2", false)
+	backchannel := client("conformance-bc", true)
 
-	write := func(file, description string) {
+	write := func(file, description string, first map[string]string) {
 		cfg := map[string]any{
 			"alias":       *alias,
 			"description": description,
@@ -98,7 +105,8 @@ func main() {
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	write("guardian.json", "Guardian")
+	write("guardian.json", "Guardian", first)
+	write("guardian-backchannel.json", "Guardian, back-channel logout", backchannel)
 	fmt.Println("conformance account and apps ready; configuration in", *out)
 }
 

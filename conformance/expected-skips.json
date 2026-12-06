@@ -1,1 +1,26 @@
-[]
+[
+    {
+        "test-name": "oidcc-scope-address",
+        "variant": "*",
+        "configuration-filename": "*",
+        "comment": "Guardian has no address claim."
+    },
+    {
+        "test-name": "oidcc-scope-phone",
+        "variant": "*",
+        "configuration-filename": "*",
+        "comment": "Guardian has no phone claims."
+    },
+    {
+        "test-name": "oidcc-scope-all",
+        "variant": "*",
+        "configuration-filename": "*",
+        "comment": "Asks for the address and phone scopes too."
+    },
+    {
+        "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+        "variant": "*",
+        "configuration-filename": "*",
+        "comment": "Request objects are refused with request_not_supported (discovery: request_parameter_supported false), which the suite treats as a skip."
+    }
+]

@@ -1,11 +1,65 @@
 [
     {
-        "test-name": "oidcc-server-rotate-keys",
+        "test-name": "*",
         "variant": "*",
         "configuration-filename": "*",
-        "current-block": "",
-        "condition": "VerifyNewJwksHasNewSigningKey",
-        "expected-result": "failure",
-        "comment": "The test asks for the signing keys to be rotated by hand while it waits; the CI run does not, and a key from guardian keys rotate signs only after an hour."
+        "current-block": "*",
+        "condition": "WarnOnUnusableJwksKeys",
+        "expected-result": "warning",
+        "comment": "Guardian also publishes ML-DSA-87 keys (kty AKP) for apps that choose post-quantum signing; the suite cannot read them. Listed once: the suite marks an entry used at its first match, so tests that never fetch the keys do not count as missing it."
+    },
+    {
+        "test-name": "oidcc-scope-email",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "*",
+        "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+        "expected-result": "warning",
+        "comment": "Guardian puts the email scope's claims in the ID token as well as at userinfo (allowed; the suite only expects userinfo)."
+    },
+    {
+        "test-name": "oidcc-alternate-happy-flow",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "*",
+        "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+        "expected-result": "warning",
+        "comment": "As oidcc-scope-email: email in the ID token."
+    },
+    {
+        "test-name": "oidcc-scope-profile",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "*",
+        "condition": "VerifyScopesReturnedInUserInfoClaims",
+        "expected-result": "warning",
+        "comment": "Guardian keeps only some profile claims (name, given/family name, preferred_username, picture, locale, zoneinfo); none of birthdate, gender, website and the like."
+    },
+    {
+        "test-name": "oidcc-userinfo-post-body",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "*",
+        "condition": "UserInfoEndpointWithAccessTokenInBodyNotSupported",
+        "expected-result": "warning",
+        "comment": "The access token is taken from the Authorization header only (RFC 6750 makes the form body optional)."
+    },
+    {
+        "test-name": "oidcc-codereuse-30seconds",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "*",
+        "condition": "EnsureHttpStatusCodeIs4xx",
+        "expected-result": "warning",
+        "comment": "A reused code revokes the refresh tokens it gave; access tokens are self-contained JWTs and run out within their lifetime."
+    },
+    {
+        "test-name": "oidcc-claims-essential",
+        "variant": "*",
+        "configuration-filename": "*",
+        "current-block": "*",
+        "condition": "EnsureUserInfoContainsName",
+        "expected-result": "warning",
+        "comment": "The claims request parameter is not supported; claims follow the scopes."
     }
 ]

@@ -293,6 +293,9 @@ current: they are the hand-off between sessions.
   `claims` parameter, access tokens survive code reuse (stateless JWTs), userinfo POST body unsupported.
   Logout plan: no-id-token-hint, no-params, no-post-logout-redirect-uri and only-state expect the signed-out
   page (no redirect): they use signOut(issuer, true) in tools/conformance.
+  Fourth run: all plans ran. Back-channel logout URI only on app conformance-bc (out/guardian-backchannel.json,
+  plan 5): notices to the other plans' tests were refused, retried into later tests, and broke them. Known
+  warnings and skips are in conformance/expected-*.json with reasons ("*" matches; an entry counts as used once).
   `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
   it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
   guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via

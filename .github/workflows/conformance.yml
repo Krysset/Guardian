@@ -96,7 +96,7 @@ jobs:
             "oidcc-config-certification-test-plan" out/guardian.json \
             "oidcc-formpost-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" out/guardian.json \
             "oidcc-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" out/guardian.json \
-            "oidcc-backchannel-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" out/guardian.json
+            "oidcc-backchannel-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" out/guardian-backchannel.json
 
       - name: Logs
         if: failure()
