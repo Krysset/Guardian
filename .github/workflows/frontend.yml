@@ -24,6 +24,8 @@ concurrency:
 
 jobs:
   check:
+    # A push whose newest commit says [conformance] runs only the conformance workflow.
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.head_commit.message, '[conformance]')) }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -44,6 +46,8 @@ jobs:
       - run: npm run build
 
   image:
+    # A push whose newest commit says [conformance] runs only the conformance workflow.
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.head_commit.message, '[conformance]')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

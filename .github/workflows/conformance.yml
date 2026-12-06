@@ -2,8 +2,11 @@ name: conformance
 # The OpenID Foundation conformance suite against Guardian: the OIDC Basic, Config and Form Post plans and
 # the RP-initiated and back-channel logout plans, the way a certification run would test them (docs/TESTING.md).
 # It takes 10-20 minutes, so it runs on release tags (the release waits for it), once a week on main, and
-# by hand from the Actions tab.
+# by hand from the Actions tab, or on a push whose newest commit message contains [conformance] (any branch;
+# the other workflows then sit that push out).
 on:
+  push:
+    branches: ["**"]
   workflow_dispatch:
   workflow_call:
   schedule:
@@ -25,6 +28,8 @@ env:
 
 jobs:
   conformance:
+    # Other pushes start this workflow too (a commit message cannot be filtered on earlier); they skip it.
+    if: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[conformance]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

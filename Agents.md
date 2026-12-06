@@ -280,7 +280,9 @@ current: they are the hand-off between sessions.
   GetRefreshToken; `rt1.` never active. e2e `formpost_introspect_test.go`.
 - **Conformance suite (2026-12-05):** first run (2026-12-06) stopped at oidcc-login-hint: the 21st sign-in of
   the one `conformance` account hit `signInsPerAccount` (20 right passwords per window); the compose file now
-  sets `LOGIN_FAILURE_WINDOW: 5s`. INTERRUPTED within a second = a browser task met an unexpected URL.
+  sets `LOGIN_FAILURE_WINDOW: 5s`. `[conformance]` in the newest pushed commit's message runs only it (other
+  workflows' jobs have an `if` that skips that push on a branch; conformance.yml listens to every push and skips
+  the rest). INTERRUPTED within a second = a browser task met an unexpected URL.
   `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
   it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
   guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via

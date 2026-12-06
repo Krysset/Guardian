@@ -39,7 +39,9 @@ count as covered by the API and end-to-end tests of the same behaviour.
 `.github/workflows/conformance.yml` runs the suite (`SUITE_TAG`, pinned) against a Guardian built from the
 commit, with the plans a certification would use: OIDC Basic, Config and Form Post Basic (discovery, static
 clients), RP-initiated logout and back-channel logout. It runs on every release tag (the release waits for
-it), on Mondays on main, and by hand from the Actions tab; the results are kept as the run's artifact.
+it), on Mondays on main, and by hand from the Actions tab; the results are kept as the run's artifact. A push
+whose newest commit message contains `[conformance]` runs it on any branch, and only it: the backend,
+frontend and chart jobs skip that push (a tag never skips them).
 
 - The suite's own images run beside Guardian in one Compose project (`conformance/docker-compose.yml`), with
   Guardian at `https://guardian.test` behind a TLS proxy. `conformance/certs.sh` makes a throwaway authority
