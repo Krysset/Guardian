@@ -232,6 +232,7 @@ backup:
       storageClass: ""
   # S3-compatible stores; each runs as the CronJob <release>-backup-<name>. For example:
   #   - name: garage                       # lowercase letters, digits and dashes; labels the metric
+  #     enabled: true                      # false pauses it: the CronJob stays (suspended), nothing is uploaded
   #     schedule: "30 2 * * *"
   #     endpoint: https://garage.example:3900
   #     region: garage                     # the store's region name (Garage: its s3_region)

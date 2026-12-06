@@ -300,6 +300,9 @@ backup:
   - The backups are encrypted and signed, so the store can neither read nor alter them unnoticed. It can delete
     them: turn on the bucket's versioning or object lock where it offers it (then `keep: 0`, and let the
     bucket's rules expire them).
+- **Pause a store:** `enabled: false` on its entry suspends its CronJob: nothing is uploaded or removed, and
+  its settings and job history stay. Its `GuardianBackupOld` alert fires once its last backup gets old, a
+  reminder that it is paused. `kubectl create job --from` still takes one by hand.
 - **Take one now:** `kubectl -n auth create job backup-now --from=cronjob/guardian-backup-garage` (or
   `guardian-backup` for the local one).
 - **Watch them:** `guardian_backup_last_success_timestamp_seconds{destination="local"|"s3:garage"|...}` tells

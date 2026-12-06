@@ -293,7 +293,8 @@ current: they are the hand-off between sessions.
   --apply-deletions s3` (cmd/guardian/backup_s3.go). `BackupOptions.Destination/Stored` → audit `destination`;
   metric labelled `destination` (`store.LastBackupTimes`). Chart: `backup.recipients/withoutAudit/resources`,
   `backup.local{enabled,schedule,keep,persistence}`, `backup.s3[]` → `templates/_backup.tpl`
-  guardian.backupCronJob, one CronJob per target (`<fullname>-backup[-name]`). M11 login_hint
+  guardian.backupCronJob, one CronJob per target (`<fullname>-backup[-name]`); an s3 entry's `enabled: false`
+  (default true, read with `dig`) sets `suspend: true`. M11 login_hint
   (`req.LoginHint`, `/login?hint=`), M12 prompt=create (→ /signup), both via `continueAs` page
   `continueas.html` (S8b) when signed in.
   - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
@@ -342,7 +343,9 @@ current: they are the hand-off between sessions.
     in the ConfigMap. Backend: `DB_MIGRATE=startup|wait` (`config.Database.Migrate`; `guardian migrate` always
     migrates), `guardian backup --out-dir DIR --keep N` (`pruneBackups`). Compose: `--profile ui` builds the
     frontend image and puts `docker/gateway.conf` (nginx) on :3008 routing like the chart. CI: chart.yml `install`
-    job on kind (bundled + UI, upgrade + backup by hand, second release with the Job against external Postgres);
+    job on kind (bundled + UI, upgrade + backup by hand, S3 backups to an in-cluster single-node Garage
+    `dxflrs/garage` read back from the runner with the image (list, download, verify with a CI-only age
+    identity; keep 1 prunes; a paused store's CronJob is suspended), second release with the Job against external Postgres);
     frontend.yml builds the image; release.yml publishes both images. **No helm here:** `helm`, `kind` and
     image registries are blocked in the cloud container (Docker runs but cannot pull). Check the chart with the
     stand-in renderer `scratchpad/minihelm` (Go text/template + the few Sprig functions the chart uses;

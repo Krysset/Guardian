@@ -690,3 +690,4 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 - 2026-12-05: `response_mode=form_post` and token introspection built (M8, M9). The remaining OIDC extensions and the conformance suite listed as 1.x; FAPI 2.0 not a goal.
 - 2026-12-05: the OpenID conformance suite in CI (release tags, weekly, by hand); PKCE may be turned off per app with a secret (M10); an unverifiable `id_token_hint` sends nobody anywhere.
 - 2026-12-05: backups to any number of S3 stores beside the local volume; `login_hint` and `prompt=create` (M11, M12).
+- 2026-12-06: an S3 store can be paused (`enabled: false`); the chart workflow backs up to a Garage store in kind and reads the backup back.

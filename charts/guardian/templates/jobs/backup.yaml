@@ -44,6 +44,8 @@ spec:
 {{- range $b.s3 }}
 ---
 # Backups to the S3 store "{{ .name }}": uploaded, checked, and the newest {{ .keep | default 0 }} kept (0: all).
+# enabled: false suspends the CronJob rather than removing it, so a pause keeps its history and settings.
 {{ include "guardian.backupCronJob" (dict "root" $ "name" (printf "backup-%s" .name) "destination" (printf "s3:%s" .name)
-     "schedule" .schedule "args" (list "--s3" "--keep" (toString (.keep | default 0))) "s3" .) }}
+     "schedule" .schedule "args" (list "--s3" "--keep" (toString (.keep | default 0))) "s3" .
+     "suspend" (eq (toString (dig "enabled" true .)) "false")) }}
 {{- end }}

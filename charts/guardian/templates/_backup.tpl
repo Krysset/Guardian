@@ -1,5 +1,5 @@
 {{/* One backup CronJob (templates/jobs/backup.yaml). dict: root, name (backup or backup-<store>),
-     destination, schedule, args (where it goes), claim (local) or s3 (a backup.s3 entry). */}}
+     destination, schedule, args (where it goes), claim (local) or s3 (a backup.s3 entry), suspend. */}}
 {{- define "guardian.backupCronJob" -}}
 {{- $ := .root }}
 {{- $b := $.Values.backup }}
@@ -13,6 +13,7 @@ metadata:
     guardian.dev/backup-destination: {{ .destination | replace ":" "-" | quote }}
 spec:
   schedule: {{ .schedule | quote }}
+  suspend: {{ .suspend | default false }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3

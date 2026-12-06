@@ -180,6 +180,7 @@
             "required": ["name", "schedule", "endpoint", "bucket", "credentialsSecret"],
             "properties": {
               "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$", "description": "Lowercase letters, digits and dashes, at most 20: names the CronJob and labels the metric." },
+              "enabled": { "type": "boolean", "description": "false pauses this store's backups (the CronJob is suspended); true by default." },
               "schedule": { "type": "string", "minLength": 9 },
               "endpoint": { "type": "string", "pattern": "^https?://[^/]+/?$" },
               "region": { "type": "string" },

@@ -24,7 +24,7 @@ Backups (keep the age private key and the keyring safe: a backup needs both):
   local: CronJob "{{ include "guardian.fullname" . }}-backup" ({{ $b.local.schedule }}), keeping {{ $b.local.keep }}.
 {{- end }}
 {{- range $b.s3 }}
-  s3 {{ .name }}: CronJob "{{ include "guardian.fullname" $ }}-backup-{{ .name }}" ({{ .schedule }}) to {{ .bucket }}/{{ .prefix | default "" }}, keeping {{ .keep | default 0 }}.
+  s3 {{ .name }}: CronJob "{{ include "guardian.fullname" $ }}-backup-{{ .name }}" ({{ .schedule }}) to {{ .bucket }}/{{ .prefix | default "" }}, keeping {{ .keep | default 0 }}{{ if eq (toString (dig "enabled" true .)) "false" }}; PAUSED (enabled: false){{ end }}.
 {{- end }}
 {{- if not $b.s3 }}
   Only on a volume in this cluster: add an S3 store (backup.s3) to keep copies elsewhere.

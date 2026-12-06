@@ -36,7 +36,7 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - `response_mode=form_post`, and token introspection (RFC 7662) for apps with a secret.
 - PKCE is required by default; an administrator can turn it off for an app with a secret.
 - `login_hint` and `prompt=create`.
-- Scheduled backups to a volume and to any number of S3-compatible stores, each with its own schedule and retention.
+- Scheduled backups to a volume and to any number of S3-compatible stores, each with its own schedule and retention, and each can be paused.
 - Tested against the OpenID Foundation conformance suite in CI before every release.
 
 ### Groups and apps

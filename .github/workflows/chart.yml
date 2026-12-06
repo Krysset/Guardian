@@ -54,6 +54,7 @@ jobs:
   # A real install in a throwaway kind cluster, with images built from this commit:
   #   1. the bundled Postgres, migrations at startup, the UI, NetworkPolicies; the backend and the UI answer;
   #   2. an upgrade in place, with a scheduled backup run by hand;
+  #   2b. scheduled backups to a single-node Garage (S3), read back from the runner, and a paused store;
   #   3. a second release against an external Postgres with the migration Job (pods wait for it).
   install:
     runs-on: ubuntu-latest
@@ -113,6 +114,123 @@ jobs:
           kubectl -n auth wait --for=condition=complete job/backup-now --timeout=5m
           kubectl -n auth logs job/backup-now | tee backup.log
           grep -q "Wrote /backups/guardian-" backup.log
+      - name: Back up to a Garage store, and read the backup back
+        env:
+          # Throwaway credentials for this test only: the Garage key, and an age identity whose recipient
+          # (age1702dq…) encrypts these backups.
+          S3_KEY_ID: GK0123456789abcdef01234567
+          S3_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          AGE_IDENTITY: AGE-SECRET-KEY-1VAJ5H2P9R9G9GZ9EERJRJYU8SN7R38MF26NM24QG5TDS8GG5SP5SWJ5UT2
+        run: |
+          set -euo pipefail
+          # A single-node Garage, reached over plain http inside the cluster.
+          kubectl create namespace garage
+          kubectl -n garage create configmap garage --from-literal=garage.toml="$(cat <<TOML
+          metadata_dir = "/var/lib/garage/meta"
+          data_dir = "/var/lib/garage/data"
+          replication_factor = 1
+          rpc_bind_addr = "[::]:3901"
+          rpc_public_addr = "127.0.0.1:3901"
+          rpc_secret = "$(openssl rand -hex 32)"
+          [s3_api]
+          s3_region = "garage"
+          api_bind_addr = "[::]:3900"
+          TOML
+          )"
+          kubectl -n garage apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata: { name: garage, labels: { app: garage } }
+          spec:
+            containers:
+              - name: garage
+                image: dxflrs/garage:v2.1.0
+                ports: [{ containerPort: 3900 }]
+                volumeMounts:
+                  - { name: config, mountPath: /etc/garage.toml, subPath: garage.toml }
+                  - { name: data, mountPath: /var/lib/garage }
+            volumes:
+              - { name: config, configMap: { name: garage } }
+              - { name: data, emptyDir: {} }
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: { name: garage }
+          spec: { selector: { app: garage }, ports: [{ port: 3900 }] }
+          YAML
+          kubectl -n garage wait --for=condition=ready pod/garage --timeout=3m
+          garage() { kubectl -n garage exec garage -- /garage "$@"; }
+          for i in $(seq 30); do garage status >/dev/null 2>&1 && break; sleep 2; done
+          garage layout assign -z dc1 -c 1G "$(garage node id -q | cut -d@ -f1)"
+          garage layout apply --version 1
+          garage key import --yes -n guardian-ci "$S3_KEY_ID" "$S3_SECRET"
+          garage bucket create guardian-backups
+          garage bucket allow --read --write --owner guardian-backups --key guardian-ci
+
+          kubectl -n auth create secret generic garage-backup \
+            --from-literal=access-key-id="$S3_KEY_ID" --from-literal=secret-access-key="$S3_SECRET"
+          cat > ci-s3.yaml <<'VALUES'
+          backup:
+            recipients: [age1702dqhk8pkxl7yumz7jwyav3dxm6fqqpx7qy837p9me9u080d49qrwehge]
+            local: { enabled: true }
+            s3:
+              - name: garage
+                schedule: "0 1 * * *"
+                endpoint: http://garage.garage.svc:3900
+                region: garage
+                bucket: guardian-backups
+                prefix: ci/
+                pathStyle: true
+                keep: 1
+                credentialsSecret: garage-backup
+              - name: paused
+                enabled: false
+                schedule: "0 2 * * *"
+                endpoint: http://garage.garage.svc:3900
+                region: garage
+                bucket: guardian-backups
+                prefix: paused/
+                pathStyle: true
+                credentialsSecret: garage-backup
+          VALUES
+          helm upgrade guardian charts/guardian -n auth -f ci-install.yaml -f ci-s3.yaml --wait --timeout 8m
+          test "$(kubectl -n auth get cronjob guardian-backup-garage -o jsonpath='{.spec.suspend}')" = false
+          test "$(kubectl -n auth get cronjob guardian-backup-paused -o jsonpath='{.spec.suspend}')" = true
+
+          # Two runs with keep: 1: the second uploads its own and removes the first.
+          for run in 1 2; do
+            kubectl -n auth create job s3-now-$run --from=cronjob/guardian-backup-garage
+            kubectl -n auth wait --for=condition=complete job/s3-now-$run --timeout=5m
+            kubectl -n auth logs job/s3-now-$run | tee s3-$run.log
+            grep -q "Uploaded guardian-.*\.gbk and its deletion log .* to s3://guardian-backups/ci/ at garage.garage.svc:3900" s3-$run.log
+            sleep 1
+          done
+          grep -q "Removed the old backup guardian-" s3-2.log
+
+          # Read it back from this runner with the image under test: one backup and one deletion log are
+          # left, and the downloaded backup decrypts and matches its manifest.
+          kubectl -n garage port-forward svc/garage 3900:3900 >/dev/null &
+          sleep 3
+          printf '%s\n' "$AGE_IDENTITY" > identity.txt
+          chmod 644 identity.txt
+          s3() {
+            docker run --rm -i --network host -v "$PWD/identity.txt:/identity.txt:ro" \
+              -e BACKUP_S3_NAME=garage -e BACKUP_S3_ENDPOINT=http://127.0.0.1:3900 -e BACKUP_S3_REGION=garage \
+              -e BACKUP_S3_BUCKET=guardian-backups -e BACKUP_S3_PREFIX=ci/ -e BACKUP_S3_PATH_STYLE=true \
+              -e BACKUP_S3_ACCESS_KEY_ID="$S3_KEY_ID" -e BACKUP_S3_SECRET_ACCESS_KEY="$S3_SECRET" \
+              guardian-backend:ci "$@"
+          }
+          s3 backup list --s3 | tee s3-list.txt
+          test "$(grep -c '^guardian-.*\.gbk ' s3-list.txt)" = 1
+          s3 backup download --s3 latest > latest.gbk
+          s3 backup download --s3 deletions > deletions.log
+          s3 backup verify --identity-file /identity.txt - < latest.gbk 2>&1 | tee verify.txt
+          grep -q "every row count matches the manifest" verify.txt
+
+          # The metric names the store.
+          kubectl -n auth port-forward svc/guardian-internal 3002:3002 >/dev/null &
+          sleep 3
+          curl -sf http://localhost:3002/metrics | grep -q 'guardian_backup_last_success_timestamp_seconds{destination="s3:garage"}'
       - name: A second release with an external Postgres and the migration Job
         run: |
           set -euo pipefail
@@ -136,6 +254,7 @@ jobs:
           kubectl get pods -A
           kubectl get pvc -A
           kubectl get events -A --sort-by=.lastTimestamp | tail -n 40 || true
+          kubectl -n garage logs garage --tail=40 || true
           for ns in auth auth2; do
             kubectl -n $ns describe pods | tail -n 80 || true
             kubectl -n $ns logs -l app.kubernetes.io/name=guardian --all-containers --tail=80 || true
