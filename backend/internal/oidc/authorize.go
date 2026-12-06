@@ -31,7 +31,7 @@ type authRequest struct {
 	Prompts     []string
 	MaxAge      int // -1 when absent
 	Scopes      []string
-	ACRValues   []string // what the app asked for this sign-in; "mfa" makes it need two-factor
+	ACRValues   []string // the classes the app accepts for this sign-in; "mfa" alone makes it need two-factor
 	// ResponseMode is how the answer goes back: query (the default) or form_post (a page that posts it, so the
 	// code stays out of the browser's history and the app's access logs).
 	ResponseMode string
@@ -319,10 +319,13 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	sess, loggedIn := httpx.SessionFromRequest(r)
 	forceLogin := slices.Contains(req.Prompts, "login") ||
 		(loggedIn && req.MaxAge >= 0 && time.Since(sess.AuthTime) > time.Duration(req.MaxAge)*time.Second)
-	if since, ok := loginAfter(r.URL.Query().Get(loginAfterParam), r.URL.Query()); ok && loggedIn && forceLogin {
-		if time.Since(since) < loginAfterValid && !sess.AuthTime.Before(since) {
-			forceLogin = false // signed in after Guardian asked: the fresh sign-in the app wanted
-		}
+	// justSignedIn: Guardian sent this very request to the sign-in page, and the session is from after that.
+	justSignedIn := false
+	if since, ok := loginAfter(r.URL.Query().Get(loginAfterParam), r.URL.Query()); ok && loggedIn {
+		justSignedIn = time.Since(since) < loginAfterValid && !sess.AuthTime.Before(since)
+	}
+	if justSignedIn {
+		forceLogin = false // the fresh sign-in the app wanted
 	}
 	// A silent renewal for one user must not quietly return another: on a shared browser the session may
 	// have changed hands since the app's last sign-in (OIDC Core 3.1.2.1).
@@ -333,7 +336,8 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	// Create 1.0) while someone is signed in: ask whether to go on as them or sign out first.
 	if loggedIn && !forceLogin {
 		create := slices.Contains(req.Prompts, "create")
-		other := req.LoginHint != "" && !hintMatches(sess, req.LoginHint)
+		// Someone who just signed in on the page the hint filled in chose their account there: no second ask.
+		other := req.LoginHint != "" && !justSignedIn && !hintMatches(sess, req.LoginHint)
 		if other && refuseSilently("login_required", "") {
 			return
 		}
@@ -381,9 +385,10 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An app that requires two-factor, or asks for it for this sign-in (acr_values=mfa), gets a session that
-	// passed it, now or earlier. Other acr values are met by any session, as OIDC allows.
-	if (req.App.RequireMFA || slices.Contains(req.ACRValues, ACRMFA)) && !httpx.TwoFactor(sess.AMR) {
+	// An app that requires two-factor, or accepts only it for this sign-in (acr_values lists mfa and not
+	// password: the list is of acceptable classes, OIDC Core 3.1.2.1), gets a session that passed it, now or
+	// earlier. Other acr values are met by any session, as OIDC allows.
+	if (req.App.RequireMFA || req.onlyMFA()) && !httpx.TwoFactor(sess.AMR) {
 		if refuseSilently("interaction_required", "") {
 			return
 		}
@@ -561,4 +566,9 @@ func continueAs(w http.ResponseWriter, r *http.Request, req *authRequest, sess d
 		page.SwitchLabel = "Sign out and sign in as " + req.LoginHint
 	}
 	web.Render(w, http.StatusOK, "continueas", page)
+}
+
+// onlyMFA reports whether acr_values accepts two-factor and not a password alone.
+func (req *authRequest) onlyMFA() bool {
+	return slices.Contains(req.ACRValues, ACRMFA) && !slices.Contains(req.ACRValues, ACRPassword)
 }

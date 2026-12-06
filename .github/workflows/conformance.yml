@@ -87,6 +87,8 @@ jobs:
       - name: Run the plans
         working-directory: conformance
         run: |
+          # The script writes each plan's export here and fails if the folder is missing.
+          mkdir -p results
           "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/suite/scripts/run-test-plan.py" --verbose \
             --export-dir results \
             --expected-failures-file expected-failures.json --expected-skips-file expected-skips.json \

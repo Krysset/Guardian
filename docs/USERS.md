@@ -178,7 +178,7 @@ Everything an app admin has for every app, and everything a group owner has for 
 | A16 | Register an app; a confidential app's secret is shown once. | 0.1 / 0.4 | done |
 | A25 | Delete an app, with its secrets, tokens and consents. | 0.1 / 0.4 | done |
 | A30 | Choose how an app's tokens are signed: RS256 (the default, which every OIDC app handles), ES256 (smaller and faster) or ML-DSA-87 (post-quantum, CNSA 2.0), for apps that support them. Each algorithm has its own key and rotation, and a change applies at the app's next sign-in or refresh. | 1.0 / 1.0 | done |
-| A31 | An app can ask for two-factor for a single sign-in (`acr_values=mfa`), for example before a sensitive action; the tokens say whether the sign-in met it (`acr`). | 1.0 / — | done |
+| A31 | An app can ask for two-factor for a single sign-in (`acr_values=mfa`; `password mfa` accepts either), for example before a sensitive action; the tokens say whether the sign-in met it (`acr`). | 1.0 / — | done |
 | A32 | Choose an app's admins: an owner group whose members manage the app (A15 to A22), or none. | 1.0 / 1.0 | done |
 | A33 | Let people ask to join a group (only groups marked requestable): from the account area or from the page that refuses them an app. The group's owners decide, or Guardian admins when it has none; both sides are emailed; an approval adds the membership, optionally with an expiry. | 1.0 / 1.0 | done |
 | A34 | Mark groups that every new account joins (sign-ups and accounts an administrator creates). | 1.0 / 1.0 | done |

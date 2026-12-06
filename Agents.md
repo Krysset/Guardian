@@ -283,6 +283,10 @@ current: they are the hand-off between sessions.
   sets `LOGIN_FAILURE_WINDOW: 5s`. `[conformance]` in the newest pushed commit's message runs only it (other
   workflows' jobs have an `if` that skips that push on a branch; conformance.yml listens to every push and skips
   the rest). INTERRUPTED within a second = a browser task met an unexpected URL.
+  Second run (2026-12-06): basic plan finished; fixed acr_values "password mfa" forcing two-factor (only "mfa"
+  without "password" does), a login_hint mismatch re-asking right after the sign-in it caused (`justSignedIn`
+  from login_after), the request-object redirect test needing the broken-link browser override, and
+  `mkdir -p results` (export failed without it). Results artifact: run page > Artifacts > conformance-results.
   `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
   it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
   guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via
@@ -350,7 +354,7 @@ current: they are the hand-off between sessions.
     frontend image and puts `docker/gateway.conf` (nginx) on :3008 routing like the chart. CI: chart.yml `install`
     job on kind (bundled + UI, upgrade + backup by hand, S3 backups to an in-cluster single-node Garage
     `dxflrs/garage` read back from the runner with the image (list, download, verify with a CI-only age
-    identity; keep 1 prunes; a paused store's CronJob is suspended), second release with the Job against external Postgres);
+    identity; keep 1 prunes; a paused store's CronJob is suspended; passed in CI 2026-12-06), second release with the Job against external Postgres);
     frontend.yml builds the image; release.yml publishes both images. **No helm here:** `helm`, `kind` and
     image registries are blocked in the cloud container (Docker runs but cannot pull). Check the chart with the
     stand-in renderer `scratchpad/minihelm` (Go text/template + the few Sprig functions the chart uses;

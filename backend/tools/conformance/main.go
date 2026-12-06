@@ -158,8 +158,10 @@ func overrides(issuer, password string) map[string]any {
 	for _, m := range []string{"oidcc-prompt-login", "oidcc-max-age-1"} {
 		o[m] = map[string]any{"browser": []entry{authorize(issuer, password, true)}}
 	}
-	// An unregistered or altered redirect URI: Guardian shows its error page and sends nothing anywhere.
+	// An unregistered or altered redirect URI: Guardian shows its error page and sends nothing anywhere. A
+	// request object is not supported, so the bad redirect_uri beside one is refused the same way.
 	for _, m := range []string{"oidcc-ensure-registered-redirect-uri", "oidcc-ensure-redirect-uri-in-authorization-request",
+		"oidcc-ensure-request-object-with-redirect-uri",
 		"oidcc-redirect-uri-query-added", "oidcc-redirect-uri-query-mismatch"} {
 		o[m] = map[string]any{"browser": []entry{{"match": issuer + "/authorize*", "tasks": []task{{
 			"task": "Expect the broken link page", "match": issuer + "/authorize*",

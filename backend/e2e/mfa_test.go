@@ -389,8 +389,8 @@ func TestE2EAdministratorsResetTwoFactor(t *testing.T) {
 }
 
 // An app may ask for two-factor for one sign-in only (acr_values=mfa), for example before a sensitive
-// action. A session that has not passed it steps up first; the ID and access tokens say which class the
-// sign-in met (acr), so the app can check. Without the parameter the same app signs in with the password.
+// action; "password mfa" accepts either, so the password alone meets it. A session that has not passed it
+// steps up first; the ID and access tokens say which class the sign-in met (acr), so the app can check. Without the parameter the same app signs in with the password.
 //
 // Covers: A31
 func TestE2EAnAppAsksForTwoFactorForOneSignIn(t *testing.T) {
@@ -444,13 +444,20 @@ func TestE2EAnAppAsksForTwoFactorForOneSignIn(t *testing.T) {
 		t.Errorf("an unknown acr value: %q", loc)
 	}
 
-	_, loc := signIn("password mfa")
+	// acr_values lists the classes the app accepts: with password among them, the password sign-in meets it.
+	if tok, loc := signIn("password mfa"); loc != "" {
+		t.Errorf("acr_values=password mfa: %q, want the code", loc)
+	} else if id, _ := acrIn(tok); id != "password" {
+		t.Errorf("acr_values=password mfa: acr %v, want password", id)
+	}
+
+	_, loc := signIn("mfa")
 	if loc != "/mfa" {
 		t.Fatalf("acr_values=mfa without two-factor: %q, want the two-factor step", loc)
 	}
 	resp := br.postForm("/mfa", url.Values{"csrf": {br.csrf()}, "code": {testutil.TOTPCode(t, acct.ID)}})
 	drain(resp)
-	tok, loc = signIn("password mfa")
+	tok, loc = signIn("mfa")
 	if loc != "" {
 		t.Fatalf("after the step-up: %q", loc)
 	}

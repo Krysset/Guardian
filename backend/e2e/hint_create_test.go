@@ -10,9 +10,9 @@ import (
 	"guardian/internal/testutil"
 )
 
-// login_hint fills in the sign-in page, alike for an account that exists and one that does not. Someone
-// else signed in is asked whether to continue as themselves (the hint is then dropped) or to sign out and
-// sign in as the one expected; the signed-in account itself, named by username or email in any case, goes
+// login_hint fills in the sign-in page, alike for an account that exists and one that does not; whoever
+// signs in there goes on to the app as themselves. Someone else already signed in is asked whether to
+// continue as themselves (the hint is then dropped) or to sign out and sign in as the one expected; the signed-in account itself, named by username or email in any case, goes
 // straight on; a silent request answers login_required.
 //
 // Covers: M11
@@ -40,6 +40,18 @@ func TestE2ELoginHint(t *testing.T) {
 		}
 	}
 
+	// Signing in as someone else on the page the hint filled in is the person's choice: on to the app.
+	resp := authorize(anon, "bob", nil)
+	drain(resp)
+	returnTo, _ := url.Parse(resp.Header.Get("Location"))
+	resp = anon.login("alice", testutil.DefaultPassword, returnTo.Query().Get("return_to"))
+	drain(resp)
+	resp = anon.get(resp.Header.Get("Location"))
+	drain(resp)
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "code=") {
+		t.Errorf("signed in as alice on the page that asked for bob: %d %s", resp.StatusCode, loc)
+	}
+
 	b := newBrowser(t)
 	b.mustLogin("alice")
 	for _, hint := range []string{"alice", "ALICE@example.test"} {
@@ -49,7 +61,7 @@ func TestE2ELoginHint(t *testing.T) {
 			t.Errorf("a hint naming the signed-in account (%s): %s", hint, loc)
 		}
 	}
-	resp := authorize(b, "bob", nil)
+	resp = authorize(b, "bob", nil)
 	page := readBody(t, resp)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(page, "Continue as alice?") || !strings.Contains(page, "Sign out and sign in as bob") {
 		t.Fatalf("someone else signed in: %d %.500s", resp.StatusCode, page)
