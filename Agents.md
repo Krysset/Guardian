@@ -278,7 +278,10 @@ current: they are the hand-off between sessions.
   `oidc/introspect.go`: confidential apps only, own tokens only, else `{"active":false}`; access tokens via
   parseAccessToken + liveAccess, client_credentials tokens need `app.MachineAPI`, stable refresh tokens via
   GetRefreshToken; `rt1.` never active. e2e `formpost_introspect_test.go`.
-- **Conformance suite (2026-12-05):** `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
+- **Conformance suite (2026-12-05):** first run (2026-12-06) stopped at oidcc-login-hint: the 21st sign-in of
+  the one `conformance` account hit `signInsPerAccount` (20 right passwords per window); the compose file now
+  sets `LOGIN_FAILURE_WINDOW: 5s`. INTERRUPTED within a second = a browser task met an unexpected URL.
+  `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
   it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
   guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via
   SSL_CERT_FILE, expected-failures/skips.json: unused entries fail the run too). `backend/tools/conformance`

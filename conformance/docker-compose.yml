@@ -30,6 +30,10 @@ services:
       DB_NAME: guardian
       KEY_ENCRYPTION_KEYS: ${KEY_ENCRYPTION_KEYS:?set by the workflow}
       TRUSTED_PROXY_HOPS: "1"
+      # The suite signs in as one account about once a second, and Guardian allows one account 20 right
+      # passwords per window (and an address a few failures before a puzzle); a short window keeps the
+      # limits out of its way.
+      LOGIN_FAILURE_WINDOW: 5s
       # Go reads its trusted authorities from here: the throwaway one, for the suite's back-channel endpoint.
       SSL_CERT_FILE: /certs/ca.crt
     volumes:
