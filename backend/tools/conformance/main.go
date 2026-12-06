@@ -168,10 +168,13 @@ func overrides(issuer, password string) map[string]any {
 			"commands": [][]any{{"wait", "xpath", "//*", 10, "The sign-in link is broken", "update-image-placeholder"}},
 		}}}}}
 	}
-	// A sign-out Guardian cannot send back: it signs out and stays on its own page.
+	// A sign-out Guardian cannot or need not send back (a bad or unverifiable redirect or hint, no hint, no
+	// redirect asked for, only state, no parameters at all): it signs out and stays on its own page.
 	for _, m := range []string{"oidcc-rp-initiated-logout-bad-post-logout-redirect-uri",
 		"oidcc-rp-initiated-logout-query-added-to-post-logout-redirect-uri", "oidcc-rp-initiated-logout-modified-id-token-hint",
-		"oidcc-rp-initiated-logout-bad-id-token-hint"} {
+		"oidcc-rp-initiated-logout-bad-id-token-hint", "oidcc-rp-initiated-logout-no-id-token-hint",
+		"oidcc-rp-initiated-logout-no-params", "oidcc-rp-initiated-logout-no-post-logout-redirect-uri",
+		"oidcc-rp-initiated-logout-only-state"} {
 		o[m] = map[string]any{"browser": []entry{authorize(issuer, password, false), signOut(issuer, true)}}
 	}
 	return o

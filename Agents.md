@@ -287,6 +287,12 @@ current: they are the hand-off between sessions.
   without "password" does), a login_hint mismatch re-asking right after the sign-in it caused (`justSignedIn`
   from login_after), the request-object redirect test needing the broken-link browser override, and
   `mkdir -p results` (export failed without it). Results artifact: run page > Artifacts > conformance-results.
+  Third run (2026-12-06): basic + config clean (warnings only); form_post plan failed the unsigned request object
+  test (response_mode/state only inside the object) -> `requestObjectDelivery` reads them unverified for the
+  refusal. Known, accepted warnings: ML-DSA (AKP) keys unusable by the suite, email in the ID token, no
+  `claims` parameter, access tokens survive code reuse (stateless JWTs), userinfo POST body unsupported.
+  Logout plan: no-id-token-hint, no-params, no-post-logout-redirect-uri and only-state expect the signed-out
+  page (no redirect): they use signOut(issuer, true) in tools/conformance.
   `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
   it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
   guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via

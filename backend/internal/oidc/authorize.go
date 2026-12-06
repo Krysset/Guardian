@@ -97,8 +97,17 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	if q.Get("response_type") != "code" {
 		return fail("unsupported_response_type", "Only response_type=code is supported")
 	}
-	// Request objects are not supported; say so rather than ignore what they hold (OIDC Core 6.1, 6.2).
-	if q.Get("request") != "" {
+	// Request objects are not supported; say so rather than ignore what they hold (OIDC Core 6.1, 6.2). The
+	// refusal goes back the way the object asked (response_mode, state), read without trusting anything
+	// else in it: the redirect URI it goes to is the registered one checked above.
+	if raw := q.Get("request"); raw != "" {
+		mode, state := requestObjectDelivery(raw)
+		if q.Get("response_mode") == "" && mode != "" {
+			req.ResponseMode = mode
+		}
+		if req.State == "" {
+			req.State = state
+		}
 		return fail("request_not_supported", "Request objects are not supported")
 	}
 	if q.Get("request_uri") != "" {
@@ -571,4 +580,31 @@ func continueAs(w http.ResponseWriter, r *http.Request, req *authRequest, sess d
 // onlyMFA reports whether acr_values accepts two-factor and not a password alone.
 func (req *authRequest) onlyMFA() bool {
 	return slices.Contains(req.ACRValues, ACRMFA) && !slices.Contains(req.ACRValues, ACRPassword)
+}
+
+// requestObjectDelivery reads response_mode and state from a request object's payload, unverified, so that
+// refusing it can answer the way the app expects. Anything unexpected gives empty values.
+func requestObjectDelivery(raw string) (mode, state string) {
+	parts := strings.Split(raw, ".")
+	if len(raw) > 64<<10 || len(parts) < 2 {
+		return "", ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", ""
+	}
+	var claims struct {
+		ResponseMode any `json:"response_mode"`
+		State        any `json:"state"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return "", ""
+	}
+	if m, _ := claims.ResponseMode.(string); m == "query" || m == "form_post" {
+		mode = m
+	}
+	if st, _ := claims.State.(string); len(st) <= maxParamLen {
+		state = st
+	}
+	return mode, state
 }

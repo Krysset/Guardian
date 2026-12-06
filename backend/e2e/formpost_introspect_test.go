@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/base64"
 	"html"
 	"net/http"
 	"net/url"
@@ -15,7 +16,8 @@ import (
 var hiddenRe = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
 
 // With response_mode=form_post the answer is a page that posts code, state and iss to the redirect URI,
-// not a redirect with them in the URL; so is an error. The page is not cached.
+// not a redirect with them in the URL; so is an error, also one refusing a request object that asked for
+// form_post inside it. The page is not cached.
 //
 // Covers: M8
 func TestE2EFormPostResponseMode(t *testing.T) {
@@ -52,6 +54,12 @@ func TestE2EFormPostResponseMode(t *testing.T) {
 	_, f = page(url.Values{"response_mode": {"form_post"}, "scope": {"openid nope"}})
 	if f["error"] != "invalid_scope" || f["state"] != "st" || f["code"] != "" {
 		t.Errorf("an error with form_post: %v", f)
+	}
+	// A request object is refused the way it asked for the answer, though Guardian reads nothing else in it.
+	obj := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(`{"response_mode":"form_post","state":"ro"}`)) + "."
+	_, f = page(url.Values{"request": {obj}})
+	if f["error"] != "request_not_supported" || f["state"] != "st" {
+		t.Errorf("a request object asking for form_post: %v", f)
 	}
 }
 
