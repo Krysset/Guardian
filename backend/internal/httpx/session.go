@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	db "guardian/internal/store"
 )
 
@@ -131,14 +132,14 @@ func Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, ok := SessionFromRequest(r)
 		if !ok {
-			Error(w, http.StatusUnauthorized, "Sign in first")
+			Fail(w, r, fault.Unauthorized.With("no valid session cookie: sign in at /login"))
 			return
 		}
 		// An administrator set a temporary password: until the account chooses its own it may only read who
 		// it is (so the management UI can send it to the password page) and change the password.
 		if sess.MustChangePassword && !(r.Method == http.MethodGet && r.URL.Path == "/api/v1/me") &&
 			!(r.Method == http.MethodPut && r.URL.Path == "/api/v1/me/password") {
-			ErrorCode(w, http.StatusForbidden, "password_change_required", "Choose a new password first: PUT /api/v1/me/password")
+			Fail(w, r, fault.PasswordChange.With("an administrator set a temporary password: choose a new one with PUT /api/v1/me/password first"))
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxAccountID, sess.AccountID)
@@ -163,8 +164,7 @@ func RequireReauth(w http.ResponseWriter, r *http.Request) bool {
 	if RecentlyAuthenticated(r) {
 		return true
 	}
-	ErrorCode(w, http.StatusForbidden, "reauth_required",
-		"Confirm it is you first: send your password to POST /api/v1/me/reauth, then try again")
+	Fail(w, r, fault.ConfirmFirst.With("a protected change: confirm with POST /api/v1/me/reauth (password, code or security key), then send this request again within 5 minutes"))
 	return false
 }
 
@@ -187,7 +187,7 @@ func RequireMFASession(w http.ResponseWriter, r *http.Request) bool {
 	if PassedMFA(r) {
 		return true
 	}
-	ErrorCode(w, http.StatusForbidden, "mfa_required", "Sign in again with two-factor to do this")
+	Fail(w, r, fault.MFASessionNeeded.With("this needs a session that passed two-factor: step up at /mfa/stepup, or sign in again with two-factor"))
 	return false
 }
 
@@ -202,7 +202,7 @@ func IsAdmin(r *http.Request) bool {
 func AdminOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !IsAdmin(r) {
-			Error(w, http.StatusForbidden, "Your account may not do this")
+			Fail(w, r, fault.Forbidden.With("only Guardian administrators may use this route"))
 			return
 		}
 		if !RequireMFASession(w, r) {
@@ -223,7 +223,7 @@ func RequireSameOrigin(next http.Handler) http.Handler {
 		default:
 			if origin := r.Header.Get("Origin"); origin != "" && !allowedOrigins[origin] {
 				csrfRefusals.WithLabelValues("origin").Inc()
-				Error(w, http.StatusForbidden, "Cross-origin request blocked")
+				Fail(w, r, fault.CrossSite.With("Origin "+origin+" is not the issuer or in ALLOWED_ORIGINS"))
 				return
 			}
 		}

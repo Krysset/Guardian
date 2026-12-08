@@ -231,7 +231,7 @@ guardian/
 ├── frontend/                      # SvelteKit management UI, Dockerfile, nginx.conf
 ├── charts/guardian/               # see Agents.md for the template list
 └── docs/
-    ├── ROADMAP.md, ARCHITECTURE.md, INTEGRATION.md, TESTING.md, USERS.md, PAGES.md, LOCAL-GRAFANA.md
+    ├── ROADMAP.md, ARCHITECTURE.md, INTEGRATION.md, TESTING.md, USERS.md, PAGES.md, LOCAL-GRAFANA.md, LOCAL-SAMPLEAPP.md
     └── INSTALL.md (incl. runbooks), DATA-PROTECTION.md, openapi.yaml
 ```
 
@@ -513,7 +513,7 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - [ ] Parallel refreshes with the same token all succeed, and the token stops working the moment its session ends.
 - [ ] A backup restores into a fresh install, and `--apply-deletions` keeps erased accounts erased.
 - [ ] Signing-key rotation and keyring rotation run on a live multi-replica install without errors at the apps.
-- [ ] A sample app integrates by following only `INTEGRATION.md`.
+- [x] A sample app integrates by following only `INTEGRATION.md`. (2026-12-07: `backend/sampleapp`, driven by `e2e/sampleapp_test.go` and run in the local stack; `docs/LOCAL-SAMPLEAPP.md`.)
 - [x] No secrets or personal data in logs. The images run as non-root with read-only root filesystems. (2026-11-21; see 1.0 above.)
 - [ ] All docs listed above are current, including the recreated app-to-Guardian communication diagrams.
 

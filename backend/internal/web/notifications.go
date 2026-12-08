@@ -12,6 +12,7 @@ import (
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
+	"guardian/internal/trace"
 )
 
 // NotificationKind is one kind of notification an account can choose how to get.
@@ -59,7 +60,7 @@ func NotificationsURL() string { return httpx.Issuer + "/account/notifications" 
 
 // notify sends one notification as the account chose: compose builds the email for "now", and title and
 // link are its line in the daily summary.
-func notify(acct db.Account, kind, title, link string, compose func() mail.Message) {
+func notify(ctx context.Context, acct db.Account, kind, title, link string, compose func() mail.Message) {
 	d, err := db.NotificationDelivery(acct.ID, kind)
 	if err != nil {
 		slog.Error("failed to read a notification setting", "error", err)
@@ -70,10 +71,10 @@ func notify(acct db.Account, kind, title, link string, compose func() mail.Messa
 	case db.DeliveryDaily:
 		if err := db.QueueNotification(acct.ID, kind, title, link); err != nil {
 			slog.Error("failed to keep a notification for the daily summary", "error", err)
-			mail.Enqueue(compose()) // better twice than never
+			mail.Enqueue(ctx, compose()) // better twice than never
 		}
 	default:
-		mail.Enqueue(compose())
+		mail.Enqueue(ctx, compose())
 	}
 }
 
@@ -116,9 +117,11 @@ func summarySlot(now time.Time, hour int, zone string) time.Time {
 // latest slot, and that has not gone out since that slot. Notifications that came after the slot wait for
 // the next one.
 func SendDueSummaries(now time.Time) {
+	// A run of its own: its emails and log lines share a trace id.
+	ctx := trace.With(context.Background(), trace.New())
 	candidates, err := db.SummaryCandidates()
 	if err != nil {
-		slog.Error("failed to find daily summaries to send", "error", err)
+		slog.ErrorContext(ctx, "failed to find daily summaries to send", "error", err)
 		return
 	}
 	for _, c := range candidates {
@@ -138,6 +141,6 @@ func SendDueSummaries(now time.Time) {
 		for i, n := range items {
 			lines[i] = mail.Item{Title: n.Title, When: mail.When(n.CreatedAt, c.Zoneinfo), URL: n.Link}
 		}
-		mail.Enqueue(mail.DailySummary(c.Email, lines, NotificationsURL()))
+		mail.Enqueue(ctx, mail.DailySummary(c.Email, lines, NotificationsURL()))
 	}
 }

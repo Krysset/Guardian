@@ -33,7 +33,7 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
 | `guardian_passkey_clone_warnings_total` | none | Security key uses refused because the key may have been copied (below). |
 | `guardian_pow_checks_total` | `form`: signup, forgot, login. `result`: passed, missing, invalid | Proof-of-work answers checked (below). |
 | `guardian_signups_total` | `result`: awaiting_email, confirmed, active | Self-service sign-ups (below). |
-| `guardian_mail_sent_total` | `result`: sent, failed, dropped | Emails: sent, given up after retries, or dropped because the queue was full. |
+| `guardian_mail_total` | `status`: queued, sent, failed, dropped | Emails: queued for sending, sent, given up after retries, or dropped (never queued) because the queue was full. Each email counts once as queued and once more when it ends as sent or failed; `queued - sent - failed` over a replica's life is what it still holds (`guardian_mail_in_queue`). |
 | `guardian_backchannel_logouts_total` | `result`: sent, failed, dropped | Back-channel logout notices to apps: delivered, given up after 3 retries, or dropped because the queue was full. |
 | `guardian_http_requests_total` | `listener`, `route` (pattern), `method` (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, other), `code` | Every HTTP request. |
 | `guardian_http_request_duration_seconds` | `listener`, `route`, `method` | Request latency (histogram). |
@@ -130,7 +130,8 @@ session and three app sessions. Summing `guardian_app_sessions` over apps counts
 many are signed in", use `guardian_sessions`; for "how many use this app", use `guardian_app_sessions{app="..."}`.
 
 Per replica, not from the database:
-- `guardian_mail_queue_depth`: emails waiting in that replica's queue; at 256 new ones are dropped.
+- `guardian_mail_in_queue`: emails queued on that replica and not yet sent or given up, those waiting for a
+  retry included. New ones are dropped while 256 wait for a worker.
 - `guardian_backchannel_logout_queue_depth`: back-channel logout notices waiting; at 1024 new ones are dropped.
 - `guardian_build_info{version}`: always 1.
 - `guardian_db_*`: the connection pool.
@@ -160,7 +161,7 @@ Per replica, not from the database:
 - alert: GuardianSigningKeyRotationStuck
   expr: time() - max by (alg) (guardian_signing_key_rotation_due_timestamp_seconds) > 3600
 - alert: GuardianMailQueueFilling
-  expr: max(guardian_mail_queue_depth) > 128
+  expr: max(guardian_mail_in_queue) > 128
   for: 5m
 - alert: GuardianUnconfirmedSignups       # sign-ups that never confirm: likely bots
   expr: sum(increase(guardian_signups_total{result="awaiting_email"}[1d])) - sum(increase(guardian_signups_total{result="confirmed"}[1d])) > 50

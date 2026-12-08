@@ -16,17 +16,40 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
 
-func oauthError(w http.ResponseWriter, status int, code, desc string) {
+func oauthError(w http.ResponseWriter, r *http.Request, status int, code, desc string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="guardian"`)
 	}
-	httpx.JSON(w, status, map[string]string{"error": code, "error_description": desc})
+	body := map[string]string{"error": code, "trace_id": httpx.TraceID(r.Context())}
+	if desc != "" {
+		body["error_description"] = desc
+	}
+	httpx.JSON(w, status, body)
+}
+
+// serverErrorDescription is the error_description of a server_error: the reference to give Guardian's
+// administrators, who find the cause in the log under it.
+func serverErrorDescription(r *http.Request) string {
+	return "Something went wrong on Guardian's side. Reference for its administrators: " + httpx.TraceID(r.Context())
+}
+
+// oauthFailed logs a server error at an OAuth endpoint and answers server_error.
+func oauthFailed(w http.ResponseWriter, r *http.Request, err error) {
+	httpx.LogProblem(r, fault.Internal.From(err), fault.Stack(1))
+	oauthError(w, r, http.StatusInternalServerError, "server_error", serverErrorDescription(r))
+}
+
+// tokenFailed is oauthFailed at the token endpoint, counted as a refusal for server_error.
+func tokenFailed(w http.ResponseWriter, r *http.Request, app, grant string, err error) {
+	tokenRefusals.WithLabelValues(app, grantLabel(grant), "server_error").Inc()
+	oauthFailed(w, r, err)
 }
 
 // authenticateClient identifies the calling app. Confidential clients must present their secret
@@ -74,9 +97,9 @@ func verifyPKCE(verifier, challenge string) bool {
 
 // refuse answers a token request with an OAuth error and counts it, for the app (its name, or "unknown")
 // with the reason (one of tokenRefusalReasons; "server_error" when it is Guardian's fault).
-func refuse(w http.ResponseWriter, app, grant, reason string, status int, code, desc string) {
+func refuse(w http.ResponseWriter, r *http.Request, app, grant, reason string, status int, code, desc string) {
 	tokenRefusals.WithLabelValues(app, grantLabel(grant), reason).Inc()
-	oauthError(w, status, code, desc)
+	oauthError(w, r, status, code, desc)
 }
 
 // grantLabel keeps the metric's label values to a fixed set, whatever a client sends.
@@ -90,18 +113,18 @@ func grantLabel(grant string) string {
 func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	if err := r.ParseForm(); err != nil {
-		refuse(w, "unknown", "", "malformed", http.StatusBadRequest, "invalid_request", "Malformed request body")
+		refuse(w, r, "unknown", "", "malformed", http.StatusBadRequest, "invalid_request", "Malformed request body")
 		return
 	}
 	grant := r.PostFormValue("grant_type")
 	app, ok, label, reason := authenticateClient(r)
 	if !ok {
-		refuse(w, label, grant, reason, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
+		refuse(w, r, label, grant, reason, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
 		return
 	}
 	corsForApp(w, r, app)
 	if !app.AllowsGrant(grant) {
-		refuse(w, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "Grant type not allowed for this client")
+		refuse(w, r, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "Grant type not allowed for this client")
 		return
 	}
 
@@ -112,32 +135,32 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			// The code was redeemed before: someone else has it. The refresh tokens it gave are revoked; the
 			// access tokens run out within their lifetime.
 			db.Audit("token.code_reuse_detected", ac.AccountID, ac.AppID, httpx.ClientIP(r), nil)
-			slog.Warn("an authorization code was used again; the refresh tokens it gave were revoked", "app", app.Name)
-			refuse(w, app.Name, grant, "code_reused", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
+			slog.WarnContext(r.Context(), "an authorization code was used again; the refresh tokens it gave were revoked", "app", app.Name)
+			refuse(w, r, app.Name, grant, "code_reused", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
 			return
 		}
 		if err != nil || ac.AppID != app.ID || ac.RedirectURI != r.PostFormValue("redirect_uri") {
-			refuse(w, app.Name, grant, "bad_code", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
+			refuse(w, r, app.Name, grant, "bad_code", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
 			return
 		}
 		// A code from a sign-in without PKCE (an app that may go without) is refused with a verifier: someone
 		// is replaying it into a sign-in that used PKCE (RFC 9700 4.8.2).
 		if ac.CodeChallenge == "" && r.PostFormValue("code_verifier") != "" {
-			refuse(w, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "The sign-in did not use PKCE")
+			refuse(w, r, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "The sign-in did not use PKCE")
 			return
 		}
 		if ac.CodeChallenge != "" && !verifyPKCE(r.PostFormValue("code_verifier"), ac.CodeChallenge) {
-			refuse(w, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
+			refuse(w, r, app.Name, grant, "pkce_failed", http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 			return
 		}
 		family := ""
 		if app.RefreshMode != "none" {
 			family = ac.RefreshFamily
 		}
-		if issueTokens(w, grant, app, ac.AccountID, ac.SessionID, ac.Scopes, ac.Nonce, family, "") {
+		if issueTokens(w, r, grant, app, ac.AccountID, ac.SessionID, ac.Scopes, ac.Nonce, family, "") {
 			// Remember that this account has used the app, so the app may look it up later.
 			if err := db.RecordAppUser(app.ID, ac.AccountID); err != nil {
-				slog.Error("failed to record an app user", "error", err)
+				slog.ErrorContext(r.Context(), "failed to record an app user", "error", err)
 			}
 		}
 
@@ -149,20 +172,20 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		// A stable refresh token never changes. What it returns is decided now, from live data.
 		rt, err := db.GetRefreshToken(auth.HashToken(r.PostFormValue("refresh_token")), app.ID)
 		if errors.Is(err, db.ErrInvalidGrant) {
-			refuse(w, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
+			refuse(w, r, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
 			return
 		}
 		if err != nil {
-			refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+			tokenFailed(w, r, app.Name, grant, err)
 			return
 		}
-		issueTokens(w, grant, app, rt.AccountID, rt.SessionID, rt.Scopes, "", "", "")
+		issueTokens(w, r, grant, app, rt.AccountID, rt.SessionID, rt.Scopes, "", "", "")
 
 	case "client_credentials":
-		issueClientToken(w, app)
+		issueClientToken(w, r, app)
 
 	default:
-		refuse(w, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "")
+		refuse(w, r, app.Name, grant, "grant_not_allowed", http.StatusBadRequest, "unsupported_grant_type", "")
 	}
 }
 
@@ -180,18 +203,17 @@ func refreshRotating(w http.ResponseWriter, r *http.Request, app db.App) {
 	case errors.Is(err, db.ErrRefreshTokenReused):
 		db.Audit("token.reuse_detected", rot.Token.AccountID, app.ID, httpx.ClientIP(r),
 			map[string]any{"session": rot.Token.SessionID})
-		slog.Warn("a replaced refresh token was used again; its sign-in's tokens were revoked", "app", app.Name)
-		refuse(w, app.Name, grant, "refresh_token_reused", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
+		slog.WarnContext(r.Context(), "a replaced refresh token was used again; its sign-in's tokens were revoked", "app", app.Name)
+		refuse(w, r, app.Name, grant, "refresh_token_reused", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
 		return
 	case errors.Is(err, db.ErrInvalidGrant):
-		refuse(w, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
+		refuse(w, r, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
 		return
 	case err != nil:
-		slog.Error("failed to rotate a refresh token", "error", err)
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return
 	}
-	issueTokens(w, grant, app, rot.Token.AccountID, rot.Token.SessionID, rot.Token.Scopes, "", "", rot.Plain)
+	issueTokens(w, r, grant, app, rot.Token.AccountID, rot.Token.SessionID, rot.Token.Scopes, "", "", rot.Plain)
 }
 
 // accessRefusals are the reasons liveAccess refuses, with what the token endpoint says.
@@ -249,16 +271,16 @@ var refreshKeys = db.RefreshKeys{Seal: auth.Encrypt, Open: auth.Decrypt}
 //
 // newRefreshFamily, when set, makes a refresh token for a new sign-in in that family; refreshToken is one
 // already made (a rotation) to hand out with the answer. It reports whether tokens were issued.
-func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, sessionID string, scopes []string,
+func issueTokens(w http.ResponseWriter, r *http.Request, grant string, app db.App, accountID, sessionID string, scopes []string,
 	nonce string, newRefreshFamily string, refreshToken string) bool {
 
 	g, scopes, reason, err := liveAccess(app, accountID, sessionID, scopes)
 	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return false
 	}
 	if reason != "" {
-		refuse(w, app.Name, grant, reason, http.StatusBadRequest, "invalid_grant", accessRefusals[reason])
+		refuse(w, r, app.Name, grant, reason, http.StatusBadRequest, "invalid_grant", accessRefusals[reason])
 		return false
 	}
 	sess, acct, groups := g.Session, g.Account, g.Groups
@@ -268,7 +290,7 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 	withGroups := slices.Contains(scopes, "groups")
 	jti, err := auth.RandomToken(16)
 	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return false
 	}
 
@@ -297,12 +319,12 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 
 	accessToken, err := signingKeys.Sign(app.SigningAlg, accessClaims, accessTokenType)
 	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return false
 	}
 	idToken, err := signingKeys.Sign(app.SigningAlg, idClaims, "")
 	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return false
 	}
 	resp := map[string]any{
@@ -319,8 +341,7 @@ func issueTokens(w http.ResponseWriter, grant string, app db.App, accountID, ses
 			err = db.SaveRefreshToken(auth.HashToken(refresh), newRefreshFamily, app.ID, acct.ID, sess.ID, scopes)
 		}
 		if err != nil {
-			slog.Error("failed to save a refresh token", "error", err)
-			refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+			tokenFailed(w, r, app.Name, grant, err)
 			return false
 		}
 		resp["refresh_token"] = refresh
@@ -387,23 +408,23 @@ func revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	if err := r.ParseForm(); err != nil {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "Malformed request body")
+		oauthError(w, r, http.StatusBadRequest, "invalid_request", "Malformed request body")
 		return
 	}
 	app, ok, _, _ := authenticateClient(r)
 	if !ok {
-		oauthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
+		oauthError(w, r, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
 		return
 	}
 	corsForApp(w, r, app)
 	token := r.PostFormValue("token")
 	if token == "" {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "token is required")
+		oauthError(w, r, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
 	revoked, err := db.RevokeRefreshToken(token, auth.HashToken(token), app.ID, refreshKeys)
 	if err != nil {
-		oauthError(w, http.StatusInternalServerError, "server_error", "")
+		oauthFailed(w, r, err)
 		return
 	}
 	if revoked {

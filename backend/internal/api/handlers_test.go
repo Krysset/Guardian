@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"guardian/internal/fault"
 	db "guardian/internal/store"
 )
 
@@ -147,7 +148,7 @@ func TestGroupFailMapsErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		rec := httptest.NewRecorder()
-		groupFail(rec, c.err)
+		groupFail(rec, httptest.NewRequest("GET", "/", nil), c.err)
 		if rec.Code != c.want {
 			t.Errorf("%v: status %d, want %d", c.err, rec.Code, c.want)
 		}
@@ -183,8 +184,10 @@ func TestErrorsUseOneShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["error"] != "invalid_request" || !strings.Contains(body["message"], `"extra"`) || len(body) != 2 {
-		t.Errorf("error body = %v, want error=invalid_request and a message naming the field", body)
+	// error and message for clients and people, detail for developers, trace_id (here no trace: unset).
+	if body["error"] != "invalid_request" || body["message"] != fault.Invalid.Message || !strings.Contains(body["detail"], `"extra"`) ||
+		len(body) != 4 {
+		t.Errorf("error body = %v, want error=invalid_request, the reason's message and a detail naming the field", body)
 	}
 	rec = httptest.NewRecorder()
 	Router().ServeHTTP(rec, httptest.NewRequest("GET", "/no-such-route", nil))

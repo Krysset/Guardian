@@ -18,6 +18,7 @@ import (
 
 	"guardian/internal/auth"
 	"guardian/internal/config"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/passkey"
 	db "guardian/internal/store"
@@ -93,7 +94,7 @@ func init() {
 // (config.LoginLimits), set by Configure.
 var loginLimits = config.DefaultLoginLimits
 
-const wrongLogin = "Wrong username or password."
+var wrongLogin = fault.WrongLogin.Message
 
 // continueTo is where a finished sign-in page sends the browser: back into the app's sign-in, or Home.
 func continueTo(returnTo string) string {
@@ -169,14 +170,14 @@ func renderLogin(w http.ResponseWriter, r *http.Request, page Page, status int) 
 	page.Title, page.CSRF = "Sign in", httpx.CSRFToken(w, r)
 	if page.PoW == nil && loginNeedsPoW(r) {
 		if p, err := NewPoW(); err != nil {
-			slog.Error("failed to make a proof-of-work puzzle", "error", err)
+			slog.ErrorContext(r.Context(), "failed to make a proof-of-work puzzle", "error", err)
 		} else {
 			page.PoW = &p
 		}
 	}
 	if opts, token, err := passkey.BeginPasskeyLogin(); err != nil {
 		if !errors.Is(err, passkey.ErrOff) {
-			slog.Error("failed to start a passkey sign-in", "error", err)
+			slog.ErrorContext(r.Context(), "failed to start a passkey sign-in", "error", err)
 		}
 	} else {
 		page.KeyOptions = string(opts)
@@ -194,7 +195,7 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 		renderLogin(w, r, Page{Error: msg, ReturnTo: returnTo}, status)
 	}
 	if !httpx.CSRFValid(r) {
-		showError(http.StatusForbidden, "The form had expired. Sign in again.")
+		showError(http.StatusForbidden, fault.FormExpired.Message)
 		return
 	}
 	token := httpx.FlowCookie(r, passkeyCookie)
@@ -205,7 +206,7 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	// that works gives it back.
 	if n, _ := db.RateLimitHit(ipKey, loginLimits.Window); n > loginLimits.PerIP {
 		httpx.CountRefused("login")
-		showError(http.StatusTooManyRequests, "Too many failed attempts. Try again in a few minutes.")
+		showError(http.StatusTooManyRequests, fault.TooManyFailures.Message)
 		return
 	}
 	accountID, name, err := passkey.FinishPasskeyLogin(token, []byte(r.PostFormValue("credential")))
@@ -219,15 +220,15 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, passkey.ErrExpired):
 		loginFailures.WithLabelValues("passkey", "expired").Inc()
-		showError(http.StatusBadRequest, "That took too long. Try again.")
+		showError(http.StatusBadRequest, fault.TookTooLong.Message)
 		return
 	case err != nil:
 		if !errors.Is(err, passkey.ErrNotRecognised) && !errors.Is(err, sql.ErrNoRows) {
-			slog.Error("failed to check a passkey", "error", err)
+			slog.ErrorContext(r.Context(), "failed to check a passkey", "error", err)
 		}
 		loginFailures.WithLabelValues("passkey", reason).Inc()
 		db.Audit("login.failure", accountID, "", ip, map[string]any{"method": "passkey"})
-		showError(http.StatusUnauthorized, "That passkey isn't registered here. Sign in with your password instead.")
+		showError(http.StatusUnauthorized, fault.PasskeyUnknown.Message)
 		return
 	}
 	db.RateLimitRefund(ipKey, loginLimits.Window)
@@ -257,7 +258,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		renderLogin(w, r, page, status)
 	}
 	if !httpx.CSRFValid(r) {
-		showError(http.StatusForbidden, "The form had expired. Sign in again.")
+		showError(http.StatusForbidden, fault.FormExpired.Message)
 		return
 	}
 	ip := httpx.ClientIP(r)
@@ -286,14 +287,14 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		// No password is checked, and the answer is the same for every account, so nothing needs hiding by
 		// spending the time a check takes: a refusal must stay cheap, or the limit would not limit the load.
 		httpx.CountRefused("login")
-		showError(http.StatusTooManyRequests, "Too many failed attempts. Try again in a few minutes.")
+		showError(http.StatusTooManyRequests, fault.TooManyFailures.Message)
 	}
 	// Right passwords are limited too, per account: one self-made account signing in over and over would
 	// otherwise keep the password checks busy for everyone.
 	successKey := "login-ok:account:" + acct.ID
 	counts, cerr := db.CountLoginAttempt(ipKey, userKey, successKey, accountKey, loginLimits.PerIP, loginLimits.Window)
 	if cerr != nil {
-		slog.Error("failed to count a sign-in attempt", "error", cerr)
+		slog.ErrorContext(r.Context(), "failed to count a sign-in attempt", "error", cerr)
 	}
 	ipN := counts.IP
 	if ipN > loginLimits.PerIP || counts.User > loginLimits.PerAccountAndIP {
@@ -304,7 +305,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		if counts.Successes >= signInsPerAccount {
 			db.RateLimitRefund(ipKey, loginLimits.Window, userKey)
 			httpx.CountRefused("login")
-			showError(http.StatusTooManyRequests, "Too many sign-ins to this account. Try again in a few minutes.")
+			showError(http.StatusTooManyRequests, fault.TooManyForAccount.Message)
 			return
 		}
 	}
@@ -315,7 +316,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		if r.PostFormValue("pow") == "" {
 			// The form was shown without a puzzle: show it again, with one.
 			powChecks.WithLabelValues("login", "missing").Inc()
-			showError(http.StatusBadRequest, "After several failed sign-ins, a quick check is needed. Sign in again.")
+			showError(http.StatusBadRequest, fault.PuzzleNeeded.Message)
 			return
 		}
 		if msg := checkFormPoW(r, "login"); msg != "" {
@@ -327,7 +328,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	if auth.Busy() {
 		db.RateLimitRefund(ipKey, loginLimits.Window, userKey)
 		httpx.CountRefused("busy")
-		showError(http.StatusServiceUnavailable, "Too many people are signing in right now. Try again in a moment.")
+		showError(http.StatusServiceUnavailable, fault.Busy.Message)
 		return
 	}
 	valid, reason := false, "wrong_password"
@@ -362,7 +363,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	if acct.Status == "pending" {
 		// The right password, but the sign-up waits for its email confirmation.
 		loginFailures.WithLabelValues("password", "email_unconfirmed").Inc()
-		msg := "Confirm your email address first: open the link we sent you."
+		msg := fault.EmailUnconfirmed.Message
 		if httpx.FlowCookie(r, signupCookie) != "" {
 			msg += " To get a new one, go back to the check-your-inbox page."
 		}
@@ -371,7 +372,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	next, reason, err := mfaAfterPassword(acct.ID)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	if next != "" {

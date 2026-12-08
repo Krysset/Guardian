@@ -12,10 +12,13 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"guardian/internal/trace"
 )
 
 // Message is one email to one recipient.
@@ -31,21 +34,28 @@ type Sender interface {
 	Send(ctx context.Context, m Message) error
 }
 
-var sent = promauto.NewCounterVec(prometheus.CounterOpts{
-	Namespace: "guardian", Name: "mail_sent_total", Help: "Emails by result: sent, failed (after retries) or dropped (queue full).",
-}, []string{"result"})
+// Emails by status, per replica: guardian_mail_total counts each email once when it is queued and once
+// more when it ends (sent, failed or dropped); guardian_mail_in_queue is how many are queued and not ended
+// yet, those waiting for a retry included.
+var (
+	emails = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "guardian", Name: "mail_total",
+		Help: "Emails by status: queued (accepted for sending), sent, failed (given up after retries) or dropped (not queued: the queue was full).",
+	}, []string{"status"})
+	inQueue atomic.Int64
+	_       = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "guardian", Name: "mail_in_queue",
+		Help: "Emails queued on this replica and not yet sent or given up, including those waiting for a retry. New ones are dropped while 256 wait for a worker.",
+	}, func() float64 { return float64(inQueue.Load()) })
+)
+
+func init() {
+	for _, s := range []string{"queued", "sent", "failed", "dropped"} {
+		emails.WithLabelValues(s)
+	}
+}
 
 const queueSize = 256
-
-// The queue's depth warns before emails are dropped, which happens at queueSize.
-var _ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
-	Namespace: "guardian", Name: "mail_queue_depth",
-	Help: "Emails waiting in this replica's queue; at 256 new ones are dropped (guardian_mail_sent_total{result=\"dropped\"}).",
-}, func() float64 {
-	mu.RLock()
-	defer mu.RUnlock()
-	return float64(len(queue))
-})
 
 // retryDelays are the waits between attempts. A failed email is given up after the last one.
 var retryDelays = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
@@ -57,7 +67,7 @@ const workers = 4
 var (
 	mu     sync.RWMutex
 	sender Sender
-	queue  chan Message
+	queue  chan queued
 	site   = Site{Name: "Guardian"}
 )
 
@@ -77,7 +87,7 @@ func Configure(s Sender, info Site) {
 		site.Name = "Guardian"
 	}
 	if s != nil && queue == nil {
-		queue = make(chan Message, queueSize)
+		queue = make(chan queued, queueSize)
 		for i := 0; i < workers; i++ {
 			go work(queue)
 		}
@@ -101,8 +111,9 @@ func currentSite() Site {
 	return site
 }
 
-// Enqueue queues a message for sending and returns at once.
-func Enqueue(m Message) {
+// Enqueue queues a message for sending and returns at once. The context's trace id (that of the request
+// that caused the email) goes with it, so a failure is logged under it.
+func Enqueue(ctx context.Context, m Message) {
 	mu.RLock()
 	q, on := queue, sender != nil
 	mu.RUnlock()
@@ -111,26 +122,29 @@ func Enqueue(m Message) {
 	}
 	inFlight.Add(1)
 	select {
-	case q <- m:
+	case q <- queued{Message: m, trace: trace.ID(ctx)}:
+		emails.WithLabelValues("queued").Inc()
+		inQueue.Add(1)
 	default:
 		inFlight.Done()
-		sent.WithLabelValues("dropped").Inc()
-		slog.Error("email queue is full; an email was dropped")
+		emails.WithLabelValues("dropped").Inc()
+		slog.ErrorContext(ctx, "email queue is full; an email was dropped")
 	}
 }
 
 // inFlight counts the queued messages not yet sent or given up, for Wait.
 var inFlight sync.WaitGroup
 
-// queued is a message and how many times it was tried.
+// queued is a message, the trace id of the request that caused it, and how many times it was tried.
 type queued struct {
 	Message
+	trace   string
 	attempt int
 }
 
-func work(q chan Message) {
+func work(q chan queued) {
 	for m := range q {
-		deliver(queued{Message: m})
+		deliver(m)
 	}
 }
 
@@ -154,19 +168,22 @@ func deliver(m queued) {
 	mu.RLock()
 	s := sender
 	mu.RUnlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	logCtx := trace.With(context.Background(), m.trace)
+	ctx, cancel := context.WithTimeout(logCtx, 30*time.Second)
 	err := s.Send(ctx, m.Message)
 	cancel()
 	switch {
 	case err == nil:
-		sent.WithLabelValues("sent").Inc()
+		emails.WithLabelValues("sent").Inc()
+		inQueue.Add(-1)
 		inFlight.Done()
 	case m.attempt == len(retryDelays):
-		sent.WithLabelValues("failed").Inc()
-		slog.Error("an email could not be sent", "error", redact(err, m.To))
+		emails.WithLabelValues("failed").Inc()
+		inQueue.Add(-1)
+		slog.ErrorContext(logCtx, "an email could not be sent", "error", redact(err, m.To))
 		inFlight.Done()
 	default:
-		slog.Warn("sending an email failed; trying again", "error", redact(err, m.To), "attempt", m.attempt+1)
+		slog.WarnContext(logCtx, "sending an email failed; trying again", "error", redact(err, m.To), "attempt", m.attempt+1)
 		m.attempt++
 		time.AfterFunc(retryDelays[m.attempt-1], func() { deliver(m) })
 	}

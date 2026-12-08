@@ -205,7 +205,11 @@ appear from that release; until then the page is drawn without them.
 - Actions: Go to your account (0.4); Sign out.
 
 **S9 Error**
-- Shows: a plain title, what happened, and what to do. Never technical details.
+- Shows: a plain title, what happened, and what to do, and the reference (the request's trace id) to give an
+  administrator, who finds the request in the logs with it. Never technical details, except on the broken-link
+  page: there "Details for the app's developers" says what exactly was wrong (the redirect URI that is not
+  registered, an unknown client id), so whoever runs the app can fix it without asking for Guardian's logs.
+- The words come from the error catalogue (`backend/internal/fault/catalogue.go`), like every other error.
 - Variants:
   - the app's sign-in link is broken (unknown app or redirect address): contact whoever runs the app;
   - session expired: start again from the app;

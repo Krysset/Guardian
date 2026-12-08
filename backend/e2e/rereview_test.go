@@ -165,7 +165,7 @@ func TestE2EUserTextInEmailsIsPlain(t *testing.T) {
 	testutil.Exec(t, `UPDATE user_group SET requestable = TRUE WHERE id = $1`, wiki)
 	br := newBrowser(t)
 	br.mustLogin("alice")
-	if m := br.call("PATCH", "/api/v1/me", map[string]any{"display_name": "Alice‮evil"}, 400); !strings.Contains(str(m["message"]), "invisible") {
+	if m := br.call("PATCH", "/api/v1/me", map[string]any{"display_name": "Alice‮evil"}, 400); !strings.Contains(str(m["detail"]), "invisible") {
 		t.Errorf("a name with a direction override: %v", m)
 	}
 	testutil.Exec(t, `UPDATE account SET display_name = $2 WHERE id = $1`, alice.ID, "Your‮ admin")

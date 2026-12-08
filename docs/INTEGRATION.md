@@ -4,6 +4,11 @@ Guardian is a standard OpenID Connect provider. Use any OIDC library, ask for th
 groups to your own permissions. Your app checks access tokens by itself; it does not call Guardian on every
 request.
 
+A worked example: `backend/sampleapp` is a small app written from this page alone (Go, standard library and a
+JWT library): sign-in with PKCE, groups to permissions, its own API checking access tokens, refresh,
+back-channel logout, two-factor for one action, and sign-out. The local stack runs it
+(`docs/LOCAL-SAMPLEAPP.md`) and the end-to-end tests drive it against Guardian.
+
 ## 1. Register the app (once, as a Guardian administrator)
 
 ```
@@ -22,7 +27,9 @@ POST /api/v1/apps                (administrator session, JSON; see docs/openapi.
 }
 ```
 
-The answer contains `client_id` and, once, `client_secret`. Keep both in a Kubernetes Secret.
+The answer contains `client_id` and, once, `client_secret`. Keep both in a Kubernetes Secret. For a scripted
+setup, `guardian apps create --file app.json` registers the same body from the command line
+(`docs/INSTALL.md`, "First sign-in").
 
 - **`access_rule`:** with `groups` (the default) only members of a linked group can sign in to the app;
   Guardian refuses everyone else before your app sees them. With `anyone` every account can sign in.
@@ -306,6 +313,34 @@ An app that can take its user from HTTP headers (SonarQube, many internal tools)
   app trusts them without checking.
 - The proxy's `/oauth2/sign_out?rd=<Guardian>/logout` signs out of both; the app's own "Log out" usually only
   ends the app's session, and the proxy signs the user straight back in.
+
+## Errors and references
+
+Every error from `/api/v1` has the same body:
+
+```json
+{"error": "invalid_request", "message": "Some of what was sent is not valid. Check it and try again.",
+ "detail": "limit must be a whole number from 1 to 200", "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"}
+```
+
+- **`error`** is the code to branch on. The list is `backend/internal/fault/catalogue.go`.
+- **`message`** is for people, in plain words; show it as it is. One situation always has the same message.
+- **`detail`**, when there is more to say, is for you: what exactly was wrong with the request.
+- **`trace_id`** is the request's trace id, also in the `X-Trace-Id` header of every answer, errors or not.
+  Guardian's log lines for the request carry it, so it is what to give a Guardian administrator about a
+  `server_error`. The OIDC endpoints' errors (`/token`, `/revoke`, `/introspect`) carry it too, and a
+  `server_error`'s `error_description` names it.
+
+**Tracing across your app and Guardian.** Send a W3C `traceparent` header and Guardian uses its trace id
+for the request instead of making one, so its log lines join your trace. Back-channel logouts arrive with a
+`traceparent` that continues the trace of the request that ended the session (a sign-out, a removal from a
+group): log it, and both sides of a logout can be found together. The sample app does both
+(`backend/sampleapp`).
+
+**A broken sign-in link.** When `/authorize` cannot send the browser back to your app (an unknown
+`client_id`, a `redirect_uri` that is not registered), Guardian shows its "The sign-in link is broken" page.
+Its "Details for the app's developers" says exactly what was wrong; the reference finds the request in
+Guardian's logs.
 
 ## What Guardian does not decide
 

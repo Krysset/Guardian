@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	"guardian/internal/passkey"
@@ -38,7 +39,7 @@ func factorGuard(w http.ResponseWriter, r *http.Request) bool {
 	if !httpx.PassedMFA(r) {
 		has, err := db.HasSecondFactor(httpx.AccountID(r))
 		if err != nil {
-			accountFail(w, err)
+			accountFail(w, r, err)
 			return false
 		}
 		if has && !httpx.RequireMFASession(w, r) {
@@ -48,26 +49,26 @@ func factorGuard(w http.ResponseWriter, r *http.Request) bool {
 	return httpx.RequireReauth(w, r)
 }
 
-func mfaFail(w http.ResponseWriter, err error) {
+func mfaFail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, web.ErrSetupExpired), errors.Is(err, passkey.ErrExpired):
-		httpx.ErrorCode(w, http.StatusBadRequest, "setup_expired", "The setup has expired or does not belong to this account; start again")
+		httpx.Fail(w, r, fault.TookTooLong)
 	case errors.Is(err, web.ErrWrongCode):
-		httpx.ErrorCode(w, http.StatusBadRequest, "wrong_code", "The code is wrong")
+		httpx.Fail(w, r, fault.WrongSetupCode)
 	case errors.Is(err, passkey.ErrNotRecognised):
-		httpx.ErrorCode(w, http.StatusBadRequest, "key_not_recognised", "The security key's answer could not be checked; try again")
+		httpx.Fail(w, r, fault.KeyNotChecked)
 	case errors.Is(err, db.ErrCredentialInUse):
-		httpx.ErrorCode(w, http.StatusConflict, "key_registered", "That security key is already registered")
+		httpx.Fail(w, r, fault.KeyRegistered)
 	case errors.Is(err, db.ErrNoTOTP):
-		httpx.ErrorCode(w, http.StatusConflict, "no_totp", "The account has no authenticator app")
+		httpx.Fail(w, r, fault.NoTOTP)
 	case errors.Is(err, db.ErrNoSecondFactor):
-		httpx.ErrorCode(w, http.StatusConflict, "no_second_factor", "Set up an authenticator app or a security key first")
+		httpx.Fail(w, r, fault.NoSecondFactor)
 	case errors.Is(err, db.ErrKeyNotFound):
-		httpx.ErrorCode(w, http.StatusNotFound, "not_found", "No such security key")
+		httpx.Fail(w, r, fault.KeyNotFound)
 	case errors.Is(err, passkey.ErrNoKeys):
-		httpx.ErrorCode(w, http.StatusConflict, "no_keys", "The account has no security keys")
+		httpx.Fail(w, r, fault.NoKeys)
 	default:
-		accountFail(w, err)
+		accountFail(w, r, err)
 	}
 }
 
@@ -77,12 +78,12 @@ func startTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := db.GetAccount(httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	view, err := web.NewTOTPSetup(acct)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, view)
@@ -98,7 +99,7 @@ func confirmTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	codes, token, err := web.ConfirmTOTPSetup(httpx.AccountID(r), req.SetupToken, req.Code)
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"recovery_codes": codes, "setup_token": token})
@@ -115,20 +116,20 @@ func finishSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := db.GetAccount(httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
-	if hashingBusy(w) {
+	if hashingBusy(w, r) {
 		return
 	}
-	amr, err := web.FinishSetup(acct, req.SetupToken, req.RecoveryCode, httpx.ClientIP(r))
+	amr, err := web.FinishSetup(r.Context(), acct, req.SetupToken, req.RecoveryCode, httpx.ClientIP(r))
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	// The session has just shown it holds the app or the key.
 	if err := db.StepUpSession(httpx.SessionID(r), amr); err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	httpx.NoContent(w)
@@ -140,7 +141,7 @@ func startKeySetup(w http.ResponseWriter, r *http.Request) {
 	}
 	opts, token, err := passkey.BeginRegistration(httpx.AccountID(r))
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"options": opts, "setup_token": token})
@@ -157,25 +158,25 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 	}
 	name, ok := web.KeyName(req.Name)
 	if !ok {
-		httpx.Error(w, http.StatusBadRequest, "name must be at most 64 characters")
+		httpx.Fail(w, r, fault.Invalid.With("name must be at most 64 characters"))
 		return
 	}
 	acct, err := db.GetAccount(httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	k, err := passkey.FinishRegistration(acct.ID, req.SetupToken, req.Credential)
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
-	if hashingBusy(w) {
+	if hashingBusy(w, r) {
 		return
 	}
-	saved, codes, token, err := web.AddKey(acct, name, k, httpx.ClientIP(r))
+	saved, codes, token, err := web.AddKey(r.Context(), acct, name, k, httpx.ClientIP(r))
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	if saved == nil {
@@ -183,7 +184,7 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := db.StepUpSession(httpx.SessionID(r), "hwk"); err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"key": saved})
@@ -198,13 +199,13 @@ func renameKey(w http.ResponseWriter, r *http.Request) {
 	}
 	name, ok := web.KeyName(req.Name)
 	if !ok || strings.TrimSpace(req.Name) == "" {
-		httpx.Error(w, http.StatusBadRequest, "name must be 1-64 characters")
+		httpx.Fail(w, r, fault.Invalid.With("name must be 1-64 characters"))
 		return
 	}
 	id := httpx.AccountID(r)
 	k, err := db.RenameSecurityKey(id, chi.URLParam(r, "key"), name)
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	db.Audit("mfa.key_renamed", id, "", httpx.ClientIP(r), map[string]any{"key_name": name})
@@ -223,20 +224,19 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 	id := httpx.AccountID(r)
 	reason, err := db.MFARequirement(id)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	name, _, err := db.RemoveFactor(id, factor, reason != "")
 	if errors.Is(err, db.ErrLastPasskey) {
-		httpx.ErrorCode(w, http.StatusConflict, "last_passkey",
-			"This is your last passkey, and your account has no password. Add another passkey or set a password first.")
+		httpx.Fail(w, r, fault.LastPasskey)
 		return
 	}
 	if errors.Is(err, db.ErrLastFactor) {
-		httpx.ErrorCode(w, http.StatusConflict, "mfa_required", reason+" Keep at least one two-factor method.")
+		httpx.Fail(w, r, fault.LastFactor.With(reason+" Keep at least one two-factor method."))
 		return
 	} else if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	method, event, detail := "Authenticator app", "mfa.totp_removed", map[string]any(nil)
@@ -245,7 +245,7 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 	}
 	db.Audit(event, id, "", httpx.ClientIP(r), detail)
 	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
-		mail.Enqueue(mail.TwoFactorChanged(acct.Email, false, method, time.Now(), acct.Zoneinfo))
+		mail.Enqueue(r.Context(), mail.TwoFactorChanged(acct.Email, false, method, time.Now(), acct.Zoneinfo))
 	}
 	httpx.NoContent(w)
 }
@@ -257,15 +257,15 @@ func renewRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	}
 	id := httpx.AccountID(r)
 	if has, err := db.HasSecondFactor(id); err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	} else if !has {
-		mfaFail(w, db.ErrNoSecondFactor)
+		mfaFail(w, r, db.ErrNoSecondFactor)
 		return
 	}
 	codes, token, err := web.NewRecoveryCodeSet(id)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"recovery_codes": codes, "setup_token": token})
@@ -279,11 +279,11 @@ func finishRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
-	if hashingBusy(w) {
+	if hashingBusy(w, r) {
 		return
 	}
 	if err := web.FinishRecoveryCodes(httpx.AccountID(r), req.SetupToken, req.RecoveryCode, httpx.ClientIP(r)); err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	httpx.NoContent(w)
@@ -300,7 +300,7 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 	}
 	reasons, ok := mail.ResetReasons(req.Reasons)
 	if !ok {
-		httpx.Error(w, http.StatusBadRequest, "reasons must name one or more of: "+strings.Join(mail.ResetReasonCodes(), ", "))
+		httpx.Fail(w, r, fault.Invalid.With("reasons must name one or more of: "+strings.Join(mail.ResetReasonCodes(), ", ")))
 		return
 	}
 	if !httpx.RequireReauth(w, r) {
@@ -308,33 +308,32 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := db.GetAccount(chi.URLParam(r, "account"))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	if !acct.HasPassword {
-		httpx.ErrorCode(w, http.StatusConflict, "passwordless",
-			"This account signs in with passkeys only, so resetting two-factor would lock it out. Set a temporary password first.")
+		httpx.Fail(w, r, fault.Passwordless)
 		return
 	}
 	n, err := db.RemoveMFA(acct.ID)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	if n == 0 {
-		httpx.ErrorCode(w, http.StatusConflict, "no_totp", "The account has no two-factor methods")
+		httpx.Fail(w, r, fault.NoTOTP)
 		return
 	}
 	notices, err := db.RevokeOtherSessions(acct.ID, "")
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	db.Audit("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
 		map[string]any{"account": acct.ID, "reasons": reasons, "sessions_ended": true})
 	if acct.Email != "" {
-		mail.Enqueue(mail.TwoFactorReset(acct.Email, reasons, time.Now(), acct.Zoneinfo))
+		mail.Enqueue(r.Context(), mail.TwoFactorReset(acct.Email, reasons, time.Now(), acct.Zoneinfo))
 	}
 	httpx.NoContent(w)
 }

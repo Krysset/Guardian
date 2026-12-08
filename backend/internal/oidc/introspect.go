@@ -23,24 +23,24 @@ func introspectEndpoint(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Pragma", "no-cache")
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	if err := r.ParseForm(); err != nil {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "Malformed request body")
+		oauthError(w, r, http.StatusBadRequest, "invalid_request", "Malformed request body")
 		return
 	}
 	app, ok, _, _ := authenticateClient(r)
 	if !ok || app.ClientType != "confidential" {
-		oauthError(w, http.StatusUnauthorized, "invalid_client", "Only apps with a secret may introspect tokens")
+		oauthError(w, r, http.StatusUnauthorized, "invalid_client", "Only apps with a secret may introspect tokens")
 		return
 	}
 	token := r.PostFormValue("token")
 	if token == "" {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "token is required")
+		oauthError(w, r, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
 	// token_type_hint is only a hint (RFC 7662 2.1): both kinds are tried, refresh tokens only if the token
 	// is not a JWT.
 	answer, err := introspect(app, token)
 	if err != nil {
-		oauthError(w, http.StatusInternalServerError, "server_error", "")
+		oauthFailed(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, answer)

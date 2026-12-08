@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	db "guardian/internal/store"
 )
 
@@ -16,7 +17,7 @@ import (
 func serveMedia(w http.ResponseWriter, r *http.Request) {
 	img, err := db.GetImage(chi.URLParam(r, "id"))
 	if err != nil {
-		Error(w, NotFound)
+		Fail(w, r, fault.PageNotFound)
 		return
 	}
 	h := w.Header()

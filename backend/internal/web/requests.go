@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
@@ -47,7 +48,7 @@ func AskToJoin(r *http.Request, accountID, groupID, message string) (db.GroupReq
 	db.Audit("group.request_made", accountID, "", httpx.ClientIP(r), map[string]any{"group": groupID, "request": q.ID})
 	deciders, err := db.GroupDeciders(groupID)
 	if err != nil {
-		slog.Error("failed to find who decides a group request", "error", err)
+		slog.ErrorContext(r.Context(), "failed to find who decides a group request", "error", err)
 	}
 	group, _ := db.GetGroup(groupID)
 	// Requests for a group without owners (or owned by the administrators' group) are the administrators'
@@ -58,7 +59,7 @@ func AskToJoin(r *http.Request, accountID, groupID, message string) (db.GroupReq
 	}
 	for _, d := range deciders {
 		// Named by username: the display name is the requester's own text (see mail.GroupRequested).
-		notify(d, kind, q.Username+" asks to join "+q.GroupName, link, func() mail.Message {
+		notify(r.Context(), d, kind, q.Username+" asks to join "+q.GroupName, link, func() mail.Message {
 			return mail.GroupRequested(d.Email, q.Username, q.DisplayName, q.GroupName, message, link, NotificationsURL(), q.CreatedAt, d.Zoneinfo)
 		})
 	}
@@ -82,7 +83,7 @@ func DecideRequest(r *http.Request, groupID, requestID, via string, approve bool
 		db.Audit("group.request_denied", by, "", httpx.ClientIP(r), meta)
 	}
 	if acct, err := db.GetAccount(q.AccountID); err == nil && acct.Email != "" {
-		mail.Enqueue(mail.GroupRequestDecided(acct.Email, q.GroupName, approve, httpx.Issuer+"/account/groups", time.Now(), acct.Zoneinfo))
+		mail.Enqueue(r.Context(), mail.GroupRequestDecided(acct.Email, q.GroupName, approve, httpx.Issuer+"/account/groups", time.Now(), acct.Zoneinfo))
 	}
 	return q, nil
 }
@@ -93,7 +94,7 @@ func requestAccessSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
 	sess, ok := httpx.SessionFromRequest(r)
 	if !ok || !httpx.CSRFValid(r) {
-		Error(w, FormExpired)
+		Fail(w, r, fault.PageFormExpired)
 		return
 	}
 	returnTo := httpx.SafeReturnTo(r.PostFormValue("return_to"))
@@ -107,8 +108,7 @@ func requestAccessSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, db.ErrNotRequestable):
 		outcome = "closed"
 	case err != nil:
-		slog.Error("failed to record a group request", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to record a group request"))
 		return
 	}
 	if returnTo == "" {
@@ -125,11 +125,11 @@ func RequestNotice(outcome string) string {
 	case "sent":
 		return "Your request was sent. You get an email when it is decided."
 	case "already":
-		return "You have asked to join that group already. You get an email when it is decided."
+		return fault.AlreadyRequested.Message
 	case "limit":
-		return "You have asked too many times in the last hour. Try again later."
+		return fault.TooManyRequests.Message
 	case "closed":
-		return "That group can no longer be asked for."
+		return fault.NoLongerOpen.Message
 	}
 	return ""
 }

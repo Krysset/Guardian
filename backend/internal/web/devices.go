@@ -45,19 +45,19 @@ func deviceHash(w http.ResponseWriter, r *http.Request) (string, error) {
 func rememberDevice(w http.ResponseWriter, r *http.Request, acct db.Account, notifyNew bool) {
 	hash, err := deviceHash(w, r)
 	if err != nil {
-		slog.Error("failed to make a device cookie", "error", err)
+		slog.ErrorContext(r.Context(), "failed to make a device cookie", "error", err)
 		return
 	}
 	isNew, hadOthers, err := db.RememberDevice(acct.ID, hash)
 	if err != nil {
-		slog.Error("failed to remember a sign-in's browser", "error", err)
+		slog.ErrorContext(r.Context(), "failed to remember a sign-in's browser", "error", err)
 		return
 	}
 	if !notifyNew || !isNew || !hadOthers || acct.Email == "" {
 		return
 	}
 	browser, ip, when := httpx.DescribeUserAgent(r.UserAgent()), httpx.ClientIP(r), time.Now()
-	notify(acct, KindNewSignIn, "New sign-in from "+browser, httpx.Issuer+"/account/sessions", func() mail.Message {
+	notify(r.Context(), acct, KindNewSignIn, "New sign-in from "+browser, httpx.Issuer+"/account/sessions", func() mail.Message {
 		return mail.NewSignIn(acct.Email, browser, ip, httpx.Issuer+"/account/sessions", NotificationsURL(), when, acct.Zoneinfo)
 	})
 }

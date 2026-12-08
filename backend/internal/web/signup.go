@@ -2,13 +2,13 @@ package web
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
@@ -50,14 +50,14 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		Render(w, status, "signup", page)
 	}
 	if !httpx.CSRFValid(r) {
-		page.Error = "The form had expired. Fill in the passwords again."
+		page.Error = fault.FormExpired.Message
 		show(http.StatusForbidden)
 		return
 	}
 	// The honeypot: people never see this field; bots that fill in every field do.
 	if r.PostFormValue("website") != "" {
 		honeypotHit(r, "signup")
-		page.Error = "We couldn't create the account. Try again."
+		page.Error = fault.SignupFailed.Message
 		show(http.StatusBadRequest)
 		return
 	}
@@ -67,10 +67,10 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ValidUsername(username) {
-		page.FieldErrors["username"] = "Use 3–64 letters, digits, dots, dashes or underscores."
+		page.FieldErrors["username"] = fault.UsernameRule.Message
 	}
 	if email == "" && RequireEmail() {
-		page.FieldErrors["email"] = "Enter your email address."
+		page.FieldErrors["email"] = fault.EmailMissing.Message
 	} else if email != "" {
 		if msg := emailProblem(email); msg != "" {
 			page.FieldErrors["email"] = msg
@@ -79,7 +79,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 	if msg := PasswordProblem(password, username); msg != "" {
 		page.FieldErrors["password"] = msg
 	} else if password != password2 {
-		page.FieldErrors["password2"] = "The passwords don't match."
+		page.FieldErrors["password2"] = fault.PasswordsDiffer.Message
 	}
 	if len(page.FieldErrors) > 0 {
 		show(http.StatusBadRequest)
@@ -89,21 +89,20 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 	acct, err := CreateAccount(r, username, password, email != "")
 	switch {
 	case errors.Is(err, ErrUsernameTaken):
-		page.FieldErrors["username"] = "That username is taken."
+		page.FieldErrors["username"] = fault.UsernameTaken.Message
 		show(http.StatusConflict)
 		return
 	case errors.Is(err, ErrBusy):
-		page.Error = "Too many people are signing up right now. Try again in a moment."
+		page.Error = fault.BusySignup.Message
 		show(http.StatusServiceUnavailable)
 		return
 	case errors.Is(err, ErrTooManySignups):
-		page.Error = "Too many accounts were created from your network. Try again in an hour."
+		page.Error = fault.TooManySignups.Message
 		w.Header().Set("Retry-After", strconv.Itoa(int(SignupWindow.Seconds())))
 		show(http.StatusTooManyRequests)
 		return
 	case err != nil:
-		slog.Error("failed to create an account", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to create an account"))
 		return
 	}
 
@@ -112,11 +111,10 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		// address, and be signed in by the link.
 		cookie, err := auth.RandomToken(32)
 		if err == nil {
-			err = SendConfirmation(acct, email, true, auth.HashToken(cookie), returnTo)
+			err = SendConfirmation(r.Context(), acct, email, true, auth.HashToken(cookie), returnTo)
 		}
 		if err != nil {
-			slog.Error("failed to send the sign-up confirmation", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to send the sign-up confirmation"))
 			return
 		}
 		httpx.SetFlowCookie(w, signupCookie, cookie, db.PendingSignupLifetime)
@@ -126,8 +124,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 
 	// Sign-up signs the new account in and continues where it started.
 	if _, err := startReplacingSession(w, r, acct.ID); err != nil {
-		slog.Error("failed to start a session", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to start a session"))
 		return
 	}
 	rememberDevice(w, r, acct, false) // its first browser: nothing to tell

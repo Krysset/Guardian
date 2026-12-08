@@ -2,7 +2,11 @@
 // for information about these interfaces
 declare global {
 	namespace App {
-		// interface Error {}
+		interface Error {
+			message: string;
+			/** The failed request's trace id, for an administrator to find it in Guardian's logs. */
+			reference?: string;
+		}
 		// interface Locals {}
 		// interface PageData {}
 		// interface PageState {}

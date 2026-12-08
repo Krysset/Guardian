@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	"guardian/internal/passkey"
@@ -22,16 +23,16 @@ import (
 func startPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 	acct, err := db.GetAccount(httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	if !acct.HasPassword {
-		httpx.ErrorCode(w, http.StatusConflict, "no_password", "Your account has no password.")
+		httpx.Fail(w, r, fault.NoPassword)
 		return
 	}
 	opts, token, err := passkey.BeginPasskeyLogin()
 	if err != nil {
-		mfaFail(w, err)
+		mfaFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"options": opts, "token": token})
@@ -48,40 +49,39 @@ func finishPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 	id := httpx.AccountID(r)
 	// Attempts count against the same limit as confirming it's you.
 	if err := web.CountReauthAttempt(id); errors.Is(err, web.ErrTooManyAttempts) {
-		httpx.ErrorCode(w, http.StatusTooManyRequests, "rate_limited", "Too many attempts. Try again in 15 minutes.")
+		httpx.Fail(w, r, fault.TooManyAttempts)
 		return
 	} else if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	signedIn, _, err := passkey.FinishPasskeyLogin(req.Token, req.Credential)
 	switch {
 	case errors.Is(err, passkey.ErrExpired):
-		httpx.ErrorCode(w, http.StatusBadRequest, "setup_expired", "That took too long; try again.")
+		httpx.Fail(w, r, fault.TookTooLong)
 		return
 	case errors.Is(err, passkey.ErrNotRecognised) || (err == nil && signedIn != id):
-		httpx.ErrorCode(w, http.StatusBadRequest, "key_not_recognised",
-			"That passkey does not sign in to this account on its own. Use a passkey of this account, or add one first.")
+		httpx.Fail(w, r, fault.PasskeyElsewhere)
 		return
 	case err != nil:
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	switch err := db.RemovePassword(id); {
 	case errors.Is(err, db.ErrNoPassword):
-		httpx.ErrorCode(w, http.StatusConflict, "no_password", "Your account has no password.")
+		httpx.Fail(w, r, fault.NoPassword)
 		return
 	case errors.Is(err, db.ErrNoPasskey):
-		httpx.ErrorCode(w, http.StatusConflict, "no_passkey", "Add a passkey first.")
+		httpx.Fail(w, r, fault.NoPasskey)
 		return
 	case err != nil:
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	web.ReauthSucceeded(id)
 	db.Audit("password.removed", id, "", httpx.ClientIP(r), nil)
 	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
-		mail.Enqueue(mail.PasswordRemoved(acct.Email, time.Now(), acct.Zoneinfo))
+		mail.Enqueue(r.Context(), mail.PasswordRemoved(acct.Email, time.Now(), acct.Zoneinfo))
 	}
 	httpx.NoContent(w)
 }

@@ -24,7 +24,9 @@ docker compose up --build
   the first sign-in asks for a new password.
 - Metrics and health checks: <http://localhost:3002/metrics>, `/healthz`, `/readyz`.
 - Mailpit: <http://localhost:3003> catches every email Guardian sends (confirmation and reset links).
-- To try a real app, follow [docs/LOCAL-GRAFANA.md](docs/LOCAL-GRAFANA.md).
+- Sample app: <http://localhost:3007>, a notes app that signs in through Guardian, registered automatically.
+  Add yourself to its "Sample writers" group first ([docs/LOCAL-SAMPLEAPP.md](docs/LOCAL-SAMPLEAPP.md)).
+- To try a real off-the-shelf app, follow [docs/LOCAL-GRAFANA.md](docs/LOCAL-GRAFANA.md).
 
 The passwords and keys in `docker-compose.yml` are throwaway development values.
 
@@ -61,6 +63,7 @@ For app developers:
 - [docs/INTEGRATION.md](docs/INTEGRATION.md): how to connect an app.
 - [docs/INSTALL.md](docs/INSTALL.md): installing Guardian in Kubernetes with the Helm chart.
 - [docs/openapi.yaml](docs/openapi.yaml): the JSON API, `/api/v1`.
+- [docs/LOCAL-SAMPLEAPP.md](docs/LOCAL-SAMPLEAPP.md): the local stack's sample app, an integration written from INTEGRATION.md alone.
 - [docs/LOCAL-GRAFANA.md](docs/LOCAL-GRAFANA.md): try the whole sign-in flow locally with Grafana.
 
 For operators:

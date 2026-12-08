@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"guardian/internal/logout"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
@@ -40,7 +42,7 @@ var ErrTooManyMails = errors.New("too many emails for this account; try again in
 
 // SendConfirmation emails a link that confirms address for the account (E1). At sign-up, browser is the
 // hash of the browser's sign-up cookie and returnTo is where sign-in continues afterwards.
-func SendConfirmation(acct db.Account, address string, signup bool, browser, returnTo string) error {
+func SendConfirmation(ctx context.Context, acct db.Account, address string, signup bool, browser, returnTo string) error {
 	if allowed, err := mailAllowed(acct.ID); err != nil {
 		return err
 	} else if !allowed {
@@ -69,14 +71,14 @@ func SendConfirmation(acct db.Account, address string, signup bool, browser, ret
 		return nil
 	}
 	if used && signup {
-		mail.Enqueue(mail.AddressHasAccount(address, httpx.Issuer+"/login", httpx.Issuer+"/forgot"))
+		mail.Enqueue(ctx, mail.AddressHasAccount(address, httpx.Issuer+"/login", httpx.Issuer+"/forgot"))
 		return nil
 	}
 	if used {
-		mail.Enqueue(mail.AddressAddedElsewhere(address))
+		mail.Enqueue(ctx, mail.AddressAddedElsewhere(address))
 		return nil
 	}
-	mail.Enqueue(mail.ConfirmAddress(address, httpx.Issuer+"/confirm?token="+token, t.ExpiresAt, acct.Zoneinfo, signup))
+	mail.Enqueue(ctx, mail.ConfirmAddress(address, httpx.Issuer+"/confirm?token="+token, t.ExpiresAt, acct.Zoneinfo, signup))
 	return nil
 }
 
@@ -109,9 +111,9 @@ func mailAllowed(accountID string) (bool, error) {
 }
 
 // NotifyPasswordChanged sends E3 when the account has an email address.
-func NotifyPasswordChanged(acct db.Account) {
+func NotifyPasswordChanged(ctx context.Context, acct db.Account) {
 	if acct.Email != "" {
-		mail.Enqueue(mail.PasswordChanged(acct.Email, time.Now(), acct.Zoneinfo))
+		mail.Enqueue(ctx, mail.PasswordChanged(acct.Email, time.Now(), acct.Zoneinfo))
 	}
 }
 
@@ -158,7 +160,7 @@ func inboxSubmit(w http.ResponseWriter, r *http.Request) {
 		Render(w, status, "inbox", page)
 	}
 	if !httpx.CSRFValid(r) {
-		page.Error = "The form had expired. Try again."
+		page.Error = fault.FormExpired.Message
 		show(http.StatusForbidden)
 		return
 	}
@@ -172,15 +174,14 @@ func inboxSubmit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := SendConfirmation(acct, address, true, t.Metadata.Browser, t.Metadata.ReturnTo)
+	err := SendConfirmation(r.Context(), acct, address, true, t.Metadata.Browser, t.Metadata.ReturnTo)
 	if errors.Is(err, ErrTooManyMails) {
-		page.Error = "We have sent several links already. Wait an hour, then try again."
+		page.Error = fault.TooManyLinks.Message
 		show(http.StatusTooManyRequests)
 		return
 	}
 	if err != nil {
-		slog.Error("failed to send a confirmation link", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to send a confirmation link"))
 		return
 	}
 	page.Email, page.Change = mail.Mask(address), false
@@ -192,7 +193,7 @@ func inboxSubmit(w http.ResponseWriter, r *http.Request) {
 // is not said here: SendConfirmation tells the address's owner instead.
 func emailProblem(address string) string {
 	if !ValidEmail(address) {
-		return "Enter an email address such as name@example.com."
+		return fault.EmailRule.Message
 	}
 	return ""
 }
@@ -207,7 +208,7 @@ func confirmPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	t, err := db.PeekAccountToken(auth.HashToken(token), db.TokenEmailVerify)
 	if err != nil {
-		confirmFailed(w, t, err)
+		confirmFailed(w, r, t, err)
 		return
 	}
 	if !t.Metadata.Signup && !signedInAs(r, t.AccountID) {
@@ -254,7 +255,7 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 		if cookie := httpx.FlowCookie(r, signupCookie); cookie != "" && auth.HashToken(cookie) == t.Metadata.Browser {
 			httpx.ClearFlowCookie(w, signupCookie)
 			if _, err := startReplacingSession(w, r, t.AccountID); err != nil {
-				Error(w, ServerError)
+				ServerError(w, r, err)
 				return
 			}
 			rememberDevice(w, r, db.Account{ID: t.AccountID}, false) // its first browser: nothing to tell
@@ -271,12 +272,12 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		result(w, "warn", "This address can't be used", "Another account started using it first. Choose a different address.", &Link{"Continue", "/"})
 	default:
-		confirmFailed(w, t, err)
+		confirmFailed(w, r, t, err)
 	}
 }
 
 // confirmFailed shows why a confirmation link does not work.
-func confirmFailed(w http.ResponseWriter, t db.AccountToken, err error) {
+func confirmFailed(w http.ResponseWriter, r *http.Request, t db.AccountToken, err error) {
 	switch {
 	case t.Metadata.Signup && errors.Is(err, db.ErrTokenExpired):
 		result(w, "warn", "This link has expired", "Ask for a new one.", &Link{"Send a new link", "/signup/inbox"})
@@ -285,8 +286,7 @@ func confirmFailed(w http.ResponseWriter, t db.AccountToken, err error) {
 	case errors.Is(err, db.ErrTokenExpired), errors.Is(err, db.ErrTokenInvalid):
 		result(w, "warn", "This link has expired", "Ask for a new one.", &Link{"Continue", "/"})
 	default:
-		slog.Error("failed to confirm an email address", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to confirm an email address"))
 	}
 }
 
@@ -319,7 +319,7 @@ func forgotSubmit(w http.ResponseWriter, r *http.Request) {
 		page.Login = login
 	}
 	if !httpx.CSRFValid(r) {
-		page.Error = "The form had expired. Try again."
+		page.Error = fault.FormExpired.Message
 		page.CSRF = httpx.CSRFToken(w, r)
 		Render(w, http.StatusForbidden, "forgot", page)
 		return
@@ -339,12 +339,12 @@ func forgotSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := db.RateLimitHit("forgot:ip:"+httpx.LimitAddress(ip), mailWindow)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	if n > forgotPerIP {
 		httpx.CountRefused("forgot")
-		page.Error = "Too many requests from your network. Try again in an hour."
+		page.Error = fault.TooManyFromNetwork.Message
 		page.CSRF = httpx.CSRFToken(w, r)
 		Render(w, http.StatusTooManyRequests, "forgot", page)
 		return
@@ -353,15 +353,15 @@ func forgotSubmit(w http.ResponseWriter, r *http.Request) {
 		// After the answer, not before: looking the account up, making a link and queueing it takes longer
 		// for a real account with an address, and the answer must not show that.
 		go func() {
-			if err := sendResetLink(login, ip); err != nil {
-				slog.Error("failed to send a password reset link", "error", err)
+			if err := sendResetLink(r.Context(), login, ip); err != nil {
+				slog.ErrorContext(r.Context(), "failed to send a password reset link", "error", err)
 			}
 		}()
 	}
 	Render(w, http.StatusOK, "forgot", Page{Title: "Forgot password", Sent: true})
 }
 
-func sendResetLink(login, ip string) error {
+func sendResetLink(ctx context.Context, login, ip string) error {
 	acct, _, err := db.GetAccountForLogin(login)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (acct.Email == "" || acct.Status != "active")) {
 		return nil
@@ -381,7 +381,7 @@ func sendResetLink(login, ip string) error {
 		return err
 	}
 	db.Audit("password.reset_requested", acct.ID, "", ip, nil)
-	mail.Enqueue(mail.ResetPassword(acct.Email, httpx.Issuer+"/reset?token="+url.QueryEscape(token), t.ExpiresAt, acct.Zoneinfo))
+	mail.Enqueue(ctx, mail.ResetPassword(acct.Email, httpx.Issuer+"/reset?token="+url.QueryEscape(token), t.ExpiresAt, acct.Zoneinfo))
 	return nil
 }
 
@@ -411,13 +411,12 @@ func resetPage(w http.ResponseWriter, r *http.Request) {
 func renderPasskeyReset(w http.ResponseWriter, r *http.Request, acct db.Account, page Page, status int) {
 	opts, keyToken, err := passkey.BeginPasskeyRegistration(acct.ID)
 	if err != nil {
-		slog.Error("failed to start adding a passkey", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to start adding a passkey"))
 		return
 	}
 	st, err := db.GetMFAStatus(acct.ID)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	page.Title, page.KeyOptions, page.KeyToken = "Add a passkey", string(opts), keyToken
@@ -440,23 +439,23 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 	page := Page{Token: token, FieldErrors: map[string]string{}}
 	again := func(status int) { renderPasskeyReset(w, r, acct, page, status) }
 	if n, err := db.RateLimitHit("reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), mailWindow); err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	} else if n > resetPerIP {
 		httpx.CountRefused("reset")
-		page.Error = "Too many attempts from your network. Try again in an hour."
+		page.Error = fault.TooManyFromNetwork.Message
 		again(http.StatusTooManyRequests)
 		return
 	}
 	key, err := passkey.FinishRegistration(acct.ID, r.PostFormValue("key_token"), []byte(r.PostFormValue("credential")))
 	if err != nil {
-		page.Error = "The passkey was not added. Try again."
+		page.Error = fault.PasskeyNotAdded.Message
 		again(http.StatusBadRequest)
 		return
 	}
 	st, err := db.GetMFAStatus(acct.ID)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	if st.TOTP || st.RecoveryCodesLeft > 0 {
@@ -465,14 +464,14 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 		ok, _, _, err := VerifySecondFactor(acct.ID, code, recovery)
 		switch {
 		case errors.Is(err, ErrTooManyAttempts):
-			page.Error = "Too many wrong codes. Try again in 15 minutes."
+			page.Error = fault.TooManyCodes.Message
 			again(http.StatusTooManyRequests)
 			return
 		case err != nil:
-			Error(w, ServerError)
+			ServerError(w, r, err)
 			return
 		case !ok:
-			page.FieldErrors["code"] = "That code is not right. Use a code from your authenticator app, or a recovery code."
+			page.FieldErrors["code"] = fault.WrongCode.Message
 			again(http.StatusBadRequest)
 			return
 		}
@@ -484,21 +483,20 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 		resetExpired(w)
 		return
 	case errors.Is(err, db.ErrCredentialInUse):
-		page.Error = "That passkey belongs to another account. Use another one."
+		page.Error = fault.PasskeyElsewhere.Message
 		again(http.StatusConflict)
 		return
 	case err != nil:
-		slog.Error("failed to add a passkey with a reset link", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to add a passkey with a reset link"))
 		return
 	}
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	if sess, ok := httpx.SessionFromRequest(r); !ok || sess.AccountID == t.AccountID {
 		httpx.ClearSessionCookie(w)
 	}
 	db.Audit("password.reset", t.AccountID, "", httpx.ClientIP(r), map[string]any{"sessions_ended": true, "passkey_added": name})
 	if acct.Email != "" {
-		mail.Enqueue(mail.PasskeyRecovered(acct.Email, time.Now(), acct.Zoneinfo))
+		mail.Enqueue(r.Context(), mail.PasskeyRecovered(acct.Email, time.Now(), acct.Zoneinfo))
 	}
 	http.Redirect(w, r, "/login?reset=passkey", http.StatusSeeOther)
 }
@@ -512,7 +510,7 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 		Render(w, status, "reset", page)
 	}
 	if !httpx.CSRFValid(r) {
-		page.Error = "The form had expired. Fill in the passwords again."
+		page.Error = fault.FormExpired.Message
 		show(http.StatusForbidden)
 		return
 	}
@@ -536,30 +534,30 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 	if msg := PasswordProblem(password, username); msg != "" {
 		page.FieldErrors["password"] = msg
 	} else if password != password2 {
-		page.FieldErrors["password2"] = "The passwords don't match."
+		page.FieldErrors["password2"] = fault.PasswordsDiffer.Message
 	}
 	if len(page.FieldErrors) > 0 {
 		show(http.StatusBadRequest)
 		return
 	}
 	if n, err := db.RateLimitHit("reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), mailWindow); err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	} else if n > resetPerIP {
 		httpx.CountRefused("reset")
-		page.Error = "Too many attempts from your network. Try again in an hour."
+		page.Error = fault.TooManyFromNetwork.Message
 		show(http.StatusTooManyRequests)
 		return
 	}
 	if auth.Busy() {
 		httpx.CountRefused("busy")
-		page.Error = "Too many people are signing in right now. Try again in a moment."
+		page.Error = fault.Busy.Message
 		show(http.StatusServiceUnavailable)
 		return
 	}
 	hash, err := auth.HashPassword(password)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	t, notices, err := db.ResetPassword(auth.HashToken(token), hash)
@@ -568,11 +566,10 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 		resetExpired(w)
 		return
 	case err != nil:
-		slog.Error("failed to reset a password", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to reset a password"))
 		return
 	}
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	// The reset ended every session of the account, this browser's too if it was one; another account's
 	// session in this browser is not the reset's business and stays.
 	if sess, ok := httpx.SessionFromRequest(r); !ok || sess.AccountID == t.AccountID {
@@ -580,7 +577,7 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	db.Audit("password.reset", t.AccountID, "", httpx.ClientIP(r), map[string]any{"sessions_ended": true})
 	if acct, err := db.GetAccount(t.AccountID); err == nil {
-		NotifyPasswordChanged(acct)
+		NotifyPasswordChanged(r.Context(), acct)
 	}
 	http.Redirect(w, r, "/login?reset=done", http.StatusSeeOther)
 }

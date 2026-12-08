@@ -20,15 +20,15 @@ import (
 func clientTokenAudience() string { return httpx.Issuer }
 
 // issueClientToken answers a client_credentials request.
-func issueClientToken(w http.ResponseWriter, app db.App) {
+func issueClientToken(w http.ResponseWriter, r *http.Request, app db.App) {
 	const grant = "client_credentials"
 	if app.ClientType != "confidential" {
-		refuse(w, app.Name, grant, "public_client", http.StatusUnauthorized, "invalid_client", "Only apps with a secret can get tokens of their own")
+		refuse(w, r, app.Name, grant, "public_client", http.StatusUnauthorized, "invalid_client", "Only apps with a secret can get tokens of their own")
 		return
 	}
 	jti, err := auth.RandomToken(16)
 	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return
 	}
 	now := time.Now()
@@ -38,7 +38,7 @@ func issueClientToken(w http.ResponseWriter, app db.App) {
 		"iat": now.Unix(), "exp": now.Add(ttl).Unix(), "jti": jti,
 	}, accessTokenType)
 	if err != nil {
-		refuse(w, app.Name, grant, "server_error", http.StatusInternalServerError, "server_error", "")
+		tokenFailed(w, r, app.Name, grant, err)
 		return
 	}
 	tokensIssued.WithLabelValues(app.Name, grant).Inc()

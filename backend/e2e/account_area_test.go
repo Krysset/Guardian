@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"guardian/internal/fault"
 	"guardian/internal/testutil"
 )
 
@@ -226,7 +227,7 @@ func TestE2EMyGroupsAndAddingMembersByLogin(t *testing.T) {
 	}
 
 	path := "/api/v1/groups/" + team + "/members"
-	if m := br.call("POST", path, map[string]any{"login": "nobody"}, 404); m["message"] != "No user found" {
+	if m := br.call("POST", path, map[string]any{"login": "nobody"}, 404); m["message"] != fault.NoSuchLogin.Message {
 		t.Errorf("unknown login: %v", m)
 	}
 	br.call("POST", path, map[string]any{"login": "TEBA@rito.example"}, 200)

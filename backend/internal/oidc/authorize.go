@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 	"guardian/internal/web"
@@ -50,17 +51,30 @@ type authError struct {
 	Code        string
 	Description string
 	Redirect    bool
+	// Detail is, for a request that cannot go back to the app, what its developers see on the broken-link
+	// page (it may repeat what the request sent; the Description, which is logged, does not).
+	Detail string
+}
+
+// cut shortens what a request sent before it is shown back.
+func cut(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
 }
 
 func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	app, err := db.GetAppByClientID(q.Get("client_id"))
 	if err != nil || !app.Enabled {
-		return nil, &authError{"invalid_client", "Unknown application.", false}
+		return nil, &authError{"invalid_client", "Unknown application.", false,
+			"client_id does not name a registered app that is enabled: check the client id in the app's configuration, and that the app is not disabled in Guardian"}
 	}
 	redirectURI := q.Get("redirect_uri")
 	// Exact, or for an app without a secret a loopback IP on any port.
 	if !httpx.RedirectURIMatches(app.RedirectURIs, redirectURI, app.ClientType == "public") {
-		return nil, &authError{"invalid_request", "The redirect_uri is not registered for this application.", false}
+		return nil, &authError{"invalid_request", "The redirect_uri is not registered for this application.", false,
+			fmt.Sprintf("redirect_uri %q is not registered for the app %q: it must match one of the app's redirect URIs exactly (scheme, host, port and path)", cut(redirectURI, 200), app.Name)}
 	}
 	req := &authRequest{
 		App: app, RedirectURI: redirectURI, State: q.Get("state"), Nonce: q.Get("nonce"),
@@ -68,7 +82,7 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 		MaxAge: -1, Scopes: strings.Fields(q.Get("scope")), ACRValues: strings.Fields(q.Get("acr_values")),
 	}
 	fail := func(code, desc string) (*authRequest, *authError) {
-		return req, &authError{code, desc, true}
+		return req, &authError{code, desc, true, ""}
 	}
 	// First, so that the errors below go back the way the app asked.
 	switch m := q.Get("response_mode"); m {
@@ -150,7 +164,7 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 // the browser to the same request as a GET, so one handler, and one set of checks, serves both.
 func authorizePost(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		web.Error(w, web.BrokenLink)
+		web.Fail(w, r, fault.BrokenLink.With("the authorization request's form could not be read: "+err.Error()))
 		return
 	}
 	http.Redirect(w, r, "/authorize?"+r.PostForm.Encode(), http.StatusSeeOther)
@@ -162,6 +176,13 @@ func redirectWithError(w http.ResponseWriter, r *http.Request, req *authRequest,
 		params.Set("error_description", desc)
 	}
 	answerApp(w, r, req, params)
+}
+
+// authorizeFailed logs a server error during an authorization request and sends the app server_error, with
+// the reference its developers can give Guardian's administrators.
+func authorizeFailed(w http.ResponseWriter, r *http.Request, req *authRequest, err error) {
+	httpx.LogProblem(r, fault.Internal.From(err), fault.Stack(1))
+	redirectWithError(w, r, req, "server_error", serverErrorDescription(r))
 }
 
 // answerApp sends the answer to an authorization request (a code, or an error) to the app's redirect URI,
@@ -183,7 +204,7 @@ func answerApp(w http.ResponseWriter, r *http.Request, req *authRequest, params 
 	}
 	u, err := url.Parse(req.RedirectURI)
 	if err != nil {
-		web.Error(w, web.BrokenLink)
+		web.Fail(w, r, fault.BrokenLink.With("redirect_uri is not a valid URL"))
 		return
 	}
 	q := u.Query()
@@ -206,8 +227,12 @@ func refuseAuthRequest(w http.ResponseWriter, r *http.Request, req *authRequest,
 	if len(clientID) > 64 {
 		clientID = clientID[:64] + "…"
 	}
-	slog.Info("refused an authorization request", "error", aerr.Code, "reason", aerr.Description, "client_id", clientID)
-	web.Error(w, web.BrokenLink)
+	slog.InfoContext(r.Context(), "refused an authorization request", "error", aerr.Code, "reason", aerr.Description, "client_id", clientID)
+	detail := aerr.Detail
+	if detail == "" {
+		detail = aerr.Code + ": " + aerr.Description
+	}
+	web.Fail(w, r, fault.BrokenLink.With(detail))
 }
 
 // maxParamLen is the longest state or nonce accepted.
@@ -409,7 +434,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	// Nobody else gets a code, so the app never has to notice and refuse them itself.
 	allowed, err := db.AccountMayUseApp(sess.AccountID, req.App)
 	if err != nil {
-		redirectWithError(w, r, req, "server_error", "")
+		authorizeFailed(w, r, req, err)
 		return
 	}
 	if !allowed {
@@ -425,7 +450,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		// The app's groups that may be asked for (A33). The notice says what the last "Ask to join" did.
 		requestable, err := db.RequestableGroups(sess.AccountID, req.App.ID)
 		if err != nil {
-			slog.Error("failed to list requestable groups", "error", err)
+			slog.ErrorContext(r.Context(), "failed to list requestable groups", "error", err)
 		}
 		q := r.URL.Query()
 		notice := web.RequestNotice(q.Get("requested"))
@@ -442,7 +467,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	if !req.App.IsFirstParty {
 		granted, err := db.GetConsent(sess.AccountID, req.App.ID)
 		if err != nil {
-			redirectWithError(w, r, req, "server_error", "")
+			authorizeFailed(w, r, req, err)
 			return
 		}
 		needConsent = !subset(req.Scopes, granted) || slices.Contains(req.Prompts, "consent")
@@ -480,7 +505,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 
 	code, err := auth.RandomToken(32)
 	if err != nil {
-		redirectWithError(w, r, req, "server_error", "")
+		authorizeFailed(w, r, req, err)
 		return
 	}
 	err = db.SaveAuthCode(auth.HashToken(code), db.AuthCode{
@@ -488,8 +513,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		Scopes: req.Scopes, Nonce: req.Nonce, CodeChallenge: req.Challenge, AuthTime: sess.AuthTime,
 	}, 60*time.Second)
 	if err != nil {
-		slog.Error("failed to save the authorization code", "error", err)
-		redirectWithError(w, r, req, "server_error", "")
+		authorizeFailed(w, r, req, err)
 		return
 	}
 
@@ -499,17 +523,17 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 
 func consentSubmit(w http.ResponseWriter, r *http.Request) {
 	if !httpx.CSRFValid(r) {
-		web.Error(w, web.FormExpired)
+		web.Fail(w, r, fault.PageFormExpired)
 		return
 	}
 	sess, ok := httpx.SessionFromRequest(r)
 	if !ok {
-		web.Error(w, web.SessionExpired)
+		web.Fail(w, r, fault.SignInExpired)
 		return
 	}
 	q, err := url.ParseQuery(r.PostFormValue("req"))
 	if err != nil {
-		web.Error(w, web.BrokenLink)
+		web.Fail(w, r, fault.BrokenLink.With("the consent form's request could not be read"))
 		return
 	}
 	req, aerr := parseAuthRequest(q)
@@ -523,7 +547,7 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, _ := db.GetConsent(sess.AccountID, req.App.ID)
 	if err := db.SaveConsent(sess.AccountID, req.App.ID, union(existing, req.Scopes)); err != nil {
-		redirectWithError(w, r, req, "server_error", "")
+		authorizeFailed(w, r, req, err)
 		return
 	}
 	// Audited when the consent grows, not each time the same one is given again.

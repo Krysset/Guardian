@@ -62,6 +62,15 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
   deletion log that keeps erased accounts erased after a restore.
 - Signing-key rotation, an emergency key withdrawal, a rotatable encryption keyring, and a runbook for a
   locked-out administrator.
+- `guardian apps create` registers an app from a file (the API's body, plus single-app groups), for scripted
+  setups.
+- Errors come from one catalogue: the same situation reads the same on the sign-in pages, in the API and in
+  the management UI. API errors add a `detail` for developers; the broken-link page says what exactly was
+  wrong with an app's sign-in request.
+- A trace id per request (or the caller's, from `traceparent`): in the `X-Trace-Id` header, every error and
+  error page (as the reference to give an administrator), every log line of the request, and the emails and
+  back-channel logouts it caused. Server errors and panics are logged once, with cause, route and stack.
+- Containers that stop with an error show their last log lines in `kubectl describe pod`.
 - Prometheus metrics that carry nothing about a person (`docs/METRICS.md`), graceful shutdown with
   draining, and logs without personal data.
 
@@ -69,3 +78,7 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - Profile pictures and app logos are uploaded to Guardian and served from it, never loaded from elsewhere.
 - Account deletion with a grace period and erasure, a data download, audit retention, and minimal data
   (`docs/DATA-PROTECTION.md`).
+
+### Development
+- A sample app written from `INTEGRATION.md` alone (`backend/sampleapp`): it runs in the local stack, registered
+  automatically, and the end-to-end tests drive it against Guardian.

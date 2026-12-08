@@ -4,9 +4,11 @@
 package logout
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 	"guardian/internal/tlspolicy"
+	"guardian/internal/trace"
 )
 
 // keys sign the logout tokens; the server sets them at start (SetKeys), with the other signing keys.
@@ -74,6 +77,7 @@ var logoutBusyDelay = 500 * time.Millisecond
 type logoutJob struct {
 	target               db.LogoutTarget
 	accountID, sessionID string
+	trace                string // of the request that ended the session: sent on as traceparent, and logged
 	attempt              int
 }
 
@@ -107,15 +111,18 @@ func enqueueLogout(j logoutJob) {
 	case logoutQueue <- j:
 	default:
 		logoutsSent.WithLabelValues("dropped").Inc()
-		slog.Warn("the back-channel logout queue is full; a logout was dropped")
+		slog.WarnContext(j.context(), "the back-channel logout queue is full; a logout was dropped")
 	}
 }
 
+// context is a context with the job's trace id, for its log lines and its request.
+func (j logoutJob) context() context.Context { return trace.With(context.Background(), j.trace) }
+
 // Send queues a back-channel logout for each notice. Call it after the change that ended the sessions is
-// committed.
-func Send(notices []db.LogoutNotice) {
+// committed. The context's trace id goes with each, to the app as traceparent.
+func Send(ctx context.Context, notices []db.LogoutNotice) {
 	for _, n := range notices {
-		enqueueLogout(logoutJob{target: n.LogoutTarget, accountID: n.AccountID, sessionID: n.SessionID})
+		enqueueLogout(logoutJob{target: n.LogoutTarget, accountID: n.AccountID, sessionID: n.SessionID, trace: trace.ID(ctx)})
 	}
 }
 
@@ -137,11 +144,21 @@ func sendBackchannelLogout(j logoutJob) {
 		"sub": j.accountID, "sid": j.sessionID,
 		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
 	}, "logout+jwt")
+	ctx := j.context()
 	if err != nil {
-		slog.Error("failed to sign a logout token", "error", err)
+		slog.ErrorContext(ctx, "failed to sign a logout token", "error", err)
 		return
 	}
-	resp, err := client().PostForm(t.URI, url.Values{"logout_token": {token}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URI, strings.NewReader(url.Values{"logout_token": {token}}.Encode()))
+	if err != nil {
+		slog.WarnContext(ctx, "back-channel logout URI is not usable", "uri", t.URI, "error", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if p := trace.Parent(ctx); p != "" {
+		req.Header.Set("traceparent", p)
+	}
+	resp, err := client().Do(req)
 	if err == nil {
 		resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -151,7 +168,7 @@ func sendBackchannelLogout(j logoutJob) {
 	}
 	if j.attempt == len(logoutRetryDelays) {
 		logoutsSent.WithLabelValues("failed").Inc()
-		slog.Warn("back-channel logout failed after retries", "uri", t.URI)
+		slog.WarnContext(ctx, "back-channel logout failed after retries", "uri", t.URI)
 		return
 	}
 	j.attempt++

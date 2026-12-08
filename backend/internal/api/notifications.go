@@ -1,10 +1,10 @@
 package api
 
 import (
-	"log/slog"
 	"net/http"
 	"slices"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 	"guardian/internal/web"
@@ -23,10 +23,9 @@ type notificationSetting struct {
 	Delivery db.Delivery `json:"delivery"`
 }
 
-func notificationsOf(w http.ResponseWriter, accountID string) (notificationsView, bool) {
+func notificationsOf(w http.ResponseWriter, r *http.Request, accountID string) (notificationsView, bool) {
 	fail := func(err error) (notificationsView, bool) {
-		slog.Error("failed to read notification settings", "error", err)
-		httpx.Error(w, http.StatusInternalServerError, "Request failed")
+		httpx.Fail(w, r, fault.Internal.From(err))
 		return notificationsView{}, false
 	}
 	acct, err := db.GetAccount(accountID)
@@ -53,7 +52,7 @@ func notificationsOf(w http.ResponseWriter, accountID string) (notificationsView
 }
 
 func getMyNotifications(w http.ResponseWriter, r *http.Request) {
-	if v, ok := notificationsOf(w, httpx.AccountID(r)); ok {
+	if v, ok := notificationsOf(w, r, httpx.AccountID(r)); ok {
 		httpx.JSON(w, http.StatusOK, v)
 	}
 }
@@ -69,39 +68,39 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.SummaryHour != nil && (*req.SummaryHour < 0 || *req.SummaryHour > 23) {
-		httpx.Error(w, http.StatusBadRequest, "summary_hour must be a whole hour from 0 to 23")
+		httpx.Fail(w, r, fault.Invalid.With("summary_hour must be a whole hour from 0 to 23"))
 		return
 	}
 	for _, d := range req.Settings {
 		if d != db.DeliveryOff && d != db.DeliveryNow && d != db.DeliveryDaily {
-			httpx.Error(w, http.StatusBadRequest, "Each setting must be off, now or daily")
+			httpx.Fail(w, r, fault.Invalid.With("Each setting must be off, now or daily"))
 			return
 		}
 	}
 	id := httpx.AccountID(r)
 	kinds, err := web.NotificationKindsFor(id)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	for k, d := range req.Settings {
 		i := slices.IndexFunc(kinds, func(n web.NotificationKind) bool { return n.Key == k })
 		if i < 0 {
-			httpx.Error(w, http.StatusBadRequest, "No notification "+k+" for this account")
+			httpx.Fail(w, r, fault.Invalid.With("No notification "+k+" for this account"))
 			return
 		}
 		// Security emails come right away or not at all: a day late they no longer help.
 		if kinds[i].Panel == "security" && d == db.DeliveryDaily {
-			httpx.Error(w, http.StatusBadRequest, k+" is sent right away or not at all")
+			httpx.Fail(w, r, fault.Invalid.With(k+" is sent right away or not at all"))
 			return
 		}
 	}
 	if err := db.SetNotificationSettings(id, req.Settings, req.SummaryHour); err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	db.Audit("account.notifications_changed", id, "", httpx.ClientIP(r), nil)
-	if v, ok := notificationsOf(w, id); ok {
+	if v, ok := notificationsOf(w, r, id); ok {
 		httpx.JSON(w, http.StatusOK, v)
 	}
 }

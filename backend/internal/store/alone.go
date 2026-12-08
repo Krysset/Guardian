@@ -20,13 +20,13 @@ const (
 func RunAlone(ctx context.Context, lock int64, fn func()) bool {
 	conn, err := GetDatabaseConnection().Conn(ctx)
 	if err != nil {
-		slog.Error("failed to get a connection for shared work", "lock", lock, "error", err)
+		slog.ErrorContext(ctx, "failed to get a connection for shared work", "lock", lock, "error", err)
 		return false
 	}
 	defer conn.Close()
 	var got bool
 	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, lock).Scan(&got); err != nil {
-		slog.Error("failed to take the lock for shared work", "lock", lock, "error", err)
+		slog.ErrorContext(ctx, "failed to take the lock for shared work", "lock", lock, "error", err)
 		return false
 	}
 	if !got {

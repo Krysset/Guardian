@@ -13,6 +13,9 @@
 	<div class="card">
 		<h1>{title}</h1>
 		<p>{page.status === 404 ? 'There is no page at this address.' : page.error?.message}</p>
+		{#if page.error?.reference}
+			<p class="reference">Reference for an administrator: <code>{page.error.reference}</code></p>
+		{/if}
 		<p><a class="btn" href="/account">Go to your account</a></p>
 	</div>
 </main>
@@ -35,6 +38,9 @@
 	p {
 		margin: 0 0 16px;
 		color: var(--mute);
+	}
+	.reference code {
+		user-select: all;
 	}
 	p:last-child {
 		margin: 0;

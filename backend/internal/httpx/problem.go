@@ -1,0 +1,99 @@
+package httpx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"guardian/internal/fault"
+)
+
+// Problem is the API's error body (docs/openapi.yaml, Error).
+type Problem struct {
+	Error   string `json:"error"`            // the reason's code: what clients branch on
+	Message string `json:"message"`          // for people (the management UI shows it)
+	Detail  string `json:"detail,omitempty"` // for developers: what exactly was wrong
+	TraceID string `json:"trace_id"`         // the request's trace id: the reference for the logs
+}
+
+// Fail answers an API request with a problem. A server error (5xx) is logged first, with its cause, the
+// route and a stack trace, under the request's trace id.
+func Fail(w http.ResponseWriter, r *http.Request, f fault.Failure) {
+	p := f.Problem()
+	if p.Status >= 500 {
+		LogProblem(r, p, fault.Stack(1))
+	}
+	JSON(w, p.Status, Problem{Error: p.Code, Message: p.Message, Detail: p.Detail, TraceID: TraceID(r.Context())})
+}
+
+// Problemf is a shorthand: the reason with a formatted detail.
+func Problemf(reason fault.Reason, format string, args ...any) *fault.Problem {
+	return reason.With(fmt.Sprintf(format, args...))
+}
+
+// LogProblem writes the log line of a server error: the reason, the cause, the route and the stack, with
+// the trace id from the request's context. Nothing in it names a person: causes are errors from the
+// database, the mail server (redacted) and the like.
+func LogProblem(r *http.Request, p *fault.Problem, stack []string) {
+	attrs := []any{"error", p.Code, "method", r.Method, "route", route(r)}
+	if p.Detail != "" {
+		attrs = append(attrs, "detail", p.Detail)
+	}
+	if p.Cause != nil {
+		attrs = append(attrs, "cause", p.Cause.Error())
+	}
+	attrs = append(attrs, "stack", stack)
+	slog.ErrorContext(r.Context(), "request failed", attrs...)
+}
+
+// route is the request's route pattern (/api/v1/apps/{app}), never the path itself, which can hold ids.
+func route(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+		return rc.RoutePattern()
+	}
+	return "unmatched"
+}
+
+// PanicPage answers a request whose handler panicked, when it is not an API request. web sets it to its
+// error page; until then the API's answer is used.
+var PanicPage func(w http.ResponseWriter, r *http.Request, p *fault.Problem)
+
+// Recover turns a panic in a handler into a logged server error (with the panic's stack) and the usual
+// answer: the API's error body under /api/, the error page elsewhere. It replaces chi's Recoverer, which
+// answered with an empty page and printed its own unstructured trace.
+func Recover(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+			if v == http.ErrAbortHandler {
+				panic(v) // the server's way to abort a response: not a failure
+			}
+			err, ok := v.(error)
+			if !ok {
+				err = fmt.Errorf("%v", v)
+			}
+			p := fault.Internal.From(fmt.Errorf("panic: %w", err))
+			LogProblem(r, p, fault.Stack(2))
+			if r.Header.Get("Connection") == "Upgrade" {
+				return
+			}
+			if PanicPage != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
+				PanicPage(w, r, p)
+				return
+			}
+			JSON(w, p.Status, Problem{Error: p.Code, Message: p.Message, TraceID: TraceID(r.Context())})
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// IsCancelled reports whether an error only means the client went away: not worth a log line.
+func IsCancelled(err error) bool { return errors.Is(err, context.Canceled) }

@@ -1,9 +1,9 @@
 package web
 
 import (
-	"log/slog"
 	"net/http"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -23,8 +23,7 @@ func homePage(w http.ResponseWriter, r *http.Request) {
 	}
 	apps, err := db.AppsForHome(sess.AccountID)
 	if err != nil {
-		slog.Error("failed to list the apps for Home", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to list the apps for Home"))
 		return
 	}
 	page := Page{Title: "Home", Username: sess.Username, CSRF: httpx.CSRFToken(w, r)}

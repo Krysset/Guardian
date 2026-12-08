@@ -1,0 +1,14 @@
+{
+  "name": "sampleapp",
+  "pretty_name": "Sample app",
+  "description": "Notes: the local stack's sample app (docs/LOCAL-SAMPLEAPP.md)",
+  "homepage_url": "http://localhost:3007/",
+  "redirect_uris": ["http://localhost:3007/callback"],
+  "post_logout_redirect_uris": ["http://localhost:3007/"],
+  "backchannel_logout_uris": ["http://localhost:3007/backchannel-logout"],
+  "access_token_ttl_seconds": 60,
+  "groups": [
+    {"key": "sample-readers", "display_name": "Sample readers", "description": "May read the sample app's notes"},
+    {"key": "sample-writers", "display_name": "Sample writers", "description": "May read and write the sample app's notes"}
+  ]
+}

@@ -1,12 +1,17 @@
 package web
 
 import (
+	"context"
+	"errors"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"guardian/internal/fault"
 	db "guardian/internal/store"
+	"guardian/internal/trace"
 )
 
 const evil = `<script>alert(1)</script>"'>`
@@ -68,7 +73,7 @@ func TestPagesHaveNoInlineStylesOrScripts(t *testing.T) {
 
 func TestPagesSendSecurityHeaders(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Error(rec, NotFound)
+	Fail(rec, httptest.NewRequest("GET", "/nope", nil), fault.PageNotFound)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d", rec.Code)
 	}
@@ -101,16 +106,37 @@ func TestPagesSendSecurityHeaders(t *testing.T) {
 	}
 }
 
+// The error pages show their heading, message and reference, and nothing technical: a server error's cause
+// is logged, never shown. Only the broken-link page shows details, for the app's developers.
+//
 // Covers: V4
 func TestErrorPagesNeverShowDetails(t *testing.T) {
-	for kind, e := range errorPages {
+	ctx := trace.With(context.Background(), "4bf92f3577b34da6a3ce929d0e0e4736")
+	for _, c := range []struct {
+		p       *fault.Problem
+		heading string
+		detail  bool
+	}{
+		{fault.BrokenLink.With("redirect_uri is not registered"), "The sign-in link is broken", true},
+		{fault.SignInExpired.Problem(), "Sign-in expired", false},
+		{fault.PageFormExpired.Problem(), "Form expired", false},
+		{fault.PageNotFound.Problem(), "Page not found", false},
+		{fault.Internal.From(errors.New("pq: secret table broke")).With("saving a code"), "Something went wrong", false},
+	} {
 		rec := httptest.NewRecorder()
-		Error(rec, kind)
-		if rec.Code != e.status {
-			t.Errorf("%s: status %d, want %d", e.heading, rec.Code, e.status)
+		Fail(rec, httptest.NewRequest("GET", "/x", nil).WithContext(ctx), c.p)
+		body := rec.Body.String()
+		if rec.Code != c.p.Status || !strings.Contains(body, c.heading) || !strings.Contains(body, template.HTMLEscapeString(c.p.Message)) {
+			t.Errorf("%s: status %d, or the heading or message is missing", c.p.Code, rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), e.heading) {
-			t.Errorf("%d: the page lacks its heading", kind)
+		if !strings.Contains(body, "Reference: <code>4bf92f3577b34da6a3ce929d0e0e4736</code>") {
+			t.Errorf("%s: no reference", c.p.Code)
+		}
+		if strings.Contains(body, "secret table") || strings.Contains(body, "saving a code") {
+			t.Errorf("%s: a server error's cause or detail is shown", c.p.Code)
+		}
+		if got := strings.Contains(body, "Details for the app's developers"); got != c.detail {
+			t.Errorf("%s: developer details shown = %v, want %v", c.p.Code, got, c.detail)
 		}
 	}
 }

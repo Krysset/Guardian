@@ -296,6 +296,7 @@ current: they are the hand-off between sessions.
   Fourth run: all plans ran. Back-channel logout URI only on app conformance-bc (out/guardian-backchannel.json,
   plan 5): notices to the other plans' tests were refused, retried into later tests, and broke them. Known
   warnings and skips are in conformance/expected-*.json with reasons ("*" matches; an entry counts as used once).
+  Fifth run (2026-12-06): all five plans pass. New warnings or skips fail the run: fix or list them with a reason.
   `.github/workflows/conformance.yml` (SUITE_TAG pinned; release.yml needs
   it), `conformance/` (compose joined with the suite's docker-compose-prebuilt.yml, nginx TLS proxy for
   guardian.test, certs.sh throwaway CA also re-certs the suite's nginx so Guardian's back-channel trusts it via
@@ -304,6 +305,49 @@ current: they are the hand-off between sessions.
   GitHub mirror openid-certification/conformance-suite is cloneable from the cloud box (GitLab is not).
   `app.require_pkce` (M10, CHECK app_pkce_public); token endpoint refuses a verifier for a code without a
   challenge. `resolvePostLogoutRedirect`: an unverifiable hint → no redirect.
+- **Errors and trace ids (2026-12-08, owner: one error helper with a list of reasons, a trace id in every
+  output, stack traces; API errors descriptive for developers; reference everywhere; broken-link details
+  shown; no PrometheusRule).** `internal/fault`: `Reason{Code, Status, Message}` in `catalogue.go` (messages
+  for people, never API fields: `TestCatalogue` parses the file and checks), `Problem` = reason + `Detail`
+  (developers) + `Cause` (logged only); `Reason.With(detail)`, `.From(err)`; both are a `fault.Failure`.
+  API: `httpx.Fail(w, r, failure)` writes `{error, message, detail, trace_id}` and logs 5xx with cause, route,
+  stack (`httpx.LogProblem`, `fault.Stack`); `httpx.Error/ErrorCode/StatusCode` are gone. Pages: `web.Fail(w,
+  r, failure)` / `web.ServerError(w, r, err)` render error.html with heading (`errorHeadings` by code),
+  message, Reference, and Detail only for `broken_link` (`authError.Detail` names the redirect_uri / client).
+  Sign-in page texts are `fault.X.Message`. `internal/trace`: ids, `With/ID`, `FromParent/Parent`
+  (traceparent), `LogHandler` (adds trace_id to records logged with a context; main and e2e wrap their
+  handler). `httpx.Trace` (first middleware: X-Trace-Id, keeps a valid incoming traceparent) and
+  `httpx.Recover` (replaces chi's Recoverer; pages via `httpx.PanicPage`, set by web). Request handlers log
+  with `slog.*Context(r.Context(), ...)`; helpers that queue mail take a ctx (`mail.Enqueue(ctx, m)`,
+  `logout.Send(ctx, notices)`, `web.SendConfirmation(ctx, ...)` and friends). OAuth errors carry trace_id;
+  server_error descriptions name it (`oauthFailed`, `tokenFailed`, `authorizeFailed`). Mail metrics:
+  `guardian_mail_total{status=queued|sent|failed|dropped}` + `guardian_mail_in_queue` (was mail_sent_total /
+  mail_queue_depth). UI: `ApiError(status, code, message, detail, traceId)`, `messageOf` adds the detail for
+  invalid_request and "Reference: <id>" for 5xx; `App.Error.reference` on +error.svelte. Chart:
+  `terminationMessagePolicy: FallbackToLogsOnError` on every container, NOTES says where to look. New
+  reasons go into the catalogue; never write an error body by hand. Requirement P9.
+- **Testing review + sample app (2026-12-07, owner asked: review tests; start a minimal app to integrate).**
+  New tests: `e2e/csrf_sweep_test.go` (every public POST form found from `server.PublicRouter()`, minus OIDC
+  and `/api/`, refused without/with a wrong token; a new form must get an entry in its map or the test fails),
+  `TestE2EAConsentPostIsCheckedAgain`, `e2e/limits_test.go` (reset limits per network; `fill(t,key,n)`
+  preloads a rate-limit counter), `logout/delivery_db_test.go` (retries with fresh jti, gives up after 4, no
+  redirects; `deliveryKeys(t)`), CORS tests in `oidc/oidc_test.go`. Sample app (owner's answers: Go stdlib,
+  all features, registered automatically, run by the e2e tests): `backend/sampleapp` (app.go sessions/API/
+  refresh, oidc.go discovery/JWKS/token/verify, flows.go pages/step-up/logout/back-channel), binary
+  `cmd/sampleapp` (env GUARDIAN_URL, APP_URL, LISTEN, CLIENT_ID/SECRET or CREDENTIALS_FILE, READER_GROUP,
+  WRITER_GROUP). It must import nothing of Guardian's (`TestTheSampleAppImportsNothingOfGuardians`). e2e
+  `e2e/sampleapp_test.go`: `startSampleApp` registers through `api.Register`, maps guardian.test to pubSrv in
+  the app's transport (`toGuardian`, which can also play "Guardian down"), moves the app's clock
+  (`env.advance`; reset `offset` before new sign-ins or fresh tokens look expired), `browser.visit` follows
+  redirects across app and Guardian (signs in, passes /mfa, allows consent). Registration: new CLI
+  `guardian apps create --file F|- [--if-missing] [--credentials-file P] [--execute --reason]`
+  (`cmd/guardian/apps.go`; `api/register.go` `ParseRegistration`/`Register`, sharing `createAppRequest.prepare`
+  and `.add` with `POST /apps`; requirement P8). Compose: `sampleapp-register` (runs the CLI with
+  `docker/sampleapp.json`, writes `/home/nonroot/sampleapp.env` in volume `sampleapp-credentials`; its
+  db.Open migrates under goose's lock, so it needs no healthcheck on the backend) and `sampleapp`
+  (`network_mode: service:backend`, so localhost:3001/3007 work both ways; port 3007 published on backend;
+  Dockerfile target `sampleapp`, before the final stage). Not run with Docker here (images cannot be pulled);
+  smoke-tested with the binaries against a local Postgres. Docs: `docs/LOCAL-SAMPLEAPP.md`, M13.
 - **S3 backups + login_hint/prompt=create (2026-12-05):** `internal/s3` (own SigV4 client: sign.go with
   VerifySignature; s3.go Put/Head/Get/List/Delete; ConfigFromEnv BACKUP_S3_*), `internal/s3/s3test` fake store
   checking signatures/MD5/sha256. Signer verified vs AWS GET example (f0e8bd…) and minio-go signer (harness
@@ -460,14 +504,16 @@ current: they are the hand-off between sessions.
     password (5 failures per 15 minutes per account) and moves `auth_time` (`db.Reauthenticate`). Protected
     today: username (`PATCH /me` only when `username` is in the body), email, password. **Every new protected
     change (two-factor, recovery codes, sessions, connected apps, deletion) must call `RequireReauth`.**
-- Tests: 206, all passing with `-race` (`docs/TESTING.md`).
+- Tests: 338 (2026-12-08), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
 
 ## Repository map
 - `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
   - `cmd/guardian/main.go` — entry point (`serve`, `migrate`): loads `.env` if present, validates the
     configuration, sets up logging, runs the server. `backup.go` — `backup`, `backup verify`, `backup decrypt`
     and `restore`: data on stdout, everything else (logs too) on stderr; `verify` and `decrypt` need no
-    configuration.
+    configuration. `apps.go` — `apps create` (register an app from a file). `cli.go` — what the runbook
+    commands share (dry runs, `--reason`, audit).
+  - `sampleapp/` + `cmd/sampleapp/` — the sample app (see the 2026-12-07 note); nothing of Guardian's.
   - `internal/backup/` — the backup file (`format.go`: magic line, manifest in the clear, age payload of
     gzipped JSON rows, size and SHA-256 trailer), `database.go` (the table list in restore order, the tables
     left out, snapshot dump, restore into a fresh database with `json_populate_recordset`), `commands.go` (dry
@@ -482,7 +528,7 @@ current: they are the hand-off between sessions.
   - HTTP packages; dependencies point one way: `httpx` <- `web` <- `oidc` <- `api`; `internalapi` uses only
     `httpx`.
     - `internal/httpx/` — settings (`Issuer`, session timeouts, cookie names), JSON responses and errors
-      (`Error`, `ErrorCode`, `DecodeJSON`), `ClientIP`, `SafeReturnTo` (only `/authorize?...`),
+      (`Fail`, `LogProblem`, `Recover`, `Trace`, `DecodeJSON`), `ClientIP`, `SafeReturnTo` (only `/authorize?...`),
       `ValidRedirectURI`, session cookie and CSRF helpers, `Authenticate`, `AdminOnly`, `RequireSameOrigin`,
       request metrics, `RateLimited`.
     - `internal/web/` — Home and the sign-in pages (see "Sign-in pages" below).
@@ -495,6 +541,7 @@ current: they are the hand-off between sessions.
     - `internal/internalapi/` — `/metrics`, `/healthz`, `/readyz`.
   - `internal/auth/` — argon2id, the encryption keyring, signing keys (RS256 and ES256, one active per algorithm, `db.SigningAlgs`) and their schedule, JWKS, TOTP. `Keys.Sign(alg, ...)` takes the app's `signing_alg`.
   - `internal/store/` — queries (imported as `db`); goose migrations at startup.
+  - `internal/fault/` — the error catalogue (`catalogue.go`); `internal/trace/` — trace ids for logs and answers.
   - `migrations/00001_init.sql` — the whole data model, embedded. Edited in place until 1.0; it records a
     fingerprint of itself and Guardian refuses a database made by another revision, so **after any edit, existing
     development databases must be recreated (`docker compose down -v`); tell the owner.** Columns for later
@@ -505,7 +552,8 @@ current: they are the hand-off between sessions.
 - `frontend/` — the management UI (0.4): SvelteKit 3 (config lives in `vite.config.ts`; there is no
   `svelte.config.js`), Svelte 5 runes, Vite 8, TypeScript 6, `adapter-static` with the fallback `200.html`.
   See "Management UI" below.
-- `docker-compose.yml` — backend, Postgres 16, Mailpit, and Grafana behind the `grafana` profile.
+- `docker-compose.yml` — backend, Postgres 16, Mailpit, the sample app (registered by `sampleapp-register`),
+  and Grafana and SonarQube behind profiles.
 - `.github/workflows/backend.yml` — format check, vet, tests against Postgres, image build;
   `chart.yml` — helm lint, helm template and kubeconform for every `charts/guardian/ci/*.yaml`.
 - `docs/` — see `README.md` for the list.

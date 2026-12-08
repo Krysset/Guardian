@@ -8,6 +8,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -20,7 +21,7 @@ import (
 func userinfo(w http.ResponseWriter, r *http.Request) {
 	unauthorized := func() {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-		httpx.ErrorCode(w, http.StatusUnauthorized, "invalid_token", "The access token is missing, invalid or expired")
+		httpx.Fail(w, r, fault.InvalidToken)
 	}
 	h := r.Header.Get("Authorization")
 	if len(h) < 8 || !strings.EqualFold(h[:7], "bearer ") {
@@ -44,7 +45,7 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 	}
 	g, scopes, reason, err := liveAccess(app, sub, sid, strings.Fields(scope))
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
 	if reason != "" {

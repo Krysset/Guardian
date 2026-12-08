@@ -1,6 +1,8 @@
 package oidc
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -104,5 +106,46 @@ func TestBuildClaimsReleasesOnlyWhatScopesAllow(t *testing.T) {
 	acct.Email = ""
 	if got := BuildClaims(acct, []string{"email", "email_verified"}); len(got) != 1 {
 		t.Errorf("account without email released %v", keys(got))
+	}
+}
+
+// The origin a browser app's calls come from is the origin of one of its redirect URIs. A loopback address
+// matches whatever port it uses, as loopback redirect URIs do; a native app's private-use scheme has no web
+// origin; host names compare without case.
+//
+// Covers: M6
+func TestCORSOriginsComeFromRedirectURIs(t *testing.T) {
+	uris := []string{"https://Mastro.example/cb", "http://127.0.0.1:4000/cb", "http://[::1]:5000/cb", "com.example.app:/cb"}
+	for origin, want := range map[string]bool{
+		"https://mastro.example":     true,
+		"https://mastro.example:443": false,
+		"http://mastro.example":      false,
+		"https://evil.example":       false,
+		"http://127.0.0.1:9999":      true,
+		"http://[::1]:1":             true,
+		"http://localhost:4000":      false,
+		"com.example.app:":           false,
+		"null":                       false,
+		"":                           false,
+	} {
+		if got := originAllowedFor(origin, uris); got != want {
+			t.Errorf("origin %q: %v, want %v", origin, got, want)
+		}
+	}
+}
+
+// Discovery and the JWKS answer any origin's preflight, without cookies.
+//
+// Covers: M6
+func TestPublicEndpointsAnswerPreflights(t *testing.T) {
+	called := false
+	h := corsPublic(func(http.ResponseWriter, *http.Request) { called = true })
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodOptions, "/jwks.json", nil)
+	req.Header.Set("Origin", "https://anyone.example")
+	h(rec, req)
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
+		rec.Header().Get("Access-Control-Allow-Methods") != "GET" || rec.Header().Get("Access-Control-Allow-Credentials") != "" || called {
+		t.Errorf("preflight: %d %v (handler called: %v)", rec.Code, rec.Header(), called)
 	}
 }

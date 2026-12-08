@@ -216,7 +216,7 @@ func TestE2EAPIErrorsAndUnknownRoutes(t *testing.T) {
 	if got := admin.call("POST", "/api/v1/me", map[string]any{}, 405); got["error"] != "method_not_allowed" {
 		t.Errorf("wrong method: %v", got)
 	}
-	if got := admin.call("POST", "/api/v1/groups", map[string]any{"key": "x1", "display_name": "x", "colour": "red"}, 400); !strings.Contains(str(got["message"]), "colour") {
+	if got := admin.call("POST", "/api/v1/groups", map[string]any{"key": "x1", "display_name": "x", "colour": "red"}, 400); !strings.Contains(str(got["detail"]), "colour") {
 		t.Errorf("unknown field: %v", got)
 	}
 	seeded, _, _ := db.GetAccountByUsername("admin")

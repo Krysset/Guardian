@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -133,9 +134,9 @@ func checkFormPoW(r *http.Request, form string) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, ErrPoWMissing):
-		return "This form needs JavaScript, which checks that a person and not a program sends it. Turn it on and try again."
+		return fault.NeedsJavaScript.Message
 	default:
-		return "The check that a person sends this form failed or took too long. Try again."
+		return fault.CheckFailed.Message
 	}
 }
 

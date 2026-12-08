@@ -739,7 +739,7 @@ func TestE2EAccountSelfServiceAPI(t *testing.T) {
 	}
 	// fields a user may not set are refused outright, not ignored: email (needs verification), status, id
 	for _, field := range []string{"email", "status", "id", "email_verified"} {
-		if status, body := update(map[string]any{field: "x"}); status != http.StatusBadRequest || !strings.Contains(str(body["message"]), field) {
+		if status, body := update(map[string]any{field: "x"}); status != http.StatusBadRequest || !strings.Contains(str(body["detail"]), field) {
 			t.Errorf("%s: %d %v", field, status, body)
 		}
 	}
@@ -995,8 +995,12 @@ func machineGet(t *testing.T, token, path string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return resp.StatusCode, readBody(t, resp)
+	body := readBody(t, resp)
+	// Each answer has its own trace id; what an answer says is the rest.
+	return resp.StatusCode, traceIDRe.ReplaceAllString(body, `"trace_id":"…"`)
 }
+
+var traceIDRe = regexp.MustCompile(`"trace_id":"[0-9a-f]{32}"`)
 
 // Covers: A18, M2
 func TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers(t *testing.T) {

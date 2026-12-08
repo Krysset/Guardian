@@ -38,6 +38,7 @@ spec:
         - name: frontend
           image: {{ include "guardian.frontendImage" . | quote }}
           imagePullPolicy: {{ $fe.image.pullPolicy }}
+          terminationMessagePolicy: FallbackToLogsOnError
           ports:
             - name: http
               containerPort: 8080

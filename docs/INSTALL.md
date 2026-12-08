@@ -191,7 +191,21 @@ under a lock), so no ordering between Postgres and the backend is needed.
 ## 5. First sign-in
 
 Open the issuer URL and sign in as `admin` with `admin-initial-password`. Guardian asks for a new password
-straight away. Then register apps through `/api/v1` (`docs/INTEGRATION.md`); the admin area arrives in 0.4.
+straight away. Then register apps in the admin area, through `/api/v1` (`docs/INTEGRATION.md`), or from a
+file, for setups you script:
+
+```
+kubectl -n auth exec -i deploy/guardian -- /guardian apps create --file - < billing.json   # dry run: checks it
+kubectl -n auth exec -i deploy/guardian -- /guardian apps create --file - \
+  --execute --reason "billing goes live" < billing.json
+```
+
+`--file -` reads the file from stdin (the image has no shell or `tar`, so `kubectl cp` cannot put it there). The file is the body of `POST /api/v1/apps`, with the same defaults and checks, plus optional `"groups"`:
+single-app groups to make for the app (`[{"key", "display_name", "description"}]`). The command prints the
+client id and, once, the secret; `--credentials-file PATH` writes both there instead (`CLIENT_ID=...` and
+`CLIENT_SECRET=...` lines, mode 0600). `--if-missing` succeeds without changes when an app of that name
+exists, so a setup can run it at every start (the local stack does, for its sample app). It is audited as
+`app.created` with `"via": "cli"` and the reason.
 
 Check the installation:
 

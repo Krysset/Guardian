@@ -10,6 +10,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 	"guardian/internal/web"
@@ -84,10 +85,10 @@ func finishLogout(w http.ResponseWriter, r *http.Request, redirectURI, state str
 func performLogout(w http.ResponseWriter, r *http.Request, sess db.Session) {
 	notices, err := db.RevokeSession(sess.ID)
 	if err != nil {
-		slog.Error("failed to revoke a session", "error", err)
+		slog.ErrorContext(r.Context(), "failed to revoke a session", "error", err)
 	}
 	httpx.ClearSessionCookie(w)
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
 }
 
@@ -119,7 +120,7 @@ func logoutPage(w http.ResponseWriter, r *http.Request) {
 
 func logoutSubmit(w http.ResponseWriter, r *http.Request) {
 	if !httpx.CSRFValid(r) {
-		web.Error(w, web.FormExpired)
+		web.Fail(w, r, fault.PageFormExpired)
 		return
 	}
 	if sess, ok := httpx.SessionFromRequest(r); ok {

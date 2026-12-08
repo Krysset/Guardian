@@ -1,6 +1,6 @@
 # Testing Guardian
 
-> **Status (2026-11-21):** 223 tests, all passing with `-race` against PostgreSQL 16 and Go 1.26, none skipped; also with
+> **Status (2026-12-08):** 338 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
 > `-shuffle=on -count=3`. Every requirement that is done has at least one test (generated table below). The whole
 > suite takes about 30 seconds with `-race`.
 > When something fails, read the message first: it may be a bug in the test, not in Guardian.
@@ -65,7 +65,8 @@ Locally: the same commands as the workflow, with Docker; the suite's page is the
 |---|---|---|---|
 | Unit | `internal/config`, `internal/auth`, `internal/server`, `internal/httpx`, `internal/web`, `internal/oidc`, `internal/internalapi`, `internal/backup` (file format), `cmd/guardian` (backup command line), and request validation in `internal/api` | no | argon2 hashing and malformed-hash rejection, key encryption, JWT signing and forgery rejection (alg none, wrong key, unknown kid), PKCE (RFC 7636 vector), client IP and trusted-proxy handling, open-redirect guards, CSRF and Origin checks, claim release per scope, every sign-in page rendering with escaping, security headers and no inline styles or scripts, static files and their caching, request validation (unknown fields refused, one error shape), metrics labelling, discovery document, `docs/openapi.yaml` matching the router route for route, the backup file's checksum catching truncation and damage |
 | Database | `internal/store/*_test.go` | yes | migrations through goose (recorded once, safe when replicas start together), the schema script (idempotent, never overwrites edits, safe under concurrent startup), groups (membership and expiry, app links, the access rule, owners, single-app groups, the last-administrator rule also under concurrency), session idle and absolute timeouts, immediate revocation, single-use codes (also under concurrency), stable refresh tokens (bound to their app and session, safe under parallel use), the machine API's visibility rules, account administration (disabling, admin-set passwords, search and paging), app edits and secret rotation, the audit log, rate-limit counters, client secrets, cleanup job, the counts behind /metrics; in `internal/backup`, backup and restore against a real database |
-| End to end | `e2e/*_test.go` | yes | the real public and internal routers over HTTP: the sign-in pages driven like a browser without JavaScript (sign-up, sign-in by username or email, temporary passwords, switching account, Home, error pages), SSO, signed access tokens, stable refresh tokens and their re-checks, session timeouts, revocation, logout everywhere, back-channel logout delivery, consent, rate limits, CSRF, the `/api/v1` admin and self-service routes, metrics (what they count, and that nothing about a person reaches a label), signing per app (RS256 or ES256); and after the run, that the server logged no email or IP address |
+| End to end | `e2e/*_test.go` | yes | the real public and internal routers over HTTP: the sign-in pages driven like a browser without JavaScript (sign-up, sign-in by username or email, temporary passwords, switching account, Home, error pages), SSO, signed access tokens, stable refresh tokens and their re-checks, session timeouts, revocation, logout everywhere, back-channel logout delivery, consent, rate limits, CSRF, the `/api/v1` admin and self-service routes, metrics (what they count, and that nothing about a person reaches a label), signing per app (RS256 or ES256); the sample app (`sampleapp/`, below) against Guardian; and after the run, that the server logged no email or IP address |
+| Sample app | `sampleapp/`, driven by `e2e/sampleapp_test.go` | yes (through the e2e tests) | that an app written from `docs/INTEGRATION.md` alone works with Guardian: sign-in, groups to permissions, its own API checking access tokens, refresh (and Guardian being unreachable), back-channel logout, two-factor for one action, sign-out. Its own test checks that it imports nothing of Guardian's |
 
 ## Requirements and their tests
 
@@ -81,13 +82,13 @@ or when a test names an id that is not a requirement, and generates this table. 
 | V1 | done | `TestE2ESignInWithEmailAddress`, `TestE2ESignInsPerAccountAreLimited`, `TestE2ESingleSignOnAndLogoutEverywhere`, `TestLoginPageStructure` |
 | V2 | done | `TestClientIPBelievesOnlyTrustedProxies`, `TestE2EAbuseProtection`, `TestE2EAnswersAndCountersKeepPersonalDataIn`, `TestE2EGuessingFromManyAddressesMakesTheAccountAskForAPuzzle`, `TestE2EIPv6AddressesCountPerBlock`, `TestE2ELoginThrottlingAndNoUserEnumeration`, `TestE2ERefusedSignInsAreCheapAndTellNothing`, `TestLimitAddressGroupsIPv6PerBlock`, `TestLoginAttemptsAreCountedTogether` |
 | V3 | done | `TestCommonPasswordsAreRecognised`, `TestE2EAbuseProtection`, `TestE2EAnAddressGetsFewConfirmationEmails`, `TestE2ECommonPasswordsAreRefused`, `TestE2EEmailOffAndEmailRequired`, `TestE2ESignUpEndsTheBrowsersOldSession`, `TestE2ESignUpIsOpenButRateLimited`, `TestE2ESignUpPageCreatesAnAccountAndSignsItIn`, `TestE2ESignUpValidation`, `TestE2ESignUpWithAnEmailWaitsForItsConfirmation`, `TestSignupPageStructure` |
-| V4 | done | `TestE2EAuthorizeRequestValidation`, `TestE2EBodiesAreLimited`, `TestE2ECSRFProtections`, `TestE2EPagesRoutingAndStaticFiles`, `TestErrorPagesNeverShowDetails` |
-| V5 | done | `TestE2EAResetFormWithoutALiveLinkHashesNothing`, `TestE2EAResetLinkGivesAPasskeyBack`, `TestE2EPasswordResetByEmail`, `TestE2EResetLinksAndTheLastFactor`, `TestE2EResetLinksEndWhenTheAccountChanges` |
+| V4 | done | `TestE2EAuthorizeRequestValidation`, `TestE2EBodiesAreLimited`, `TestE2ECSRFProtections`, `TestE2EEveryFormRefusesAPostWithoutItsToken`, `TestE2EPagesRoutingAndStaticFiles`, `TestErrorPagesNeverShowDetails` |
+| V5 | done | `TestE2EAResetFormWithoutALiveLinkHashesNothing`, `TestE2EAResetLinkGivesAPasskeyBack`, `TestE2EPasswordResetByEmail`, `TestE2EPasswordResetIsLimitedPerNetwork`, `TestE2EResetLinksAndTheLastFactor`, `TestE2EResetLinksEndWhenTheAccountChanges` |
 | V6 | done | `TestE2EAConfirmationLinkOpenedElsewhereDoesNotSignIn`, `TestE2ESignUpWithAnEmailWaitsForItsConfirmation`, `TestE2ETheFirstAccountToConfirmAnAddressGetsIt` |
 | V7 | done | `TestE2ESecurityKeyIsASecondFactor`, `TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled`, `TestE2ETwoFactorThroughTheAPIAndAtSignIn` |
 | V8 | done | `TestE2EPasskeyOfARemovedKeyIsRefused`, `TestE2EPasskeySignsInWithoutAPassword` |
 | V9 | done | `TestE2EGuessingFromManyAddressesMakesTheAccountAskForAPuzzle`, `TestE2EProofOfWorkOnTheFormsBotsLike` |
-| U1 | done | `TestConsentPageListsScopesAndEscapesHiddenRequest`, `TestE2EConsentFlowForThirdPartyApps` |
+| U1 | done | `TestConsentPageListsScopesAndEscapesHiddenRequest`, `TestE2EAConsentPostIsCheckedAgain`, `TestE2EConsentFlowForThirdPartyApps` |
 | U2 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn` |
 | U3 | done | `TestE2EAnAdminSetPasswordEndsSessionsAndMustBeChanged`, `TestE2ETemporaryPasswordMustBeReplacedBeforeSignIn` |
 | U4 | done | `TestE2EAdministratorsAndOwnersMustUseTwoFactor`, `TestE2EAppsThatRequireTwoFactor`, `TestE2ERequiredSetupWithASecurityKey` |
@@ -143,7 +144,7 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A16 | done | `TestE2EAppRegistrationAPI`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn` |
 | A25 | done | `TestE2EDeletingAnAppRemovesEverythingItHeld` |
 | A30 | done | `TestE2EAppsChooseTheirSigningAlgorithm`, `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn` |
-| A31 | done | `TestE2EAnAppAsksForTwoFactorForOneSignIn` |
+| A31 | done | `TestE2EAnAppAsksForTwoFactorForOneSignIn`, `TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything` |
 | A32 | done | `TestE2EAppAdminsManageTheirOwnApps` |
 | A33 | done | `TestE2EAskingToJoinAGroup`, `TestE2EJoinRequestsDoNotSkipARecentSignIn`, `TestE2EUserTextInEmailsIsPlain` |
 | A34 | done | `TestE2EDefaultGroups`, `TestE2EGroupsEveryoneJoinsCannotHoldRights` |
@@ -154,20 +155,23 @@ or when a test names an id that is not a requirement, and generates this table. 
 | P3 | done | `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn`, `TestKeyringRotationReencryptsEverything`, `TestKeysCommandLine`, `TestKeysFollowARotation`, `TestPostQuantumKeyExchange`, `TestPostQuantumTLSSetting`, `TestSigningKeysMoveThroughTheirStages` |
 | P4 | done | `TestKeysCommandLine`, `TestResettingEveryAuthenticatorAppKeepsSecurityKeys` |
 | P5 | done | `TestE2EAnAccountCanSignInWithPasskeysOnly`, `TestE2EFirstAdminPasswordFollowsTheRule`, `TestSeededAdminHasNoPasswordUntilBootstrapped` |
-| P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessFollowsTheDatabaseAndShutdown` |
+| P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestEmailsAreCountedByStatusAndTraced`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessFollowsTheDatabaseAndShutdown` |
 | P7 | done | `TestTheRunbookRecoversALockedOutAdministrator` |
-| M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAnAlteredLogoutHintSendsNobodyAnywhere`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
+| P8 | done | `TestAppsCommandLine`, `TestAppsCreateRegistersTheAppWithItsGroups` |
+| P9 | done | `TestBackchannelLogoutCarriesTheTrace`, `TestCatalogue`, `TestE2EErrorsCarryTheRequestsTraceID`, `TestEmailsAreCountedByStatusAndTraced`, `TestEveryRequestHasATraceID`, `TestPanicsAreServerErrors`, `TestProblems`, `TestServerErrorsAreLoggedWithTheirTraceID` |
+| M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAnAlteredLogoutHintSendsNobodyAnywhere`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
 | M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIKeepsToConsent`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
 | M3 | done | `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EALateCopyOfARotatedTokenStillEndsTheSignIn`, `TestE2ERotatingRefreshTokens`, `TestRotatingRefreshTokensAreOneRowPerSignIn` |
 | M4 | done | `TestE2ENativeAppRedirectURIs`, `TestE2ENativeSignInsAreConfirmed`, `TestRedirectURIsFollowRFC8252` |
 | M5 | done | `TestE2EAppsWithoutASecretRevokeTheirOwnTokens` |
-| M6 | done | `TestE2EBrowserAppsCallGuardianDirectly` |
-| M7 | done | `TestE2EBackChannelLogoutReachesEveryAddress` |
+| M6 | done | `TestCORSOriginsComeFromRedirectURIs`, `TestE2EBrowserAppsCallGuardianDirectly`, `TestPublicEndpointsAnswerPreflights` |
+| M7 | done | `TestBackchannelLogoutCarriesTheTrace`, `TestBackchannelLogoutDoesNotFollowRedirects`, `TestBackchannelLogoutIsRetriedThenGivenUp`, `TestE2EBackChannelLogoutReachesEveryAddress`, `TestE2ESampleAppTakesBackchannelLogouts` |
 | M8 | done | `TestE2EFormPostResponseMode` |
 | M9 | done | `TestE2EIntrospection` |
 | M10 | done | `TestE2EAnAppWithASecretMayGoWithoutPKCE` |
 | M11 | done | `TestE2ELoginHint` |
 | M12 | done | `TestE2EPromptCreate` |
+| M13 | done | `TestE2ESampleAppAPIChecksAccessTokens`, `TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything`, `TestE2ESampleAppRefreshes`, `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESampleAppSignsOutThroughGuardian`, `TestE2ESampleAppTakesBackchannelLogouts`, `TestTheSampleAppImportsNothingOfGuardians` |
 
 <!-- requirements:end -->
 
@@ -177,6 +181,14 @@ What holds across requirements: security properties, behaviour under concurrency
 
 | Requirement | Tests |
 |---|---|
+| Every form of the sign-in pages refuses a POST without its CSRF token, or with a wrong one, and changes nothing; new POST routes are found by walking the router, so a form added without a check fails the test | `TestE2EEveryFormRefusesAPostWithoutItsToken` |
+| A consent answer is checked again: without a session, a garbled request, or a redirect URI altered in the form, nothing is granted and nobody is sent anywhere | `TestE2EAConsentPostIsCheckedAgain` |
+| Password reset (asking for and using the link) is limited per network as well as per account | `TestE2EPasswordResetIsLimitedPerNetwork` |
+| Back-channel logouts are retried with a new `jti` each time and then given up; redirects are never followed | `TestBackchannelLogoutIsRetriedThenGivenUp`, `TestBackchannelLogoutDoesNotFollowRedirects` |
+| CORS answers only the origins of an app's redirect URIs (loopback on any port), and preflights only on the endpoints browser apps call | `TestCORSOriginsComeFromRedirectURIs`, `TestPublicEndpointsAnswerPreflights` |
+| An app written from INTEGRATION.md alone works, and refuses what it must: forged, foreign, expired and ID tokens at its API, forged logout tokens, outsiders, a callback it did not start, a form without its CSRF token, deleting everything without two-factor | `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESampleAppAPIChecksAccessTokens`, `TestE2ESampleAppRefreshes`, `TestE2ESampleAppTakesBackchannelLogouts`, `TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything`, `TestE2ESampleAppSignsOutThroughGuardian` |
+| Errors come from one catalogue whose messages are sentences for people (no API fields or routes); every answer carries the request's trace id, which the logs, the API's errors, the error pages, OAuth errors, queued emails and back-channel logouts share; server errors and panics are logged once with cause, route and stack, never shown; a refusal is not logged | `TestCatalogue`, `TestProblems`, `TestEveryRequestHasATraceID`, `TestServerErrorsAreLoggedWithTheirTraceID`, `TestPanicsAreServerErrors`, `TestErrorPagesNeverShowDetails`, `TestE2EErrorsCarryTheRequestsTraceID`, `TestEmailsAreCountedByStatusAndTraced`, `TestBackchannelLogoutCarriesTheTrace` |
+| Apps registered from a file get the API's defaults and checks, and a rerun with `--if-missing` changes nothing | `TestAppsCreateRegistersTheAppWithItsGroups` |
 | Group changes reach an app at its next refresh, and at once with back-channel logout | `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELeavingAGroupEndsAccessAndNotifiesTheApp`, `TestLeavingAGroupNotifiesOnlyTheAppsLinkedToIt` |
 | An app only sees the groups linked to it | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens` |
 | The access rule decides who may sign in to an app | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestAppAccessRule` |
@@ -231,7 +243,24 @@ What holds across requirements: security properties, behaviour under concurrency
   `go test`.
 * Load and latency: use `guardian_http_request_duration_seconds{route="/token"}` and `guardian_tokens_issued_total` from a staging deployment.
 * Delivery through a real mail server with TLS (tests use a fake SMTP server without TLS; Mailpit by hand).
-* Real off-the-shelf apps: Grafana is checked by hand (`docs/LOCAL-GRAFANA.md`).
+* Real off-the-shelf apps: Grafana is checked by hand (`docs/LOCAL-GRAFANA.md`). The sample app is not
+  off-the-shelf: it is our own reading of INTEGRATION.md, so it proves the guide is complete, not that other
+  libraries read Guardian the same way (the conformance suite covers that).
+* The sample app's `acr` and `sub` checks after a step-up: Guardian always answers a step-up with `acr` "mfa"
+  and the same person, so only a forged answer could exercise them.
+* The local stack's compose wiring (`sampleapp-register`, the shared network): checked by hand with
+  `docker compose up`, not in CI.
+
+### Review of the security coverage (2026-12-07)
+
+Read against the requirements and the attacks on an OIDC provider. Already well covered: every API route's
+permission check (walked from the router), refresh-token reuse and binding, PKCE, nonce, JWT forgery (alg
+none, wrong key, unknown kid), cookies and security headers, account enumeration on sign-in and forgot
+password (including timing, with a dummy hash for unknown names), TOTP and passkey replay, cloned security
+keys, rate limits on sign-in and two-factor. Added then: the CSRF sweep over every form, consent re-checks,
+reset limits per network, back-channel retries and redirects, CORS origins and preflights, and the sample app
+(rows above). What stays uncovered is mostly database-error branches, the command line's start-up and the
+server's (see the coverage run: about 79 % of statements across `internal/` and `cmd/`).
 
 ## Known fragile spots
 

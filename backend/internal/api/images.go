@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/media"
 	db "guardian/internal/store"
@@ -28,13 +29,13 @@ func putImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) (pa
 	}
 	switch {
 	case errors.Is(err, media.ErrUnsupported):
-		httpx.ErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_image", "The file must be a PNG, JPEG or GIF image.")
+		httpx.Fail(w, r, fault.ImageUnsupported)
 	case errors.Is(err, media.ErrTooLarge):
-		httpx.ErrorCode(w, http.StatusRequestEntityTooLarge, "image_too_large", "The image is too large: up to 5 MB and 40 megapixels.")
+		httpx.Fail(w, r, fault.ImageTooLarge)
 	case errors.Is(err, sql.ErrNoRows):
-		httpx.Error(w, http.StatusNotFound, "Not found")
+		httpx.Fail(w, r, fault.NotFound)
 	case err != nil:
-		httpx.Error(w, http.StatusInternalServerError, "Failed to store the image")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to store the image"))
 	default:
 		httpx.JSON(w, http.StatusOK, map[string]string{"url": path})
 		return path, true
@@ -43,10 +44,10 @@ func putImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) (pa
 }
 
 // removeImage removes owner's image; 204 either way.
-func removeImage(w http.ResponseWriter, owner, ownerID string) (removed, ok bool) {
+func removeImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) (removed, ok bool) {
 	removed, err := db.RemoveImage(owner, ownerID)
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to remove the image")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to remove the image"))
 		return false, false
 	}
 	httpx.NoContent(w)
@@ -62,7 +63,7 @@ func putMyPicture(w http.ResponseWriter, r *http.Request) {
 
 func removeMyPicture(w http.ResponseWriter, r *http.Request) {
 	id := httpx.AccountID(r)
-	if removed, ok := removeImage(w, "account", id); ok && removed {
+	if removed, ok := removeImage(w, r, "account", id); ok && removed {
 		db.Audit("account.picture_removed", id, "", httpx.ClientIP(r), nil)
 	}
 }
@@ -77,7 +78,7 @@ func putAccountPicture(w http.ResponseWriter, r *http.Request) {
 
 func removeAccountPicture(w http.ResponseWriter, r *http.Request) {
 	target := chi.URLParam(r, "account")
-	if removed, ok := removeImage(w, "account", target); ok && removed {
+	if removed, ok := removeImage(w, r, "account", target); ok && removed {
 		db.Audit("account.picture_removed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": target})
 	}
 }
@@ -98,7 +99,7 @@ func removeAppLogo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if removed, ok := removeImage(w, "app", app.ID); ok && removed {
+	if removed, ok := removeImage(w, r, "app", app.ID); ok && removed {
 		db.Audit("app.logo_removed", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"via": via})
 	}
 }

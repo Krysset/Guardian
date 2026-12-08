@@ -63,11 +63,23 @@ export function initial(name: string | undefined | null): string {
 }
 
 /** The error message to show for a failed call. */
+/** What to show for a failure: the message for people; for an invalid request what exactly was wrong; and
+ *  for a server error the reference (the request's trace id) to give an administrator. */
 export function messageOf(e: unknown): string {
-	if (e && typeof e === 'object' && 'message' in e && typeof e.message === 'string' && e.message) {
-		return e.message.endsWith('.') ? e.message : e.message + '.';
+	const sentence = (s: string) => (/[.!?]$/.test(s) ? s : s + '.');
+	if (!(e && typeof e === 'object' && 'message' in e && typeof e.message === 'string' && e.message)) {
+		return 'Something went wrong. Try again.';
 	}
-	return 'Something went wrong. Try again.';
+	let text = sentence(e.message);
+	const detail = 'detail' in e && typeof e.detail === 'string' ? e.detail : '';
+	const status = 'status' in e && typeof e.status === 'number' ? e.status : 0;
+	const traceId = 'traceId' in e && typeof e.traceId === 'string' ? e.traceId : '';
+	// The API says what exactly was wrong with a request in its detail: the form's own checks catch most of
+	// it first, so when it gets here it is shown as it is.
+	if (detail && 'code' in e && e.code === 'invalid_request') text += ' ' + sentence(detail.charAt(0).toUpperCase() + detail.slice(1));
+	// A server error: the reference lets an administrator find it in Guardian's logs.
+	if (status >= 500 && traceId) text += ' Reference: ' + traceId;
+	return text;
 }
 
 // formatDays says a number of days the way people say it: whole or half years ("half a year", "1 year",

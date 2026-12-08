@@ -1,10 +1,11 @@
 package web
 
 import (
-	"log/slog"
+	"context"
 	"net/http"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -39,13 +40,13 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		Render(w, status, "password", page)
 	}
 	if !httpx.CSRFValid(r) {
-		page.Error = "The form had expired. Fill in the passwords again."
+		page.Error = fault.FormExpired.Message
 		show(http.StatusForbidden)
 		return
 	}
 	acct, err := db.GetAccount(sess.AccountID)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	if !acct.MustChangePassword {
@@ -55,7 +56,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// Checking against the temporary password and hashing the new one use the hasher sign-in shares.
 	if auth.Busy() {
 		httpx.CountRefused("busy")
-		page.Error = "Too many people are signing in right now. Try again in a moment."
+		page.Error = fault.Busy.Message
 		show(http.StatusServiceUnavailable)
 		return
 	}
@@ -63,17 +64,16 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	if msg := PasswordProblem(password, acct.Username); msg != "" {
 		page.FieldErrors["password"] = msg
 	} else if password != password2 {
-		page.FieldErrors["password2"] = "The passwords don't match."
+		page.FieldErrors["password2"] = fault.PasswordsDiffer.Message
 	} else if hash, err := db.GetPasswordHash(acct.ID); err == nil && hash != "" && auth.VerifyPassword(password, hash) {
-		page.FieldErrors["password"] = "That's the temporary password. Choose a new one."
+		page.FieldErrors["password"] = fault.TemporaryReused.Message
 	}
 	if len(page.FieldErrors) > 0 {
 		show(http.StatusBadRequest)
 		return
 	}
-	if err := SetOwnPassword(acct, password, httpx.ClientIP(r), map[string]any{"replaced_temporary": true}); err != nil {
-		slog.Error("failed to save a new password", "error", err)
-		Error(w, ServerError)
+	if err := SetOwnPassword(r.Context(), acct, password, httpx.ClientIP(r), map[string]any{"replaced_temporary": true}); err != nil {
+		Fail(w, r, fault.Internal.From(err).With("failed to save a new password"))
 		return
 	}
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
@@ -82,7 +82,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 // SetOwnPassword saves a new password the account chose itself, already checked against the rules: hashed,
 // stored (which ends a temporary password and unused reset links), audited with detail, and the account
 // told by email.
-func SetOwnPassword(acct db.Account, password, ip string, detail map[string]any) error {
+func SetOwnPassword(ctx context.Context, acct db.Account, password, ip string, detail map[string]any) error {
 	hash, err := auth.HashPassword(password)
 	if err == nil {
 		err = db.UpdatePasswordHash(acct.ID, hash)
@@ -91,6 +91,6 @@ func SetOwnPassword(acct db.Account, password, ip string, detail map[string]any)
 		return err
 	}
 	db.Audit("password.changed", acct.ID, "", ip, detail)
-	NotifyPasswordChanged(acct)
+	NotifyPasswordChanged(ctx, acct)
 	return nil
 }

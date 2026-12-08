@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -40,15 +41,23 @@ func ValidEmail(s string) bool {
 // choosing it, or "" when it can (PasswordRule). The upper bound protects the hasher from huge inputs; common
 // passwords are refused because attackers try them first (auth.CommonPassword).
 func PasswordProblem(p, username string) string {
-	switch {
-	case len(p) < 10:
-		return "Use at least 10 characters."
-	case len(p) > 1024:
-		return "Use at most 1024 characters."
-	case auth.CommonPassword(p, username):
-		return "That password is too common. Choose one nobody would guess."
+	if reason, bad := PasswordReason(p, username); bad {
+		return reason.Message
 	}
 	return ""
+}
+
+// PasswordReason is PasswordProblem's reason, for the API.
+func PasswordReason(p, username string) (fault.Reason, bool) {
+	switch {
+	case len(p) < 10:
+		return fault.PasswordTooShort, true
+	case len(p) > 1024:
+		return fault.PasswordTooLong, true
+	case auth.CommonPassword(p, username):
+		return fault.PasswordCommon, true
+	}
+	return fault.Reason{}, false
 }
 
 const (
@@ -62,8 +71,8 @@ const SignupWindow = signupWindow
 var (
 	ErrUsernameRule   = errors.New(UsernameRule)
 	ErrPasswordRule   = errors.New(PasswordRule)
-	ErrUsernameTaken  = errors.New("That username is already taken")
-	ErrTooManySignups = errors.New("Too many sign-ups from this address. Try again later.")
+	ErrUsernameTaken  = errors.New(fault.UsernameTaken.Message)
+	ErrTooManySignups = errors.New(fault.TooManySignups.Message)
 )
 
 // CreateAccount is open sign-up, for the sign-up page and POST /api/v1/signup alike. Only valid requests

@@ -203,6 +203,8 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | P5 | Set the first admin password through a Secret. | 0.1 | done |
 | P6 | Metrics for Prometheus, and health and readiness probes; the number of administrators, to alert when it rises (1.0). | 0.1 | done |
 | P7 | Recover a locked-out sole admin with the documented SQL in the runbook. | 0.2 | done |
+| P8 | Register an app from a file (`guardian apps create`), with the checks of the API and its single-app groups, for scripted setups such as the local stack; a dry run without `--execute`, audited. | 1.0 | done |
+| P9 | Find what went wrong from the reference a person or an app reports: every answer carries its request's trace id (X-Trace-Id, API errors, error pages, OAuth errors), every log line of the request has it, a server error is logged with its cause and stack, and emails and back-channel logouts carry the trace of the request that caused them. Errors come from one catalogue of reasons, so a situation reads the same everywhere. | 1.0 | done |
 
 ## App (machine)
 
@@ -220,6 +222,7 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | M10 | An app with a secret signs in without PKCE when a Guardian admin allows it (OIDC Core's code flow, with the nonce instead, as RFC 9700 allows); PKCE stays required for every app without a secret and by default. | 1.0 | done |
 | M11 | Send who is expected (`login_hint`): the sign-in page fills in that username or address, the same whether or not it exists; someone else signed in is asked to continue as themselves or sign out first, and a silent request (`prompt=none`) answers `login_required`. | 1.0 | done |
 | M12 | Send someone straight to sign-up (`prompt=create`, OpenID Connect Prompt Create 1.0), coming back to the app after it; someone signed in is asked to continue as themselves or sign out and create an account. | 1.0 | done |
+| M13 | An app integrates by following only `INTEGRATION.md`: the sample app (`backend/sampleapp`) signs in with PKCE, maps groups to permissions, checks access tokens in its own API, refreshes, takes back-channel logouts, asks for two-factor for one action and signs out through Guardian, against Guardian in the end-to-end tests and in the local stack. | 1.0 | done |
 
 ## Change log
 

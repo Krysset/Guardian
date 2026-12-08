@@ -18,6 +18,18 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags="-s -w -X guardian/internal/server.Version=${VERSION}" -o /out/guardian ./cmd/guardian
 
+# The sample app of the local stack (docker-compose.yml, docs/LOCAL-SAMPLEAPP.md), built only for
+# --target sampleapp. It stays out of Guardian's image, which is the last stage.
+FROM build AS sampleapp-build
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/sampleapp ./cmd/sampleapp
+
+FROM gcr.io/distroless/static-debian12:nonroot AS sampleapp
+COPY --from=sampleapp-build /out/sampleapp /sampleapp
+USER nonroot:nonroot
+EXPOSE 3007
+ENTRYPOINT ["/sampleapp"]
+
 # Run stage: no shell, no package manager, non-root user (uid 65532).
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/guardian /guardian

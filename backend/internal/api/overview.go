@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -16,7 +17,7 @@ import (
 func getOverview(w http.ResponseWriter, r *http.Request) {
 	o, err := db.GetOverview()
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to compute the overview")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to compute the overview"))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, o)
@@ -27,19 +28,19 @@ func getOverview(w http.ResponseWriter, r *http.Request) {
 func endAccountSessions(w http.ResponseWriter, r *http.Request) {
 	acct, err := db.GetAccount(chi.URLParam(r, "account"))
 	if errors.Is(err, sql.ErrNoRows) {
-		httpx.Error(w, http.StatusNotFound, "Account not found")
+		httpx.Fail(w, r, fault.AccountGone)
 		return
 	}
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	notices, err := db.RevokeOtherSessions(acct.ID, "")
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	db.Audit("account.signed_out_everywhere", httpx.AccountID(r), "", httpx.ClientIP(r),
 		map[string]any{"account": acct.ID, "apps_notified": len(notices)})
 	httpx.NoContent(w)
@@ -49,7 +50,7 @@ func endAccountSessions(w http.ResponseWriter, r *http.Request) {
 func listScopes(w http.ResponseWriter, r *http.Request) {
 	scopes, err := db.ListScopes()
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to list the scopes")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to list the scopes"))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, list(scopes))

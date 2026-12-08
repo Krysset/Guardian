@@ -3,9 +3,12 @@ package httpx
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"guardian/internal/fault"
 )
 
 // JSON writes payload as a JSON response with the given status.
@@ -15,43 +18,6 @@ func JSON(w http.ResponseWriter, code int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	w.Write(response)
-}
-
-// Error writes the API's error body, {"error": "<code>", "message": "<text>"}, with a code derived from
-// the status (see StatusCode). The message is for people; clients branch on the code.
-func Error(w http.ResponseWriter, status int, message string) {
-	ErrorCode(w, status, StatusCode(status), message)
-}
-
-// ErrorCode is Error with an explicit code, for errors a client must be able to tell apart.
-func ErrorCode(w http.ResponseWriter, status int, code, message string) {
-	JSON(w, status, map[string]string{"error": code, "message": message})
-}
-
-// StatusCode is the error code for an HTTP status.
-func StatusCode(status int) string {
-	switch status {
-	case http.StatusBadRequest:
-		return "invalid_request"
-	case http.StatusUnauthorized:
-		return "unauthorized"
-	case http.StatusForbidden:
-		return "forbidden"
-	case http.StatusNotFound:
-		return "not_found"
-	case http.StatusMethodNotAllowed:
-		return "method_not_allowed"
-	case http.StatusConflict:
-		return "conflict"
-	case http.StatusTooManyRequests:
-		return "rate_limited"
-	case http.StatusServiceUnavailable:
-		return "unavailable"
-	}
-	if status >= 500 {
-		return "server_error"
-	}
-	return "error"
 }
 
 // NoContent answers 204.
@@ -74,17 +40,23 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		err = errors.New("unexpected data after the JSON object")
 	}
 	if err != nil {
-		msg := "Invalid request body"
 		var tooLarge *http.MaxBytesError
+		var syntax *json.SyntaxError
+		var typ *json.UnmarshalTypeError
+		p := fault.Invalid.With("the body is not a valid JSON object: " + err.Error())
 		switch {
 		case errors.As(err, &tooLarge):
-			msg = "The request body is larger than 1 MiB"
+			p = fault.TooLarge.With("the request body is larger than 1 MiB")
 		case strings.HasPrefix(err.Error(), "json: unknown field "):
-			msg = "Unknown field " + strings.TrimPrefix(err.Error(), "json: unknown field ")
+			p.Detail = "unknown field " + strings.TrimPrefix(err.Error(), "json: unknown field ") + "; see docs/openapi.yaml for this route's fields"
 		case errors.Is(err, io.EOF):
-			msg = "A JSON body is required"
+			p.Detail = "a JSON body is required"
+		case errors.As(err, &syntax):
+			p.Detail = fmt.Sprintf("the body is not valid JSON (at byte %d): %s", syntax.Offset, syntax.Error())
+		case errors.As(err, &typ):
+			p.Detail = fmt.Sprintf("field %s must be %s, not %s", typ.Field, typ.Type, typ.Value)
 		}
-		Error(w, http.StatusBadRequest, msg)
+		Fail(w, r, p)
 		return false
 	}
 	return true

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 
 	"guardian/internal/api"
 	"guardian/internal/auth"
@@ -59,7 +58,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 		mail.Configure(mail.SMTP{Host: m.Host, Port: m.Port, Username: m.Username, Password: m.Password,
 			Security: m.Security, From: *m.From}, mail.Site{Name: m.From.Name, Host: issuerHost(cfg.IssuerURL)})
 	} else {
-		slog.Warn("email is off (no SMTP_HOST): sign-up has no email field and only administrators can reset passwords")
+		slog.WarnContext(ctx, "email is off (no SMTP_HOST): sign-up has no email field and only administrators can reset passwords")
 	}
 	if err := BootstrapAdmin(cfg.AdminInitialPassword); err != nil {
 		return err
@@ -75,12 +74,12 @@ func Run(ctx context.Context, cfg config.Config) error {
 	errs := make(chan error, 2)
 	go func() { errs <- public.ListenAndServe() }()
 	go func() { errs <- internal.ListenAndServe() }()
-	slog.Info("Guardian ready", "version", Version, "public", public.Addr, "internal", internal.Addr, "issuer", httpx.Issuer)
+	slog.InfoContext(ctx, "Guardian ready", "version", Version, "public", public.Addr, "internal", internal.Addr, "issuer", httpx.Issuer)
 
 	var runErr error
 	select {
 	case <-ctx.Done():
-		slog.Info("shutting down")
+		slog.InfoContext(ctx, "shutting down")
 	case err := <-errs:
 		if !errors.Is(err, http.ErrServerClosed) {
 			runErr = fmt.Errorf("listener failed: %w", err)
@@ -94,21 +93,21 @@ func Run(ctx context.Context, cfg config.Config) error {
 	// The chart's terminationGracePeriodSeconds (45) covers all three.
 	internalapi.Drain()
 	if runErr == nil && DrainDelay > 0 {
-		slog.Info("draining before shutdown", "delay", DrainDelay.String())
+		slog.InfoContext(ctx, "draining before shutdown", "delay", DrainDelay.String())
 		time.Sleep(DrainDelay)
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := public.Shutdown(shutdownCtx); err != nil {
-		slog.Warn("requests were still running when the public listener stopped", "error", err)
+		slog.WarnContext(ctx, "requests were still running when the public listener stopped", "error", err)
 	}
 	internal.Shutdown(shutdownCtx)
 	mailCtx, cancelMail := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelMail()
 	if err := mail.Wait(mailCtx); err != nil {
-		slog.Warn("emails were still queued at shutdown and are lost", "error", err)
+		slog.WarnContext(ctx, "emails were still queued at shutdown and are lost", "error", err)
 	}
-	slog.Info("stopped")
+	slog.InfoContext(ctx, "stopped")
 	return runErr
 }
 
@@ -172,8 +171,9 @@ func newServer(addr string, h http.Handler) *http.Server {
 // PublicRouter serves browsers and apps: sign-in pages, the OIDC endpoints and /api/v1.
 func PublicRouter() http.Handler {
 	r := chi.NewRouter()
-	// No request logger on purpose: it would log authorization codes found in query strings.
-	r.Use(middleware.Recoverer, httpx.Metrics("public"), httpx.HSTS, httpx.MaxBody)
+	// No request logger on purpose: it would log authorization codes found in query strings. Trace first, so
+	// everything after it (a panic too) is logged under the request's trace id.
+	r.Use(httpx.Trace, httpx.Recover, httpx.Metrics("public"), httpx.HSTS, httpx.MaxBody)
 	oidc.Mount(r) // /authorize /consent /token /revoke /userinfo /logout /jwks.json /.well-known/...
 	web.Mount(r)  // / /login /signup /password /static/
 	r.Mount("/api/v1", api.Router())

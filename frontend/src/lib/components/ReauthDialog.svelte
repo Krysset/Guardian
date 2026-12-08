@@ -3,7 +3,8 @@
      POST /me/reauth succeeds. -->
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { api, ApiError } from '#lib/api/client.ts';
+	import { api } from '#lib/api/client.ts';
+	import { messageOf } from '#lib/format.ts';
 	import { reauth } from '#lib/reauth.svelte.ts';
 	import { keyError, keysSupported, useKey } from '#lib/webauthn.ts';
 	import Icon from './Icon.svelte';
@@ -50,7 +51,7 @@
 			await api.post('/me/reauth', { body: useCode ? { code: value.replace(/\s/g, '') } : { password: value } });
 			pending.done(true);
 		} catch (e) {
-			error = e instanceof ApiError ? e.message + (e.message.endsWith('.') ? '' : '.') : 'Something went wrong. Try again.';
+			error = messageOf(e);
 			value = '';
 			input?.focus();
 		} finally {
@@ -68,7 +69,7 @@
 			await api.post('/me/reauth', { body: { key: { token: begun.token, credential } } });
 			pending.done(true);
 		} catch (e) {
-			error = keyError(e) ?? (e instanceof ApiError ? e.message + (e.message.endsWith('.') ? '' : '.') : 'Something went wrong. Try again.');
+			error = keyError(e) ?? messageOf(e);
 		} finally {
 			busy = false;
 		}

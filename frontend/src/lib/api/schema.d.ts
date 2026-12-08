@@ -1268,14 +1268,27 @@ export interface components {
                 delivery: components["schemas"]["Delivery"];
             }[];
         };
+        /**
+         * @description Every error from /api/v1. The reasons and their codes are listed in backend/internal/fault/catalogue.go.
+         *     Every response also carries the request's trace id in the X-Trace-Id header.
+         */
         Error: {
             /**
-             * @description invalid_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, rate_limited,
-             *     server_error, unavailable, or a specific code: last_admin, wrong_password, invalid_token,
-             *     reauth_required, mfa_required, email_required, username_taken, email_taken.
+             * @description The reason's code, which clients branch on: invalid_request, unauthorized, forbidden, not_found,
+             *     method_not_allowed, rate_limited, server_error, unavailable, or a specific one such as last_admin,
+             *     wrong_password, invalid_token, reauth_required, mfa_required, email_required, username_taken,
+             *     email_taken, group_key_taken, app_name_taken.
              */
             error: string;
+            /** @description For people, in plain words; the management UI shows it. The same reason always has the same message. */
             message: string;
+            /** @description For developers, when there is more to say - what exactly was wrong ("limit must be a whole number from 1 to 200"). */
+            detail?: string;
+            /**
+             * @description The request's trace id (32 hex digits), also in the X-Trace-Id header. Guardian's log lines for the request
+             *     carry it, so give it to an administrator when reporting a server_error.
+             */
+            trace_id: string;
         };
         /** @description Unique, ignoring case. */
         Username: string;

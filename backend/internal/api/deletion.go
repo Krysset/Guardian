@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -26,11 +27,11 @@ func deleteMe(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := db.GetAccount(httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	if !strings.EqualFold(strings.TrimSpace(req.Username), acct.Username) {
-		httpx.Error(w, http.StatusBadRequest, "Type your username to confirm")
+		httpx.Fail(w, r, fault.TypeToVerify)
 		return
 	}
 	if !httpx.RequireReauth(w, r) {
@@ -38,10 +39,10 @@ func deleteMe(w http.ResponseWriter, r *http.Request) {
 	}
 	notices, err := db.SoftDeleteAccount(acct.ID, acct.ID)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	httpx.ClearSessionCookie(w)
 	d, _ := db.GetDeletedAccount(acct.ID)
 	db.Audit("account.deleted", acct.ID, "", httpx.ClientIP(r), map[string]any{"target": acct.ID, "by": "self", "erase_after": d.EraseAfter})
@@ -56,7 +57,7 @@ func exportMe(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := db.ExportAccountData(httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	db.Audit("account.exported", httpx.AccountID(r), "", httpx.ClientIP(r), nil)
@@ -71,15 +72,15 @@ func deleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "account")
 	if _, err := db.GetAccount(id); err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	notices, err := db.SoftDeleteAccount(id, httpx.AccountID(r))
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
-	logout.Send(notices) // apps that support back-channel logout drop the user at once
+	logout.Send(r.Context(), notices) // apps that support back-channel logout drop the user at once
 	d, _ := db.GetDeletedAccount(id)
 	db.Audit("account.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "erase_after": d.EraseAfter})
 	httpx.NoContent(w)
@@ -89,7 +90,7 @@ func deleteAccount(w http.ResponseWriter, r *http.Request) {
 func listDeletedAccounts(w http.ResponseWriter, r *http.Request) {
 	accounts, err := db.ListDeletedAccounts()
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, list(accounts))
@@ -105,13 +106,13 @@ func restoreAccount(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "account")
 	groups, err := db.RestoreAccount(id)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	db.Audit("account.restored", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "groups_restored": groups})
 	acct, err := db.GetAccount(id)
 	if err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, acct)
@@ -133,11 +134,11 @@ func eraseAccount(w http.ResponseWriter, r *http.Request) {
 	} else if acct, err := db.GetAccount(id); err == nil {
 		username = acct.Username
 	} else {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	if !strings.EqualFold(strings.TrimSpace(req.Username), username) {
-		httpx.Error(w, http.StatusBadRequest, "Type the account's username to confirm")
+		httpx.Fail(w, r, fault.TypeToVerify)
 		return
 	}
 	if !httpx.RequireReauth(w, r) {
@@ -146,13 +147,13 @@ func eraseAccount(w http.ResponseWriter, r *http.Request) {
 	if _, err := db.GetDeletedAccount(id); err != nil {
 		notices, err := db.SoftDeleteAccount(id, httpx.AccountID(r))
 		if err != nil {
-			accountFail(w, err)
+			accountFail(w, r, err)
 			return
 		}
-		logout.Send(notices)
+		logout.Send(r.Context(), notices)
 	}
 	if err := db.EraseAccount(id); err != nil {
-		accountFail(w, err)
+		accountFail(w, r, err)
 		return
 	}
 	db.Audit("account.erased", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "by": "admin"})

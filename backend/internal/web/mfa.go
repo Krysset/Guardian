@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"rsc.io/qr"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	"guardian/internal/passkey"
@@ -86,7 +88,7 @@ func startMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow) {
 	f.Password = passwordFingerprint(f.Account)
 	sealed, err := seal("mfa-flow", f)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	httpx.SetFlowCookie(w, mfaCookie, sealed, mfaFlowLifetime)
@@ -131,7 +133,7 @@ func mfaAfterPassword(accountID string) (next, reason string, err error) {
 func StepUp(w http.ResponseWriter, r *http.Request, accountID, returnTo, appName string) {
 	has, err := db.HasSecondFactor(accountID)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	startMFAFlow(w, r, mfaFlow{Account: accountID, Purpose: "stepup", Setup: !has,
@@ -332,7 +334,7 @@ func SetupCodes(accountID, token string) []string {
 // FinishSetup checks that one recovery code was saved (typed back), then saves the authenticator app or the
 // security key with the codes, replacing any earlier codes, and tells the account by email (E4). It returns
 // the amr value the new method stands for ("otp" or "hwk").
-func FinishSetup(acct db.Account, token, typed, ip string) (string, error) {
+func FinishSetup(ctx context.Context, acct db.Account, token, typed, ip string) (string, error) {
 	s, err := openSetup(token, acct.ID, "codes")
 	if err != nil {
 		return "", err
@@ -341,7 +343,7 @@ func FinishSetup(acct db.Account, token, typed, ip string) (string, error) {
 		return "", ErrWrongCode
 	}
 	if s.Key != nil {
-		_, err := saveKey(acct, s.Key, hashCodes(acct.ID, s.Codes), ip)
+		_, err := saveKey(ctx, acct, s.Key, hashCodes(acct.ID, s.Codes), ip)
 		return "hwk", err
 	}
 	sealed, err := auth.Encrypt([]byte(s.Secret), TOTPSecretAAD(acct.ID))
@@ -353,7 +355,7 @@ func FinishSetup(acct db.Account, token, typed, ip string) (string, error) {
 	}
 	db.Audit("mfa.totp_added", acct.ID, "", ip, nil)
 	if acct.Email != "" {
-		mail.Enqueue(mail.TwoFactorChanged(acct.Email, true, "Authenticator app", time.Now(), acct.Zoneinfo))
+		mail.Enqueue(ctx, mail.TwoFactorChanged(acct.Email, true, "Authenticator app", time.Now(), acct.Zoneinfo))
 	}
 	return "otp", nil
 }
@@ -361,14 +363,14 @@ func FinishSetup(acct db.Account, token, typed, ip string) (string, error) {
 // KeyMethod names a security key in emails.
 func KeyMethod(name string) string { return "Security key or passkey “" + name + "”" }
 
-func saveKey(acct db.Account, k *pendingKey, codeHashes []string, ip string) (db.SecurityKey, error) {
+func saveKey(ctx context.Context, acct db.Account, k *pendingKey, codeHashes []string, ip string) (db.SecurityKey, error) {
 	saved, err := db.AddSecurityKey(acct.ID, k.Name, k.ID, k.Cred, k.SignCount, codeHashes)
 	if err != nil {
 		return db.SecurityKey{}, err
 	}
 	db.Audit("mfa.key_added", acct.ID, "", ip, map[string]any{"key_name": k.Name, "passkey": saved.Passkey})
 	if acct.Email != "" {
-		mail.Enqueue(mail.TwoFactorChanged(acct.Email, true, KeyMethod(k.Name), time.Now(), acct.Zoneinfo))
+		mail.Enqueue(ctx, mail.TwoFactorChanged(acct.Email, true, KeyMethod(k.Name), time.Now(), acct.Zoneinfo))
 	}
 	return saved, nil
 }
@@ -376,14 +378,14 @@ func saveKey(acct db.Account, k *pendingKey, codeHashes []string, ip string) (db
 // AddKey stores a security key checked by passkey.FinishRegistration. An account that already has a second
 // factor gets it saved at once (saved). For the first one, the recovery codes come first: AddKey returns
 // them with a token for FinishSetup, and nothing is saved until one code is typed back.
-func AddKey(acct db.Account, name string, k passkey.NewKey, ip string) (saved *db.SecurityKey, codes []string, token string, err error) {
+func AddKey(ctx context.Context, acct db.Account, name string, k passkey.NewKey, ip string) (saved *db.SecurityKey, codes []string, token string, err error) {
 	pk := &pendingKey{Name: name, ID: k.ID, Cred: k.Credential, SignCount: k.SignCount}
 	has, err := db.HasSecondFactor(acct.ID)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	if has {
-		s, err := saveKey(acct, pk, nil, ip)
+		s, err := saveKey(ctx, acct, pk, nil, ip)
 		return &s, nil, "", err
 	}
 	if codes, err = auth.NewRecoveryCodes(); err != nil {
@@ -464,7 +466,7 @@ func mfaMode(r *http.Request, st db.MFAStatus) string {
 func renderMFA(w http.ResponseWriter, r *http.Request, f mfaFlow, mode string, page Page, status int) {
 	st, err := db.GetMFAStatus(f.Account)
 	if err != nil {
-		Error(w, ServerError)
+		ServerError(w, r, err)
 		return
 	}
 	if mode == "" {
@@ -476,8 +478,7 @@ func renderMFA(w http.ResponseWriter, r *http.Request, f mfaFlow, mode string, p
 	if page.Key {
 		opts, token, err := passkey.BeginLogin(f.Account)
 		if err != nil {
-			slog.Error("failed to start a security key check", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to start a security key check"))
 			return
 		}
 		page.KeyOptions, page.Token = string(opts), token
@@ -508,7 +509,7 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(status int, page Page) { renderMFA(w, r, f, mode, page, status) }
 	if !httpx.CSRFValid(r) {
-		fail(http.StatusForbidden, Page{Error: "The form had expired. Try again."})
+		fail(http.StatusForbidden, Page{Error: fault.FormExpired.Message})
 		return
 	}
 	ip := httpx.ClientIP(r)
@@ -517,14 +518,13 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, passkey.ErrExpired):
 			loginFailures.WithLabelValues("key", "expired").Inc()
-			fail(http.StatusBadRequest, Page{Error: "That took too long. Try again."})
+			fail(http.StatusBadRequest, Page{Error: fault.TookTooLong.Message})
 		case errors.Is(err, passkey.ErrNotRecognised):
 			loginFailures.WithLabelValues("key", "not_recognised").Inc()
 			db.Audit("mfa.failure", f.Account, "", ip, map[string]any{"method": "security_key"})
-			fail(http.StatusUnauthorized, Page{Error: "That security key isn't one of yours. Try another, or use another method."})
+			fail(http.StatusUnauthorized, Page{Error: fault.KeyNotYours.Message})
 		case err != nil:
-			slog.Error("failed to check a security key", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to check a security key"))
 		default:
 			completeMFAFlow(w, r, f, "hwk", map[string]any{"method": "security_key", "key_name": name})
 		}
@@ -534,15 +534,14 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	ok, method, left, err := VerifySecondFactor(f.Account, r.PostFormValue("code"), recovery)
 	switch {
 	case errors.Is(err, ErrTooManyAttempts):
-		msg := "Too many wrong codes. Wait 15 minutes, or use a recovery code or a security key."
+		msg := fault.TooManyCodesSignIn.Message
 		if recovery {
-			msg = "Too many wrong recovery codes. Wait 15 minutes, then try again."
+			msg = fault.TooManyRecoveryCodes.Message
 		}
 		fail(http.StatusTooManyRequests, Page{Error: msg})
 		return
 	case err != nil:
-		slog.Error("failed to check a second factor", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to check a second factor"))
 		return
 	case !ok:
 		factor := "code"
@@ -551,9 +550,9 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		loginFailures.WithLabelValues(factor, "wrong_code").Inc()
 		db.Audit("mfa.failure", f.Account, "", ip, map[string]any{"method": method})
-		msg := "That code is wrong. Codes change every 30 seconds."
+		msg := fault.WrongCode.Message
 		if recovery {
-			msg = "That recovery code is wrong or was used already."
+			msg = fault.WrongRecoveryCode.Message
 		}
 		fail(http.StatusUnauthorized, Page{FieldErrors: map[string]string{"code": msg}})
 		return
@@ -577,7 +576,7 @@ func completeMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow, amr stri
 			return
 		}
 		if err := db.StepUpSession(sess.ID, amr); err != nil {
-			Error(w, ServerError)
+			ServerError(w, r, err)
 			return
 		}
 		db.Audit("mfa.step_up", f.Account, "", ip, detail)
@@ -611,8 +610,7 @@ func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, metho
 		_, err = startReplacingSession(w, r, acct.ID, amr...)
 	}
 	if err != nil {
-		slog.Error("failed to start or renew a session", "error", err)
-		Error(w, ServerError)
+		Fail(w, r, fault.Internal.From(err).With("failed to start or renew a session"))
 		return
 	}
 	loginsTotal.WithLabelValues(method).Inc()
@@ -670,19 +668,20 @@ func setupAccount(r *http.Request) (mfaFlow, db.Account, bool) {
 // confirmPassword checks the account's password before a step-up adds its first second factor (a step-up
 // starts from a session, which may be old or someone else's browser). Wrong passwords count against the
 // same limit as confirming it's you in the management UI. It returns the error to show, or "".
-func confirmPassword(accountID, password string) string {
+func confirmPassword(r *http.Request, accountID, password string) string {
 	switch err := CountReauthAttempt(accountID); {
 	case errors.Is(err, ErrTooManyAttempts):
-		return "Too many wrong passwords. Try again in 15 minutes."
+		return fault.TooManyPasswords.Message
 	case err != nil:
-		return "Something went wrong. Try again."
+		httpx.LogProblem(r, fault.Internal.From(err).With("counting a password confirmation"), fault.Stack(1))
+		return fault.Internal.Message + " Reference: " + httpx.TraceID(r.Context())
 	}
 	switch ok, err := ReauthPasswordOK(accountID, password); {
 	case errors.Is(err, ErrBusy):
 		httpx.CountRefused("busy")
-		return "Too many people are signing in right now. Try again in a moment."
+		return fault.Busy.Message
 	case err != nil || !ok:
-		return "That password is wrong."
+		return fault.WrongPassword.Message
 	}
 	ReauthSucceeded(accountID)
 	return ""
@@ -738,16 +737,14 @@ func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Acco
 	if key {
 		opts, token, err := passkey.BeginRegistration(acct.ID)
 		if err != nil {
-			slog.Error("failed to start adding a security key", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to start adding a security key"))
 			return
 		}
 		page.KeyOptions, page.Token = string(opts), token
 	} else {
 		view, err := NewTOTPSetup(acct)
 		if err != nil {
-			slog.Error("failed to start a two-factor setup", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to start a two-factor setup"))
 			return
 		}
 		// The QR code is a PNG that Guardian made itself, so it is safe as a data: URI.
@@ -785,7 +782,7 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	// A step-up's setup confirms the password first: otherwise anyone holding the session could add their own
 	// second factor, and with it the right to make protected changes.
 	if step := r.PostFormValue("step"); f.Purpose == "stepup" && (step == "scan" || step == "key") {
-		if msg := confirmPassword(acct.ID, r.PostFormValue("current_password")); msg != "" {
+		if msg := confirmPassword(r, acct.ID, r.PostFormValue("current_password")); msg != "" {
 			renderSetup(w, r, f, acct, step == "key", Page{FieldErrors: map[string]string{"current_password": msg}}, http.StatusBadRequest)
 			return
 		}
@@ -796,7 +793,7 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrWrongCode):
 			// A wrong code shows a new secret: the old one may have been scanned wrongly.
-			renderSetup(w, r, f, acct, false, Page{FieldErrors: map[string]string{"code": "That code is wrong. Scan this new QR code and try again."}}, http.StatusBadRequest)
+			renderSetup(w, r, f, acct, false, Page{FieldErrors: map[string]string{"code": fault.NewQRCode.Message}}, http.StatusBadRequest)
 		case err != nil:
 			http.Redirect(w, r, "/mfa/setup", http.StatusSeeOther)
 		default:
@@ -805,25 +802,23 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	case "key":
 		name, valid := KeyName(r.PostFormValue("name"))
 		if !valid {
-			renderSetup(w, r, f, acct, true, Page{FieldErrors: map[string]string{"name": "Use at most 64 characters."}}, http.StatusBadRequest)
+			renderSetup(w, r, f, acct, true, Page{FieldErrors: map[string]string{"name": fault.KeyNameTooLong.Message}}, http.StatusBadRequest)
 			return
 		}
 		k, err := passkey.FinishRegistration(acct.ID, r.PostFormValue("token"), []byte(r.PostFormValue("credential")))
 		if errors.Is(err, passkey.ErrExpired) || errors.Is(err, passkey.ErrNotRecognised) {
-			renderSetup(w, r, f, acct, true, Page{Error: "The security key could not be added. Try again."}, http.StatusBadRequest)
+			renderSetup(w, r, f, acct, true, Page{Error: fault.KeyNotAdded.Message}, http.StatusBadRequest)
 			return
 		} else if err != nil {
-			slog.Error("failed to add a security key", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to add a security key"))
 			return
 		}
-		saved, codes, next, err := AddKey(acct, name, k, httpx.ClientIP(r))
+		saved, codes, next, err := AddKey(r.Context(), acct, name, k, httpx.ClientIP(r))
 		switch {
 		case errors.Is(err, db.ErrCredentialInUse):
-			renderSetup(w, r, f, acct, true, Page{Error: "That security key is already registered. Use another one."}, http.StatusConflict)
+			renderSetup(w, r, f, acct, true, Page{Error: fault.KeyRegistered.Message}, http.StatusConflict)
 		case err != nil:
-			slog.Error("failed to add a security key", "error", err)
-			Error(w, ServerError)
+			Fail(w, r, fault.Internal.From(err).With("failed to add a security key"))
 		case saved != nil:
 			completeMFAFlow(w, r, f, "hwk", map[string]any{"method": "security_key", "set_up": true})
 		default:
@@ -831,10 +826,10 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 	case "codes":
 		token := r.PostFormValue("token")
-		amr, err := FinishSetup(acct, token, r.PostFormValue("code"), httpx.ClientIP(r))
+		amr, err := FinishSetup(r.Context(), acct, token, r.PostFormValue("code"), httpx.ClientIP(r))
 		switch {
 		case errors.Is(err, ErrWrongCode):
-			showCodes(w, r, SetupCodes(acct.ID, token), token, map[string]string{"code": "That is not one of the codes above."}, http.StatusBadRequest)
+			showCodes(w, r, SetupCodes(acct.ID, token), token, map[string]string{"code": fault.NotARecoveryCode.Message}, http.StatusBadRequest)
 		case err != nil:
 			http.Redirect(w, r, "/mfa/setup", http.StatusSeeOther)
 		default:
@@ -853,9 +848,9 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 func endSession(r *http.Request, sess db.Session, from string) {
 	notices, err := db.RevokeSession(sess.ID)
 	if err != nil {
-		slog.Error("failed to end a session", "error", err)
+		slog.ErrorContext(r.Context(), "failed to end a session", "error", err)
 		return
 	}
-	logout.Send(notices)
+	logout.Send(r.Context(), notices)
 	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"from": from})
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 )
 
@@ -30,9 +31,9 @@ func Router() http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	})
-	r.NotFound(func(w http.ResponseWriter, r *http.Request) { httpx.Error(w, http.StatusNotFound, "No such route") })
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) { httpx.Fail(w, r, fault.NoRoute) })
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		httpx.Error(w, http.StatusMethodNotAllowed, "Method not allowed on this route")
+		httpx.Fail(w, r, fault.BadMethod)
 	})
 
 	// The machine API authenticates with Bearer tokens, not cookies, so the Origin check does not apply.
@@ -152,11 +153,11 @@ func delegated(w http.ResponseWriter, r *http.Request, owner func(accountID stri
 	if !httpx.IsAdmin(r) {
 		key, owns, err := owner(httpx.AccountID(r))
 		if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+			httpx.Fail(w, r, fault.Internal.From(err))
 			return "", false
 		}
 		if !owns {
-			httpx.Error(w, http.StatusForbidden, refusal)
+			httpx.Fail(w, r, fault.Forbidden.With(refusal))
 			return "", false
 		}
 		via = "owner:" + key
@@ -168,7 +169,7 @@ func delegated(w http.ResponseWriter, r *http.Request, owner func(accountID stri
 // for their account (those they administer or own). Delegated rights need two-factor, so the list does too,
 // except an empty one: someone who administers nothing gets it either way.
 func listDelegated[T any](w http.ResponseWriter, r *http.Request, all func() ([]T, error),
-	mine func(accountID string) ([]T, error), fail func(http.ResponseWriter, error)) {
+	mine func(accountID string) ([]T, error), fail func(http.ResponseWriter, *http.Request, error)) {
 	var items []T
 	var err error
 	if httpx.IsAdmin(r) {
@@ -180,7 +181,7 @@ func listDelegated[T any](w http.ResponseWriter, r *http.Request, all func() ([]
 		return
 	}
 	if err != nil {
-		fail(w, err)
+		fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, list(items))
@@ -194,7 +195,7 @@ func pageLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 || n > 200 {
-		httpx.Error(w, http.StatusBadRequest, "limit must be a whole number from 1 to 200")
+		httpx.Fail(w, r, fault.Invalid.With("limit must be a whole number from 1 to 200"))
 		return 0, false
 	}
 	return n, true

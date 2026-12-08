@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/oidc"
 	db "guardian/internal/store"
@@ -48,7 +49,7 @@ func requireMachineToken(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		unauthorized := func() {
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			httpx.ErrorCode(w, http.StatusUnauthorized, "invalid_token", "The access token is missing, invalid or expired")
+			httpx.Fail(w, r, fault.InvalidToken)
 		}
 		clientID, ok := oidc.VerifyClientToken(r.Header.Get("Authorization"))
 		if !ok {
@@ -103,7 +104,7 @@ func machineSelf(w http.ResponseWriter, r *http.Request) {
 func machineGroups(w http.ResponseWriter, r *http.Request) {
 	groups, err := db.ListAppGroups(machineApp(r).ID)
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to list groups")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to list groups"))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, list(groups))
@@ -113,11 +114,11 @@ func machineGroupMembers(w http.ResponseWriter, r *http.Request) {
 	app := machineApp(r)
 	members, err := db.ListAppGroupMembers(app.ID, chi.URLParam(r, "key"))
 	if errors.Is(err, db.ErrGroupNotFound) {
-		httpx.Error(w, http.StatusNotFound, "No such group linked to this app")
+		httpx.Fail(w, r, fault.NotLinkedGroup)
 		return
 	}
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to list members")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to list members"))
 		return
 	}
 	out := make([]map[string]any, 0, len(members))
@@ -132,10 +133,10 @@ func machineGroupMembers(w http.ResponseWriter, r *http.Request) {
 func machineUser(w http.ResponseWriter, r *http.Request) {
 	app := machineApp(r)
 	sub := chi.URLParam(r, "sub")
-	notFound := func() { httpx.Error(w, http.StatusNotFound, "User not found") }
+	notFound := func() { httpx.Fail(w, r, fault.UserNotFound) }
 	ok, err := db.AppMayKnowAccount(app.ID, sub)
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
 	if !ok {
@@ -148,7 +149,7 @@ func machineUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, machineUserJSON(app, m))

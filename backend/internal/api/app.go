@@ -3,7 +3,6 @@ package api
 import (
 	"database/sql"
 	"errors"
-	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"guardian/internal/auth"
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -92,16 +92,38 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
+	if p := req.prepare(); p != nil {
+		httpx.Fail(w, r, p)
+		return
+	}
+	// A new app can sign anyone in and is handed a secret: confirm it is the administrator.
+	if !httpx.RequireReauth(w, r) {
+		return
+	}
+	app, secret, err := req.add()
+	if err != nil {
+		appFail(w, r, err)
+		return
+	}
+	db.Audit("app.created", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"name": app.Name})
+
+	resp := map[string]any{"app": app}
+	if secret != "" {
+		resp["client_secret"] = secret // shown exactly once; only the hash is stored
+	}
+	httpx.JSON(w, http.StatusCreated, resp)
+}
+
+// prepare fills in the defaults of a new app and checks it, as POST /apps and `guardian apps create` do.
+func (req *createAppRequest) prepare() *fault.Problem {
 	if req.ClientType == "" {
 		req.ClientType = "confidential"
 	}
 	if req.ClientType != "confidential" && req.ClientType != "public" {
-		httpx.Error(w, http.StatusBadRequest, "client_type must be 'confidential' or 'public'")
-		return
+		return fault.Invalid.With("client_type must be 'confidential' or 'public'")
 	}
 	if !appNameRe.MatchString(req.Name) {
-		httpx.Error(w, http.StatusBadRequest, "name must be lowercase letters, digits, '-' or '_'")
-		return
+		return fault.Invalid.With("name must be lowercase letters, digits, '-' or '_'")
 	}
 	// Defaults: 0 or empty values mean "not given".
 	if len(deref(req.Scopes)) == 0 {
@@ -120,35 +142,30 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		req.AccessRule = "groups"
 	}
 	if req.ClientType == "public" && req.RequirePKCE != nil && !*req.RequirePKCE {
-		httpx.Error(w, http.StatusBadRequest, pkceRule)
-		return
+		return fault.Invalid.With(pkceRule)
 	}
 	if msg := req.problem(req.ClientType == "public", true); msg != "" {
-		httpx.Error(w, http.StatusBadRequest, msg)
-		return
+		return fault.Invalid.With(msg)
 	}
-	if !validOwnerGroup(w, deref(req.OwnerGroupID)) {
-		return
+	if p := ownerGroupProblem(deref(req.OwnerGroupID)); p != nil {
+		return p
 	}
 	if !validAccessRule(req.AccessRule) || !allUUIDs(req.GroupIDs...) {
-		httpx.Error(w, http.StatusBadRequest, "access_rule must be 'groups' or 'anyone'; group_ids must be group ids")
-		return
+		return fault.Invalid.With("access_rule must be 'groups' or 'anyone'; group_ids must be group ids")
 	}
-	// A new app can sign anyone in and is handed a secret: confirm it is the administrator.
-	if !httpx.RequireReauth(w, r) {
-		return
-	}
+	return nil
+}
 
+// add creates the prepared app, and its secret for an app with one ("" otherwise).
+func (req createAppRequest) add() (db.App, string, error) {
 	secret, secretHash := "", ""
 	if req.ClientType == "confidential" {
 		var err error
 		if secret, err = auth.RandomToken(32); err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
-			return
+			return db.App{}, "", err
 		}
 		secretHash = auth.HashToken(secret)
 	}
-
 	app, err := db.AddApp(db.App{
 		Name: req.Name, PrettyName: deref(req.PrettyName), Description: deref(req.Description),
 		HomepageURL: deref(req.HomepageURL), ClientType: req.ClientType,
@@ -159,17 +176,7 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 		RequirePKCE:  req.RequirePKCE == nil || *req.RequirePKCE,
 		OwnerGroupID: deref(req.OwnerGroupID),
 	}, *req.Scopes, secretHash)
-	if err != nil {
-		appFail(w, err)
-		return
-	}
-	db.Audit("app.created", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"name": app.Name})
-
-	resp := map[string]any{"app": app}
-	if secret != "" {
-		resp["client_secret"] = secret // shown exactly once; only the hash is stored
-	}
-	httpx.JSON(w, http.StatusCreated, resp)
+	return app, secret, err
 }
 
 // setAppAccess sets who may sign in to an app: the access rule and the complete list of linked groups.
@@ -188,7 +195,7 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validAccessRule(req.AccessRule) || !allUUIDs(req.GroupIDs...) {
-		httpx.Error(w, http.StatusBadRequest, "access_rule must be 'groups' or 'anyone'; group_ids must be group ids")
+		httpx.Fail(w, r, fault.Invalid.With("access_rule must be 'groups' or 'anyone'; group_ids must be group ids"))
 		return
 	}
 	app, via, ok := appAccess(w, r)
@@ -199,16 +206,16 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 	// Checked first, so a refused request changes nothing.
 	if req.MachineAPI != nil {
 		if via != "admin" && *req.MachineAPI != app.MachineAPI {
-			httpx.Error(w, http.StatusForbidden, "Only administrators turn the machine API on or off")
+			httpx.Fail(w, r, fault.Forbidden.With("Only administrators turn the machine API on or off"))
 			return
 		}
 		if *req.MachineAPI && app.ClientType != "confidential" {
-			httpx.Error(w, http.StatusBadRequest, "Only apps with a secret can have machine API access")
+			httpx.Fail(w, r, fault.MachineNeedsSecret)
 			return
 		}
 	}
 	if req.MemberDetails != nil && via != "admin" && *req.MemberDetails != app.MemberDetails {
-		httpx.Error(w, http.StatusForbidden, "Only administrators decide whether an app gets its members' details")
+		httpx.Fail(w, r, fault.Forbidden.With("Only administrators decide whether an app gets its members' details"))
 		return
 	}
 	// Turning on what widens what the app learns about people is a protected change.
@@ -222,24 +229,24 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 		for _, g := range changedGroups(app.GroupIDs, req.GroupIDs) {
 			_, owns, err := db.OwnsGroup(httpx.AccountID(r), g)
 			if err != nil {
-				httpx.Error(w, http.StatusInternalServerError, "Failed to update the app")
+				httpx.Fail(w, r, fault.Internal.From(err).With("failed to update the app"))
 				return
 			}
 			if !owns {
-				httpx.ErrorCode(w, http.StatusForbidden, "not_group_owner", "App admins may only link and unlink groups they own")
+				httpx.Fail(w, r, fault.NotGroupOwner)
 				return
 			}
 		}
 	}
 	switch err := db.SetAppAccess(id, req.AccessRule, req.GroupIDs, req.MachineAPI, req.MemberDetails); {
 	case errors.Is(err, sql.ErrNoRows):
-		httpx.Error(w, http.StatusNotFound, "App not found")
+		httpx.Fail(w, r, fault.AppNotFound)
 		return
 	case errors.Is(err, db.ErrGroupNotFound), errors.Is(err, db.ErrGroupBound):
-		appFail(w, err)
+		appFail(w, r, err)
 		return
 	case err != nil:
-		httpx.Error(w, http.StatusInternalServerError, "Failed to update the app")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to update the app"))
 		return
 	}
 	db.Audit("app.access_changed", httpx.AccountID(r), id, httpx.ClientIP(r),
@@ -247,7 +254,7 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 			"member_details": req.MemberDetails, "via": via})
 	app, err := db.GetApp(id)
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to load the app")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to load the app"))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, app)
@@ -282,14 +289,14 @@ func allUUIDs(ids ...string) bool {
 func deleteApp(w http.ResponseWriter, r *http.Request) {
 	app, err := db.GetApp(chi.URLParam(r, "app"))
 	if err != nil {
-		appFail(w, err)
+		appFail(w, r, err)
 		return
 	}
 	if !httpx.RequireReauth(w, r) {
 		return
 	}
 	if err := db.RemoveApp(app.ID); err != nil {
-		appFail(w, err)
+		appFail(w, r, err)
 		return
 	}
 	db.Audit("app.removed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"app": app.ID, "name": app.Name})
@@ -303,7 +310,7 @@ func deleteApp(w http.ResponseWriter, r *http.Request) {
 func appAccess(w http.ResponseWriter, r *http.Request) (app db.App, via string, ok bool) {
 	app, err := db.GetApp(chi.URLParam(r, "app"))
 	if err != nil {
-		appFail(w, err)
+		appFail(w, r, err)
 		return db.App{}, "", false
 	}
 	via, ok = delegated(w, r, func(account string) (string, bool, error) { return db.AppAdminVia(account, app.ID) },
@@ -313,21 +320,27 @@ func appAccess(w http.ResponseWriter, r *http.Request) (app db.App, via string, 
 
 // validOwnerGroup checks an app's owner group: "" (none) or an existing group that new accounts do not join
 // (or every sign-up would become the app's admin). It answers 400 if not.
-func validOwnerGroup(w http.ResponseWriter, id string) bool {
-	if id == "" {
-		return true
-	}
-	g, err := db.GetGroup(id)
-	if err != nil {
-		httpx.Error(w, http.StatusBadRequest, "owner_group_id must be an existing group")
-		return false
-	}
-	if g.JoinByDefault {
-		httpx.ErrorCode(w, http.StatusBadRequest, "owner_joins_by_default",
-			"Every new account joins that group, so it cannot be an app's admins")
+func validOwnerGroup(w http.ResponseWriter, r *http.Request, id string) bool {
+	if p := ownerGroupProblem(id); p != nil {
+		httpx.Fail(w, r, p)
 		return false
 	}
 	return true
+}
+
+// ownerGroupProblem is what is wrong with an app's owner group, or nil.
+func ownerGroupProblem(id string) *fault.Problem {
+	if id == "" {
+		return nil
+	}
+	g, err := db.GetGroup(id)
+	if err != nil {
+		return fault.Invalid.With("owner_group_id must be an existing group")
+	}
+	if g.JoinByDefault {
+		return fault.OwnerJoinsAll.With("owner_group_id: every new account joins that group, so it cannot be an app's admins")
+	}
+	return nil
 }
 
 // listApps returns every app to an administrator, and to anyone else the apps they are an admin of.
@@ -343,7 +356,7 @@ func getApp(w http.ResponseWriter, r *http.Request) {
 	}
 	linked, err := db.GroupSummaries(app.GroupIDs)
 	if err != nil {
-		appFail(w, err)
+		appFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, struct {
@@ -365,7 +378,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	// Checked before the app is read, as for an app without a secret (the more lenient rules), and again
 	// below once its type is known.
 	if msg := req.problem(true, false); msg != "" {
-		httpx.Error(w, http.StatusBadRequest, msg)
+		httpx.Fail(w, r, fault.Invalid.With(msg))
 		return
 	}
 	current, via, ok := appAccess(w, r)
@@ -374,11 +387,11 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if current.ClientType != "public" {
 		if msg := req.problem(false, false); msg != "" {
-			httpx.Error(w, http.StatusBadRequest, msg)
+			httpx.Fail(w, r, fault.Invalid.With(msg))
 			return
 		}
 	} else if req.RequirePKCE != nil && !*req.RequirePKCE {
-		httpx.Error(w, http.StatusBadRequest, pkceRule)
+		httpx.Fail(w, r, fault.Invalid.With(pkceRule))
 		return
 	}
 	// What the people signing in rely on stays with Guardian admins: where their codes go (redirect and
@@ -407,7 +420,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		anySensitive = true
 		if via != "admin" {
-			httpx.Error(w, http.StatusForbidden, "Only Guardian administrators change an app's "+g.what)
+			httpx.Fail(w, r, fault.Forbidden.With("Only Guardian administrators change an app's "+g.what))
 			return
 		}
 	}
@@ -415,7 +428,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	if anySensitive && !httpx.RequireReauth(w, r) {
 		return
 	}
-	if req.OwnerGroupID != nil && !validOwnerGroup(w, *req.OwnerGroupID) {
+	if req.OwnerGroupID != nil && !validOwnerGroup(w, r, *req.OwnerGroupID) {
 		return
 	}
 	app, err := db.UpdateApp(current.ID, db.AppUpdate{
@@ -427,7 +440,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 		RequirePKCE: req.RequirePKCE,
 	})
 	if err != nil {
-		appFail(w, err)
+		appFail(w, r, err)
 		return
 	}
 	detail := map[string]any{"app": app.ID, "via": via}
@@ -460,7 +473,7 @@ func rotateAppSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.GraceSeconds < 0 || req.GraceSeconds > 7*24*3600 {
-		httpx.Error(w, http.StatusBadRequest, "grace_seconds must be from 0 to 604800 (7 days)")
+		httpx.Fail(w, r, fault.Invalid.With("grace_seconds must be from 0 to 604800 (7 days)"))
 		return
 	}
 	app, via, ok := appAccess(w, r)
@@ -468,7 +481,7 @@ func rotateAppSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if app.ClientType != "confidential" {
-		httpx.Error(w, http.StatusBadRequest, "Only confidential apps have a secret")
+		httpx.Fail(w, r, fault.NoSecret)
 		return
 	}
 	// Whoever holds the new secret can act as the app: confirm it is the administrator or app admin.
@@ -477,11 +490,11 @@ func rotateAppSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	secret, err := auth.RandomToken(32)
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Internal Server Error")
+		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
 	if err := db.RotateAppSecret(app.ID, auth.HashToken(secret), time.Duration(req.GraceSeconds)*time.Second); err != nil {
-		appFail(w, err)
+		appFail(w, r, err)
 		return
 	}
 	db.Audit("app.secret_rotated", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"grace_seconds": req.GraceSeconds, "via": via})
@@ -489,19 +502,18 @@ func rotateAppSecret(w http.ResponseWriter, r *http.Request) {
 }
 
 // appFail answers a failed app request.
-func appFail(w http.ResponseWriter, err error) {
+func appFail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		httpx.Error(w, http.StatusNotFound, "App not found")
+		httpx.Fail(w, r, fault.AppNotFound)
 	case errors.Is(err, db.ErrGroupNotFound):
-		httpx.Error(w, http.StatusBadRequest, "group_ids contains a group that does not exist")
+		httpx.Fail(w, r, fault.UnknownGroup)
 	case errors.Is(err, db.ErrGroupBound):
-		httpx.ErrorCode(w, http.StatusConflict, "group_bound", "group_ids contains a group that is bound to another app")
+		httpx.Fail(w, r, fault.GroupBound)
 	case db.IsUniqueViolation(err):
-		httpx.Error(w, http.StatusConflict, "An app with that name already exists")
+		httpx.Fail(w, r, fault.AppNameTaken)
 	default:
-		slog.Error("app request failed", "error", err)
-		httpx.Error(w, http.StatusInternalServerError, "Request failed")
+		httpx.Fail(w, r, fault.Internal.From(err))
 	}
 }
 

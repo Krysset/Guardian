@@ -6,6 +6,7 @@
 //	guardian backup     write an encrypted backup to stdout (see backup.go)
 //	guardian restore    restore a backup into a new installation
 //	guardian deletions  export the deletion log (ids of erased accounts), for restores
+//	guardian apps       create an app from a file (see apps.go)
 //	guardian keys       signing keys and the encryption keyring (see keys.go)
 //	guardian mfa        reset-totp --all, after a keyring key leaked
 //	guardian version    print the version
@@ -15,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"guardian/internal/tlspolicy"
 	"io"
 	"log/slog"
 	"os"
@@ -28,6 +28,8 @@ import (
 
 	"guardian/internal/config"
 	"guardian/internal/server"
+	"guardian/internal/tlspolicy"
+	"guardian/internal/trace"
 )
 
 func main() {
@@ -53,6 +55,13 @@ func main() {
 			return cfg, err
 		}))
 	}
+	if command == "apps" {
+		os.Exit(runAppsCommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, func() (config.Config, error) {
+			cfg, err := loadConfig()
+			slog.SetDefault(newLogger(cfg.Log, os.Stderr))
+			return cfg, err
+		}))
+	}
 	if command == "backup" || command == "restore" || command == "deletions" {
 		// stdout carries the backup, so log lines go to stderr.
 		os.Exit(runBackupCommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, func() (config.Config, error) {
@@ -62,7 +71,7 @@ func main() {
 		}))
 	}
 	if len(os.Args) > 2 || (command != "serve" && command != "migrate") {
-		fmt.Fprintln(os.Stderr, "usage: guardian [serve|migrate|backup|restore|deletions|keys|mfa|version]")
+		fmt.Fprintln(os.Stderr, "usage: guardian [serve|migrate|apps|backup|restore|deletions|keys|mfa|version]")
 		os.Exit(2)
 	}
 
@@ -108,10 +117,11 @@ func newLogger(cfg config.Log, w io.Writer) *slog.Logger {
 		level = slog.LevelError
 	}
 	opts := &slog.HandlerOptions{Level: level}
+	// LogHandler adds the trace id of the request a line was logged for (httpx.Trace).
 	if cfg.Format == "text" {
-		return slog.New(slog.NewTextHandler(w, opts))
+		return slog.New(trace.LogHandler{Handler: slog.NewTextHandler(w, opts)})
 	}
-	return slog.New(slog.NewJSONHandler(w, opts))
+	return slog.New(trace.LogHandler{Handler: slog.NewJSONHandler(w, opts)})
 }
 
 // flatten expands joined errors, so nested lists of problems become one flat list.

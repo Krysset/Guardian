@@ -84,13 +84,13 @@ func connect(ctx context.Context, cfg config.Database) (*sql.DB, error) {
 		}
 		if err == nil {
 			configurePool(db, cfg.MaxConns)
-			slog.Info("connected to the database", "host", cfg.Host, "port", cfg.Port, "database", cfg.Name)
+			slog.InfoContext(ctx, "connected to the database", "host", cfg.Host, "port", cfg.Port, "database", cfg.Name)
 			return db, nil
 		}
 		if db != nil {
 			db.Close()
 		}
-		slog.Warn("database not reachable, retrying in 3 seconds", "error", err)
+		slog.WarnContext(ctx, "database not reachable, retrying in 3 seconds", "error", err)
 		if err := wait(ctx, 3*time.Second); err != nil {
 			return nil, fmt.Errorf("gave up waiting for the database: %w", err)
 		}
@@ -106,7 +106,7 @@ func initializeDB(ctx context.Context, db *sql.DB, migrate bool) error {
 			if err == nil || !errors.Is(err, ErrSchemaRevision) {
 				return err
 			}
-			slog.Info("waiting for the migration job to apply the database schema", "detail", err.Error())
+			slog.InfoContext(ctx, "waiting for the migration job to apply the database schema", "detail", err.Error())
 			if err := wait(ctx, 3*time.Second); err != nil {
 				return fmt.Errorf("gave up waiting for the database schema: %w", err)
 			}
@@ -117,7 +117,7 @@ func initializeDB(ctx context.Context, db *sql.DB, migrate bool) error {
 		if err == nil {
 			return VerifySchemaRevision(ctx, db)
 		}
-		slog.Warn("database migration failed, retrying in 3 seconds", "error", err)
+		slog.WarnContext(ctx, "database migration failed, retrying in 3 seconds", "error", err)
 		if err := wait(ctx, 3*time.Second); err != nil {
 			return fmt.Errorf("gave up migrating the database: %w", err)
 		}
@@ -164,7 +164,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	results, err := provider.Up(ctx)
 	for _, r := range results {
 		if r.Error == nil {
-			slog.Info("applied database migration", "version", r.Source.Version, "file", r.Source.Path, "duration", r.Duration.String())
+			slog.InfoContext(ctx, "applied database migration", "version", r.Source.Version, "file", r.Source.Path, "duration", r.Duration.String())
 		}
 	}
 	return err

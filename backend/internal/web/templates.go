@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"guardian/internal/config"
+	"guardian/internal/fault"
+	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
 )
@@ -31,10 +33,14 @@ var staticFiles embed.FS
 
 // Page is the data for the sign-in pages. Every field is escaped by html/template.
 type Page struct {
-	Title    string // the browser tab: "<Title> · Guardian"
-	Heading  string // error pages
-	Message  string // error pages
-	Link     *Link  // error pages: the one way on, if any
+	Title   string // the browser tab: "<Title> · Guardian"
+	Heading string // error pages
+	Message string // error pages
+	Link    *Link  // error pages: the one way on, if any
+	// Reference is the request's trace id, on error pages: what an administrator looks for in the logs.
+	Reference string
+	// Detail is, on the broken-link page, what exactly was wrong, for the app's developers.
+	Detail   string
 	Error    string // a message above the form
 	CSRF     string
 	ReturnTo string // where to continue after this page (only ever an /authorize URL, see httpx.SafeReturnTo)
@@ -264,47 +270,58 @@ func Render(w http.ResponseWriter, status int, name string, data Page) {
 // Field is a name and value of a hidden form field.
 type Field struct{ Name, Value string }
 
-// ErrorKind is one of the error pages (S9). They never show technical details.
-type ErrorKind int
+// The error pages (S9) show a heading, the reason's message, the reference (the request's trace id, which
+// an administrator finds in the logs) and, for a broken sign-in link, the details its app's developers need.
+// They never show anything else technical. Fail is the only way to show one.
 
-const (
-	// BrokenLink: an app sent the browser here with a client or redirect address Guardian doesn't know.
-	BrokenLink ErrorKind = iota
-	// SessionExpired: the sign-in session ended halfway through a sign-in.
-	SessionExpired
-	// FormExpired: a form was posted without a valid CSRF token, usually because it was open too long.
-	FormExpired
-	// NotFound: nothing at this address.
-	NotFound
-	// ServerError: something failed on Guardian's side.
-	ServerError
-)
-
-var errorPages = map[ErrorKind]struct {
-	status           int
-	heading, message string
-	link             *Link
-}{
-	BrokenLink: {http.StatusBadRequest, "The sign-in link is broken",
-		"The app sent you here with an address Guardian doesn't know. Tell whoever runs the app.", nil},
-	SessionExpired: {http.StatusUnauthorized, "Your sign-in took too long",
-		"Start again from the app you were signing in to.", nil},
-	FormExpired: {http.StatusForbidden, "This form has expired",
-		"Go back, reload the page and try again.", nil},
-	NotFound: {http.StatusNotFound, "Page not found",
-		"There's nothing at this address.", &Link{"Go to sign in", "/login"}},
-	ServerError: {http.StatusInternalServerError, "Something went wrong",
-		"It's not you, it's Guardian. Try again in a few minutes.", nil},
+// errorHeadings are the error pages' headings by reason code; a code without one gets "Something went wrong".
+var errorHeadings = map[string]string{
+	fault.BrokenLink.Code:      "The sign-in link is broken",
+	fault.SignInExpired.Code:   "Sign-in expired",
+	fault.PageFormExpired.Code: "Form expired",
+	fault.PageNotFound.Code:    "Page not found",
 }
 
-// Error renders one of the error pages with its status code.
-func Error(w http.ResponseWriter, kind ErrorKind) {
-	e := errorPages[kind]
-	Render(w, e.status, "error", Page{Title: e.heading, Heading: e.heading, Message: e.message, Link: e.link})
+// errorLinks are the one way on from an error page, by reason code.
+var errorLinks = map[string]*Link{
+	fault.PageNotFound.Code: {"Go to sign in", "/login"},
+}
+
+// Fail shows the error page of a problem. A server error is logged first, with its cause and stack, under
+// the request's trace id.
+func Fail(w http.ResponseWriter, r *http.Request, f fault.Failure) {
+	p := f.Problem()
+	if p.Status >= 500 {
+		httpx.LogProblem(r, p, fault.Stack(1))
+	}
+	failPage(w, r, p)
+}
+
+func failPage(w http.ResponseWriter, r *http.Request, p *fault.Problem) {
+	heading, ok := errorHeadings[p.Code]
+	if !ok {
+		heading = "Something went wrong"
+	}
+	page := Page{Title: heading, Heading: heading, Message: p.Message, Link: errorLinks[p.Code],
+		Reference: httpx.TraceID(r.Context())}
+	if p.Code == fault.BrokenLink.Code {
+		page.Detail = p.Detail // for the app's developers: what exactly was wrong with the request
+	}
+	Render(w, p.Status, "error", page)
+}
+
+// ServerError is Fail for a server error with its cause.
+func ServerError(w http.ResponseWriter, r *http.Request, err error) {
+	Fail(w, r, fault.Internal.From(err))
+}
+
+func init() {
+	// A panic outside /api/ shows the error page (the panic is logged already).
+	httpx.PanicPage = failPage
 }
 
 // NotFoundHandler answers unknown addresses with the "Page not found" page.
-func NotFoundHandler(w http.ResponseWriter, r *http.Request) { Error(w, NotFound) }
+func NotFoundHandler(w http.ResponseWriter, r *http.Request) { Fail(w, r, fault.PageNotFound) }
 
 // ScopeLines describes what an app will get for each scope, one line each, in the words of the consent page.
 // The standard scopes come first, in a fixed order; others follow in the order given.
@@ -346,7 +363,7 @@ func ScopeLines(appName string, scopes []db.Scope) []string {
 func serveStatic(w http.ResponseWriter, r *http.Request) {
 	a, ok := assets[strings.TrimPrefix(r.URL.Path, "/static/")]
 	if !ok {
-		Error(w, NotFound)
+		Fail(w, r, fault.PageNotFound)
 		return
 	}
 	h := w.Header()

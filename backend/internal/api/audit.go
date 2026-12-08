@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
@@ -27,17 +28,17 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := db.AuditFilter{EventType: q.Get("event"), AccountID: q.Get("account"), About: q.Get("about"), App: q.Get("app"), Limit: limit + 1}
 	if f.EventType != "" && (len(f.EventType) > 64 || !eventTypeRe.MatchString(f.EventType)) {
-		httpx.Error(w, http.StatusBadRequest, "event must be an event type such as login.failure")
+		httpx.Fail(w, r, fault.Invalid.With("event must be an event type such as login.failure"))
 		return
 	}
 	if (f.AccountID != "" && !db.IsUUID(f.AccountID)) || (f.About != "" && !db.IsUUID(f.About)) || (f.App != "" && !db.IsUUID(f.App)) {
-		httpx.Error(w, http.StatusBadRequest, "account and about must be account ids, and app an app id")
+		httpx.Fail(w, r, fault.Invalid.With("account and about must be account ids, and app an app id"))
 		return
 	}
 	if c := q.Get("cursor"); c != "" {
 		n, err := strconv.ParseInt(c, 10, 64)
 		if err != nil || n < 1 {
-			httpx.Error(w, http.StatusBadRequest, "cursor must be a next_cursor value from a previous page")
+			httpx.Fail(w, r, fault.Invalid.With("cursor must be a next_cursor value from a previous page"))
 			return
 		}
 		f.Before = n
@@ -49,7 +50,7 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 	admin := httpx.IsAdmin(r)
 	if u := q.Get("username"); u != "" {
 		if f.About != "" {
-			httpx.Error(w, http.StatusBadRequest, "use about or username, not both")
+			httpx.Fail(w, r, fault.Invalid.With("use about or username, not both"))
 			return
 		}
 		id, err := db.AccountIDByUsername(u)
@@ -59,17 +60,17 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 			id, err = "00000000-0000-0000-0000-000000000000", nil
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			httpx.ErrorCode(w, http.StatusNotFound, "account_not_found", "No account has that username")
+			httpx.Fail(w, r, fault.AccountNotFound)
 			return
 		} else if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "Failed to read the audit log")
+			httpx.Fail(w, r, fault.Internal.From(err).With("failed to read the audit log"))
 			return
 		}
 		f.About = id
 	}
 	entries, err := db.ListAudit(f)
 	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "Failed to read the audit log")
+		httpx.Fail(w, r, fault.Internal.From(err).With("failed to read the audit log"))
 		return
 	}
 	resp := map[string]any{"next_cursor": nil}

@@ -38,6 +38,13 @@ Email is off (config.mail.host is empty): sign-up has no email field and only ad
 Sign in as "admin" with the password in secret "{{ .Values.secrets.existingSecret }}"
 (key "{{ .Values.secrets.keys.adminInitialPassword }}"); the first sign-in asks for a new one.
 
+If the pods do not become ready:
+  kubectl -n {{ .Release.Namespace }} describe pod -l app.kubernetes.io/instance={{ .Release.Name }}
+shows each container's last log lines when it stopped with an error (Guardian lists every configuration
+problem it found), and kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "guardian.fullname" . }} the rest.
+Errors that people and apps see carry a reference (a trace id, also in the X-Trace-Id header): search the
+logs for it ("trace_id") to find the request, its cause and stack.
+
 Metrics: svc/{{ include "guardian.fullname" . }}-internal, port 3002, path /metrics (inside the cluster only).
 {{- if eq .Values.database.mode "bundled" }}
 

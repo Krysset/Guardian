@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"guardian/internal/trace"
 )
 
 // Everything Guardian logs during the end-to-end tests is kept, and checked once they have run: the log
@@ -29,7 +31,7 @@ func (l *logBuffer) Write(p []byte) (int, error) {
 var serverLog logBuffer
 
 func captureLogs() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, &serverLog), nil)))
+	slog.SetDefault(slog.New(trace.LogHandler{Handler: slog.NewTextHandler(io.MultiWriter(os.Stderr, &serverLog), nil)}))
 }
 
 var (

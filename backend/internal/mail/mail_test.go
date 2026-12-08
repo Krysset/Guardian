@@ -1,8 +1,11 @@
 package mail
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -11,6 +14,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
+
+	"guardian/internal/trace"
 )
 
 func TestEveryEmailRendersBothPartsAndEscapes(t *testing.T) {
@@ -202,12 +209,12 @@ func TestQueueDeliversInTheBackground(t *testing.T) {
 	if !Enabled() {
 		t.Fatal("not enabled with a sender")
 	}
-	Enqueue(Message{To: "a@b.test", Subject: "One"})
+	Enqueue(context.Background(), Message{To: "a@b.test", Subject: "One"})
 	if _, ok := c.WaitFor("a@b.test", "One"); !ok {
 		t.Fatal("the queued message was not sent")
 	}
 	Configure(nil, Site{})
-	Enqueue(Message{To: "a@b.test", Subject: "Two"})
+	Enqueue(context.Background(), Message{To: "a@b.test", Subject: "Two"})
 	time.Sleep(50 * time.Millisecond)
 	if len(c.Messages()) != 1 || Enabled() {
 		t.Error("email still goes out after it was turned off")
@@ -242,5 +249,47 @@ func TestResetReasonsComeFromTheList(t *testing.T) {
 	}
 	if m := TwoFactorReset("a@b.test", []string{"locked_out", "lost_security_key"}, time.Now(), ""); !strings.Contains(m.Text, "Locked out, Lost security key") {
 		t.Errorf("the email names the reasons: %q", m.Text)
+	}
+}
+
+// failing refuses every message.
+type failing struct{}
+
+func (failing) Send(context.Context, Message) error {
+	return errors.New("dial tcp: connection refused")
+}
+
+// Emails are counted by status, those not ended yet are in the queue, and a failure is logged under the
+// trace id of the request that queued the email.
+//
+// Covers: P9, P6
+func TestEmailsAreCountedByStatusAndTraced(t *testing.T) {
+	var logged bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(trace.LogHandler{Handler: slog.NewJSONHandler(&logged, nil)}))
+	previousDelays := retryDelays
+	retryDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { slog.SetDefault(old); retryDelays = previousDelays; Configure(nil, Site{}) })
+	count := func(s string) float64 { return promtest.ToFloat64(emails.WithLabelValues(s)) }
+	queued, sentBefore, failed := count("queued"), count("sent"), count("failed")
+
+	c := &Capture{}
+	Configure(c, Site{})
+	Enqueue(context.Background(), Message{To: "a@b.test", Subject: "One"})
+	c.WaitFor("a@b.test", "One")
+	Configure(failing{}, Site{})
+	Enqueue(trace.With(context.Background(), "4bf92f3577b34da6a3ce929d0e0e4736"), Message{To: "a@b.test", Subject: "Two"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count("queued")-queued != 2 || count("sent")-sentBefore != 1 || count("failed")-failed != 1 || inQueue.Load() != 0 {
+		t.Errorf("queued +%v, sent +%v, failed +%v, in queue %d", count("queued")-queued, count("sent")-sentBefore,
+			count("failed")-failed, inQueue.Load())
+	}
+	if !strings.Contains(logged.String(), `"msg":"an email could not be sent"`) ||
+		!strings.Contains(logged.String(), `"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"`) || strings.Contains(logged.String(), "a@b.test") {
+		t.Errorf("log: %s", logged.String())
 	}
 }

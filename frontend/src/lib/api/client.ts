@@ -7,11 +7,13 @@
 //   goes to /mfa/stepup, which asks for a code and comes back here.
 // - 403 reauth_required (a protected change): the "Confirm it's you" dialog (AC8) opens; once the user
 //   confirms, the call is sent again. Cancelling rejects with ApiError code "cancelled".
-// - Any other failure rejects with an ApiError carrying the API's error code and message.
+// - Any other failure rejects with an ApiError carrying the API's error code, message (for people), detail
+//   (for developers) and the request's trace id; messageOf in format.ts turns it into what to show.
 
 import { error } from '@sveltejs/kit';
 import type { paths } from './schema.d.ts';
 import { confirmIdentity } from '#lib/reauth.svelte.ts';
+import { messageOf } from '#lib/format.ts';
 
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 type PathsWith<M extends Method> = {
@@ -43,12 +45,15 @@ export type Options<O> = {
 	reason?: string;
 };
 
-/** A failed API call. code is the API's error code (reauth_required, last_admin, ...) or "cancelled". */
+/** A failed API call. code is the API's error code (reauth_required, last_admin, ...) or "cancelled";
+ *  detail says what exactly was wrong (for developers); traceId is the reference for Guardian's logs. */
 export class ApiError extends Error {
 	constructor(
 		readonly status: number,
 		readonly code: string,
-		message: string
+		message: string,
+		readonly detail = '',
+		readonly traceId = ''
 	) {
 		super(message);
 	}
@@ -118,10 +123,14 @@ async function send(method: Method, template: string, opts: Options<unknown>, fe
 		}
 		let code = 'server_error';
 		let message = 'Something went wrong. Try again.';
+		let detail = '';
+		let traceId = res.headers.get('X-Trace-Id') ?? '';
 		try {
-			const e = (await res.json()) as { error?: string; message?: string };
+			const e = (await res.json()) as { error?: string; message?: string; detail?: string; trace_id?: string };
 			code = e.error ?? code;
 			message = e.message ?? message;
+			detail = e.detail ?? '';
+			traceId = e.trace_id || traceId;
 		} catch {
 			// not a JSON error (a proxy's page, say): keep the generic message
 		}
@@ -131,7 +140,7 @@ async function send(method: Method, template: string, opts: Options<unknown>, fe
 			if (await confirmIdentity(opts.reason ?? 'make this change')) continue;
 			throw new ApiError(403, 'cancelled', 'Cancelled');
 		}
-		throw new ApiError(res.status, code, message);
+		throw new ApiError(res.status, code, message, detail, traceId);
 	}
 }
 
@@ -153,8 +162,10 @@ export const api = {
 export type Schema<N extends keyof import('./schema.d.ts').components['schemas']> =
 	import('./schema.d.ts').components['schemas'][N];
 
-/** Turns a failed call in a load function into SvelteKit's error page. */
+/** Turns a failed call in a load function into SvelteKit's error page, with the reference of a server error. */
 export function loadFailed(e: unknown): never {
-	if (e instanceof ApiError) error(e.status || 500, e.message);
+	if (e instanceof ApiError) {
+		error(e.status || 500, { message: e.status >= 500 ? e.message : messageOf(e), reference: e.status >= 500 ? e.traceId : undefined });
+	}
 	throw e;
 }

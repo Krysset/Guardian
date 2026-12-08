@@ -40,6 +40,9 @@ spec:
             - name: backup
               image: {{ include "guardian.image" $ | quote }}
               imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              # A container that exits with an error shows its last log lines in `kubectl describe pod`: for
+              # Guardian, every configuration problem it found at startup.
+              terminationMessagePolicy: FallbackToLogsOnError
               args:
                 - backup
                 - --execute
