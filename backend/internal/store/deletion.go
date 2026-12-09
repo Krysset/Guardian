@@ -134,14 +134,17 @@ func EraseAccount(id string) error {
 	return tx.Commit()
 }
 
+// scrubAudit removes the address and the personal metadata ($2) from audit entries about an account; the
+// caller adds which entries, after "WHERE false".
+const scrubAudit = `UPDATE audit_log SET ip_address = NULL, metadata = metadata - $2::text[] WHERE false`
+
 // EraseAccountTx erases an account inside tx, whatever its state, and records it in the deletion log. An
 // account that no longer exists is only recorded. The backup package uses it to apply a deletion log.
 func EraseAccountTx(tx execQuerier, id string) error {
 	stmts := []string{
 		// Sessions, tokens, two-factor, consents, memberships and app records go with the account (CASCADE).
 		`DELETE FROM account WHERE id = $1`,
-		`UPDATE audit_log SET ip_address = NULL, metadata = metadata - $2::text[]
-		 WHERE actor_account_id = $1 OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text`,
+		scrubAudit + ` OR actor_account_id = $1 OR metadata->>'target' = $1::text OR metadata->>'account' = $1::text`,
 		`INSERT INTO deletion_log (account_id) VALUES ($1) ON CONFLICT DO NOTHING`,
 	}
 	// Its picture first (the account's reference is cleared by the foreign key).

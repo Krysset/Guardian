@@ -105,4 +105,17 @@ func TestSealedValuesOpenOnlyAsTheirKind(t *testing.T) {
 	if got, err := Open("mfa-flow", s); err != nil || string(got) != "flow" {
 		t.Errorf("open: %v", err)
 	}
+	// Sealed with a key derived for the browser, not the keyring key that protects stored values: a stored
+	// value cannot be passed off as a sealed token, nor the other way round, even with the same "aad".
+	stored, _ := Encrypt([]byte("flow"), "sealed:mfa-flow")
+	if _, err := Open("mfa-flow", stored); err == nil {
+		t.Error("a value encrypted with the keyring key opened as a sealed token")
+	}
+	if _, err := Decrypt(s, "sealed:mfa-flow"); err == nil {
+		t.Error("a sealed token decrypted with the keyring key")
+	}
+	// And the keyed hash is keyed apart from both.
+	if KeyedHash("p", "v") == KeyedHash("q", "v") {
+		t.Error("keyed hashes of two purposes match")
+	}
 }

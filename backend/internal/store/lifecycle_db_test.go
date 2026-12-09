@@ -214,6 +214,30 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 		t.Errorf("expired code: %v", err)
 	}
 
+	// The code came back before the first redemption saved its refresh token (it signs two tokens first):
+	// the token is saved revoked, so the race cannot leave it live (RFC 6749 4.1.2).
+	save("code-race", time.Minute, sess.ID, "", "")
+	first, err := db.ConsumeAuthCode(auth.HashToken("code-race"), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConsumeAuthCode(auth.HashToken("code-race"), app.ID); !errors.Is(err, db.ErrCodeReused) {
+		t.Fatalf("reuse: %v", err)
+	}
+	if err := db.SaveRefreshToken(auth.HashToken("rt-race"), first.RefreshFamily, app.ID, acct.ID, sess.ID, first.Scopes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetRefreshToken(auth.HashToken("rt-race"), app.ID); !errors.Is(err, db.ErrInvalidGrant) {
+		t.Errorf("a refresh token saved after its code came back is live: %v", err)
+	}
+	// Other families are untouched.
+	if err := db.SaveRefreshToken(auth.HashToken("rt-fine"), "", app.ID, acct.ID, sess.ID, first.Scopes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetRefreshToken(auth.HashToken("rt-fine"), app.ID); err != nil {
+		t.Errorf("an unrelated refresh token: %v", err)
+	}
+
 	save("code-bare", time.Minute, "", "", "")
 	bare, err := db.ConsumeAuthCode(auth.HashToken("code-bare"), app.ID)
 	if err != nil || bare.SessionID != "" || bare.Nonce != "" || bare.CodeChallenge != "" {
@@ -1056,7 +1080,7 @@ func TestMaintenanceRemovesOnlyOldExpiredRows(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	db.StartMaintenance(ctx) // runs a cleanup pass immediately
+	db.StartMaintenance(ctx, 7*24*time.Hour) // runs a cleanup pass immediately
 
 	deadline := time.Now().Add(10 * time.Second)
 	// removing abandoned sign-ups is the LAST statement of a cleanup pass, so once it has happened all earlier ones have too
@@ -1372,5 +1396,79 @@ func TestRotatingRefreshTokensAreOneRowPerSignIn(t *testing.T) {
 	}
 	if _, err := rotate(n1.Plain, app.ID); !errors.Is(err, db.ErrInvalidGrant) {
 		t.Errorf("a revoked sign-in still rotates: %v", err)
+	}
+}
+
+// A sign-up that was never confirmed is removed with what the audit log says about it (its username and
+// address), as erasure does: it never became an account.
+//
+// Covers: V3
+func TestPurgedSignUpsLeaveNoPersonalDataInTheAuditLog(t *testing.T) {
+	testutil.Reset(t)
+	gone := testutil.CreateAccount(t, "pending-pat")
+	kept := testutil.CreateAccount(t, "active-al")
+	testutil.Exec(t, `UPDATE account SET status = 'pending', last_login_at = NULL, created_at = now() - interval '30 days' WHERE id = $1`, gone.ID)
+	db.Audit("account.created", gone.ID, "", "203.0.113.7", map[string]any{"username": "pending-pat"})
+	db.Audit("account.created", kept.ID, "", "203.0.113.8", map[string]any{"username": "active-al"})
+	db.Cleanup()
+	if testutil.Count(t, `SELECT count(*) FROM account WHERE id = $1`, gone.ID) != 0 {
+		t.Fatal("the unconfirmed sign-up was not removed")
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE metadata->>'username' = 'pending-pat' OR ip_address IS NOT NULL AND actor_account_id IS NULL AND metadata ? 'username'`); n != 0 {
+		t.Errorf("audit entries still name the purged sign-up: %d", n)
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE metadata->>'username' = 'active-al' AND ip_address IS NOT NULL`); n != 1 {
+		t.Errorf("another account's entry was scrubbed: %d", n)
+	}
+}
+
+// A notification waiting for someone's daily summary that names another person (a group request) goes when
+// that person's account is deleted, so the summary never mails the name of someone who left.
+//
+// Covers: A7
+func TestDeletingAnAccountDropsNotificationsThatNameIt(t *testing.T) {
+	testutil.Reset(t)
+	owner := testutil.CreateAccount(t, "owner")
+	requester := testutil.CreateAccount(t, "requester")
+	if err := db.QueueNotification(owner.ID, requester.ID, "group_request", "requester asks to join Staff", "https://x.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueueNotification(owner.ID, "", "new_sign_in", "New sign-in", "https://x.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SoftDeleteAccount(requester.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM notification_pending WHERE title LIKE 'requester%'`); n != 0 {
+		t.Error("a waiting notification still names the deleted account")
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM notification_pending WHERE account_id = $1`, owner.ID); n != 1 {
+		t.Errorf("the owner's other notification: %d, want 1", n)
+	}
+}
+
+// A session, with its address and browser, is kept 30 days after it ended, whichever way it ended: at its
+// absolute end, signed out, or idle (DATA-PROTECTION.md).
+//
+// Covers: A7
+func TestEndedSessionsAreRemovedThirtyDaysLater(t *testing.T) {
+	testutil.Reset(t)
+	acct := testutil.CreateAccount(t, "sam")
+	signedOut, _ := testutil.Session(t, acct.ID)
+	idle, _ := testutil.Session(t, acct.ID)
+	live, _ := testutil.Session(t, acct.ID)
+	recent, _ := testutil.Session(t, acct.ID)
+	testutil.Exec(t, `UPDATE session SET revoked_at = now() - interval '31 days', expires_at = now() + interval '1 day' WHERE id = $1`, signedOut.ID)
+	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '45 days', expires_at = now() + interval '1 day' WHERE id = $1`, idle.ID)
+	testutil.Exec(t, `UPDATE session SET revoked_at = now() - interval '29 days' WHERE id = $1`, recent.ID)
+	db.Cleanup()
+	for name, c := range map[string]struct {
+		id   string
+		kept bool
+	}{"signed out 31 days ago": {signedOut.ID, false}, "idle for 45 days": {idle.ID, false},
+		"in use": {live.ID, true}, "signed out 29 days ago": {recent.ID, true}} {
+		if got := testutil.Count(t, `SELECT count(*) FROM session WHERE id = $1`, c.id) == 1; got != c.kept {
+			t.Errorf("%s: kept = %v, want %v", name, got, c.kept)
+		}
 	}
 }

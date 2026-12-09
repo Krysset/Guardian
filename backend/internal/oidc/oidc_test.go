@@ -109,27 +109,33 @@ func TestBuildClaimsReleasesOnlyWhatScopesAllow(t *testing.T) {
 	}
 }
 
-// The origin a browser app's calls come from is the origin of one of its redirect URIs. A loopback address
-// matches whatever port it uses, as loopback redirect URIs do; a native app's private-use scheme has no web
-// origin; host names compare without case.
+// The origin a browser app's calls come from is the origin of one of its redirect URIs. For an app without a
+// secret a loopback address matches whatever port it uses, as its loopback redirect URIs do; for one with a
+// secret the port must match. A native app's private-use scheme has no web origin; host names compare
+// without case.
 //
 // Covers: M6
 func TestCORSOriginsComeFromRedirectURIs(t *testing.T) {
 	uris := []string{"https://Mastro.example/cb", "http://127.0.0.1:4000/cb", "http://[::1]:5000/cb", "com.example.app:/cb"}
-	for origin, want := range map[string]bool{
-		"https://mastro.example":     true,
-		"https://mastro.example:443": false,
-		"http://mastro.example":      false,
-		"https://evil.example":       false,
-		"http://127.0.0.1:9999":      true,
-		"http://[::1]:1":             true,
-		"http://localhost:4000":      false,
-		"com.example.app:":           false,
-		"null":                       false,
-		"":                           false,
+	for origin, want := range map[string][2]bool{ // {app without a secret, app with one}
+		"https://mastro.example":     {true, true},
+		"https://mastro.example:443": {false, false},
+		"http://mastro.example":      {false, false},
+		"https://evil.example":       {false, false},
+		"http://127.0.0.1:9999":      {true, false},
+		"http://127.0.0.1:4000":      {true, true},
+		"http://[::1]:1":             {true, false},
+		"http://[::1]:5000":          {true, true},
+		"http://localhost:4000":      {false, false},
+		"com.example.app:":           {false, false},
+		"null":                       {false, false},
+		"":                           {false, false},
 	} {
-		if got := originAllowedFor(origin, uris); got != want {
-			t.Errorf("origin %q: %v, want %v", origin, got, want)
+		if got := originAllowedFor(origin, uris, true); got != want[0] {
+			t.Errorf("origin %q, app without a secret: %v, want %v", origin, got, want[0])
+		}
+		if got := originAllowedFor(origin, uris, false); got != want[1] {
+			t.Errorf("origin %q, app with a secret: %v, want %v", origin, got, want[1])
 		}
 	}
 }

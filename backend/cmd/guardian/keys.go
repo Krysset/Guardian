@@ -29,14 +29,15 @@ import (
 // Like backup and restore, the changing ones are dry runs without --execute and need --reason; the
 // emergency rotation and the reset also need --confirm with the issuer host. Each run is audited.
 
-const keysUsage = `usage:
+// keysUsage names the algorithms from db.SigningAlgs, so a new one is never left out.
+var keysUsage = strings.ReplaceAll(`usage:
   guardian keys list
   guardian keys rotate [--alg RS256|ES256] [--execute --reason TEXT]
   guardian keys rotate --now --revoke-current [--alg RS256|ES256] [--execute --reason TEXT --confirm HOST]
   guardian keys reencrypt [--execute --reason TEXT]
   guardian mfa reset-totp --all [--execute --reason TEXT --confirm HOST]
 
-Without --execute, the commands only show what they would do. See docs/INSTALL.md, "Keys".`
+Without --execute, the commands only show what they would do. See docs/INSTALL.md, "Keys".`, "RS256|ES256", strings.Join(db.SigningAlgs, "|"))
 
 func runKeysCommand(args []string, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
 	c := cli{stderr, keysUsage}
@@ -116,11 +117,8 @@ func algsFor(alg string) []string {
 
 // reencrypt moves every encrypted value to the keyring's first key (keys reencrypt).
 func reencrypt(c cli, ch change, ring *auth.Keyring) int {
-	counts, err := auth.ValuesPerKey()
+	counts, err := auth.ValuesPerKey() // connect checked the keyring opens them
 	if err != nil {
-		return c.fail(err)
-	}
-	if err := auth.CheckKeyring(ring); err != nil {
 		return c.fail(err)
 	}
 	left := 0

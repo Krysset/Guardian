@@ -16,7 +16,9 @@ once that computer exists, so signatures can follow.
 | TLS from Guardian (Postgres, SMTP, back-channel logouts) | Hybrid SecP384r1MLKEM1024 first, then X25519MLKEM768, SecP256r1MLKEM768, then classical | `TLS_POST_QUANTUM` | `prefer` (default) falls back to classical key exchange; `require` accepts only TLS 1.3 with ML-KEM-1024. |
 | TLS to Guardian | Your gateway or ingress | Your gateway's settings | See below. |
 | Stored secrets (signing keys, authenticator secrets) | AES-256-GCM, keyring | Yes (symmetric, 256-bit) | |
-| Backup signatures | HMAC-SHA-384, keyed from the keyring (HKDF-SHA-384) | Yes (symmetric) | A backup made without the keyring does not restore. |
+| Sealed browser state (sign-in cookies, passkey challenges) | AES-256-GCM, a key derived from the keyring (HKDF-SHA-384, its own label) | Yes (symmetric) | Never the key that encrypts stored secrets, so neither can be swapped for the other. |
+| Keyed hashes (rate-limit keys, lookups) | HMAC-SHA-256, a key derived from the keyring | Yes (symmetric) | |
+| Backup and deletion log signatures | HMAC-SHA-384, keyed from the keyring (HKDF-SHA-384) | Yes (symmetric) | A backup or deletion log made without the keyring does not restore. |
 | The bundled Postgres' certificate | RSA 4096, made by the chart, ten years | No (signature) | TLS 1.3 only; the key exchange is classical with postgres:16 (OpenSSL 3.0). |
 | Token signatures (ID, access and logout tokens) | RS256 (default), ES256 or ML-DSA-87, per app | With ML-DSA-87 | RFC 9964; tokens of about 6.7 KB. RS256 stays the default: OIDC requires it, and most app libraries cannot verify ML-DSA yet. |
 | Passwords | Argon2id | Yes | |

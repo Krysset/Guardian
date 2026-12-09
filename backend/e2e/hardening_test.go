@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"guardian/internal/auth"
 	"guardian/internal/testutil"
 )
 
@@ -44,7 +45,7 @@ func TestE2EGuessingFromManyAddressesMakesTheAccountAskForAPuzzle(t *testing.T) 
 		"pow": {html.UnescapeString(m[1])}, "pow_number": {solvePoW(t, m[2], m[3], m[4])}})
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)
-	if n := testutil.Count(t, `SELECT count(*) FROM rate_limit WHERE key = $1`, "login:account:"+testutil.AccountID(t, "sidon")); n != 0 {
+	if n := testutil.Count(t, `SELECT count(*) FROM rate_limit WHERE key = $1`, "login:account:name:"+auth.KeyedHash("login-name", "sidon")); n != 0 {
 		t.Error("the owner's sign-in did not clear the account's count of failures")
 	}
 }

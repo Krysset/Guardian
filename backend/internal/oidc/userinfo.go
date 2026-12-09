@@ -1,6 +1,8 @@
 package oidc
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -39,6 +41,10 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 	scope, _ := claims["scope"].(string)
 
 	app, err := db.GetAppByClientID(clientID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.Fail(w, r, fault.Internal.From(err)) // Guardian's failure: the token may be fine
+		return
+	}
 	if err != nil || !app.Enabled {
 		unauthorized()
 		return

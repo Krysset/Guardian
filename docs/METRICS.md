@@ -1,7 +1,8 @@
 # Metrics
 
 Guardian serves Prometheus metrics at `/metrics` on its internal port, 3002. In the cluster that is the
-`guardian-internal` Service, which only Prometheus can reach (`networkPolicy.metricsFrom`). With Docker Compose it
+`guardian-internal` Service, which pods in Guardian's own namespace and those named in
+`networkPolicy.metricsFrom` (Prometheus) can reach. With Docker Compose it
 is http://localhost:3002/metrics, open to your machine only.
 
 ## What a metric may hold

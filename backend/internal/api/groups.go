@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"errors"
 	"guardian/internal/logout"
 	"log/slog"
@@ -99,6 +100,10 @@ func createGroup(w http.ResponseWriter, r *http.Request) {
 		groupFail(w, r, db.ErrHiddenRequestable)
 		return
 	}
+	// Choosing an owner group hands its members rights over the new group: protected, as on PATCH.
+	if req.OwnerGroupID != "" && !httpx.RequireReauth(w, r) {
+		return
+	}
 	id, err := db.CreateGroup(req.Key, req.DisplayName, req.Description, req.OwnerGroupID, req.BoundAppID)
 	if err != nil {
 		groupFail(w, r, err)
@@ -139,6 +144,9 @@ func copyGroup(w http.ResponseWriter, r *http.Request) {
 	source := chi.URLParam(r, "group")
 	if !db.IsUUID(source) {
 		groupFail(w, r, db.ErrGroupNotFound)
+		return
+	}
+	if req.OwnerGroupID != "" && !httpx.RequireReauth(w, r) {
 		return
 	}
 	id, n, err := db.CopyGroup(source, req.Key, req.DisplayName, req.Description, req.OwnerGroupID, httpx.AccountID(r))
@@ -310,6 +318,10 @@ func addGroupMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	member, err := db.GetAccount(chi.URLParam(r, "account"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.Fail(w, r, fault.Internal.From(err))
+		return
+	}
 	if err != nil || member.Status != "active" {
 		httpx.Fail(w, r, fault.AccountGone)
 		return
@@ -375,16 +387,16 @@ func decideGroupRequest(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
+	group, via, ok := groupAccess(w, r)
+	if !ok {
+		return
+	}
 	if req.Approve == nil {
 		httpx.Fail(w, r, fault.Invalid.With("approve (true or false) is required"))
 		return
 	}
 	if req.ExpiresAt != nil && (!*req.Approve || !req.ExpiresAt.After(time.Now())) {
 		httpx.Fail(w, r, fault.Invalid.With("expires_at must be in the future, and only goes with an approval"))
-		return
-	}
-	group, via, ok := groupAccess(w, r)
-	if !ok {
 		return
 	}
 	// An approval adds a member, so it asks for a recent sign-in where adding one would.

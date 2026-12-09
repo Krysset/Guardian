@@ -231,16 +231,18 @@ Guardian decides who gets into your apps, so whatever controls it controls them 
   Ingress, redirect HTTP to HTTPS in the controller (Traefik's `web` entrypoint serves plain HTTP otherwise).
   Browsers remember HTTPS for Guardian (HSTS) only after a first HTTPS visit.
 - **NetworkPolicies work only with a network plugin that enforces them.** Without one, the bundled Postgres
-  (password only, no TLS) and the internal port 3002 are open to the whole cluster.
+  (password and TLS, but reachable) and the internal port 3002 are open to the whole cluster.
 - **`trustedProxies`** names only your gateway's or ingress controller's own addresses, never the whole pod
   network. If you cannot narrow it, set `networkPolicy.publicFrom` so only the gateway's namespace (and the
   app namespaces that call Guardian directly) reach the public port.
-- **The backup volume** holds the encrypted backups and plain deletion logs (account ids). Restrict who can
+- **The backup volume** holds the encrypted backups and the deletion logs (account ids, signed but not
+  encrypted). Restrict who can
   mount it and where its copies go, and keep the age private key and the keyring apart from it.
 - **An external database** account for Guardian owns its schema but is not a superuser.
 - **Post-quantum TLS.** Guardian's own connections offer post-quantum key exchange (`config.tlsPostQuantum`,
   docs/CRYPTOGRAPHY.md); your gateway or ingress decides it for the connections to Guardian.
-- **`admin-initial-password`** is used once. After the first sign-in you may remove it from the Secret.
+- **`admin-initial-password`** is used only while the `admin` account has no password of its own, so changing
+  it later does nothing. Keep the key in the Secret: the pod does not start without it.
 
 ## Backup and restore
 
@@ -348,7 +350,8 @@ kubectl -n auth exec deploy/guardian -- /guardian backup --execute --reason "bef
 - **The backup is useless without the keyring keys it names.** The manifest lists them (id and fingerprint).
   Keep the keyring with the age private key, and keep an old key as long as backups need it.
 - **Keep the deletion log next to your backups.** A backup still holds accounts erased after it was taken. Export
-  the log (ids of erased accounts only, no personal data) whenever you take a backup, and before you restore:
+  the log (ids of erased accounts only, no personal data; signed with the keyring like the backups) whenever
+  you take a backup, and before you restore:
   `kubectl -n auth exec deploy/guardian -- /guardian deletions export > deletions-$(date +%F).log`.
 
 `guardian backup verify` and `guardian backup decrypt` need no database and no configuration, so they run on
@@ -378,7 +381,10 @@ needs the same release (until 1.0) and the keyring keys the backup names (the ma
    the audit entry records that the signature was not checked).
    With the newest deletion log, send it first on the same stream and add `--apply-deletions -` (the image
    has no way to copy a file in): accounts erased after the backup was taken are erased again, in the same
-   transaction, so erased people stay erased.
+   transaction, so erased people stay erased. The dry run lists them by username. The log must carry this
+   keyring's signature (`--allow-unsigned` covers it too), and a restore that would leave no administrator
+   is refused. A backup or log whose signed time is older than the time in its file name is refused: a
+   renamed old file cannot pass for the newest.
    ```
    cat deletions.log plain.gbk | kubectl -n auth exec -i deploy/guardian -- /guardian restore --execute \
      --reason "lost the database" --confirm auth.example.com --apply-deletions - -

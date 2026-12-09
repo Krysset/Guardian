@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -38,7 +39,12 @@ func scanApp(s scanner) (App, error) {
 
 // AddApp creates an app, its first secret (if secretHash != ""), its allowed scopes and its linked groups.
 // An empty a.AccessRule means "groups": nobody may sign in until a group is linked or the rule is changed.
-func AddApp(a App, scopes []string, secretHash string) (App, error) {
+// SingleAppGroup is a group AddApp makes for the new app, bound to it.
+type SingleAppGroup struct{ Key, DisplayName, Description string }
+
+// AddApp creates an app, with its secret's hash ("" for none) and the given single-app groups, bound to it
+// and linked, all or nothing.
+func AddApp(a App, scopes []string, secretHash string, groups ...SingleAppGroup) (App, error) {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return App{}, err
@@ -82,6 +88,16 @@ func AddApp(a App, scopes []string, secretHash string) (App, error) {
 	}
 	if err := linkAppGroups(tx, id, a.GroupIDs); err != nil {
 		return App{}, err
+	}
+	for _, g := range groups {
+		var gid string
+		if err := tx.QueryRow(`INSERT INTO user_group (key, display_name, description) VALUES ($1, $2, $3) RETURNING id`,
+			g.Key, g.DisplayName, g.Description).Scan(&gid); err != nil {
+			return App{}, fmt.Errorf("group %q: %w", g.Key, err)
+		}
+		if err := bindGroup(tx, gid, id); err != nil {
+			return App{}, fmt.Errorf("group %q: %w", g.Key, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return App{}, err

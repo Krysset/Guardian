@@ -352,11 +352,12 @@ func forgotSubmit(w http.ResponseWriter, r *http.Request) {
 	if login != "" && len(login) <= 256 {
 		// After the answer, not before: looking the account up, making a link and queueing it takes longer
 		// for a real account with an address, and the answer must not show that.
-		go func() {
-			if err := sendResetLink(r.Context(), login, ip); err != nil {
-				slog.ErrorContext(r.Context(), "failed to send a password reset link", "error", err)
+		ctx := context.WithoutCancel(r.Context()) // the answer is sent before this ends
+		Background(func() {
+			if err := sendResetLink(ctx, login, ip); err != nil {
+				slog.ErrorContext(ctx, "failed to send a password reset link", "error", err)
 			}
-		}()
+		})
 	}
 	Render(w, http.StatusOK, "forgot", Page{Title: "Forgot password", Sent: true})
 }
@@ -451,6 +452,16 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 	if err != nil {
 		page.Error = fault.PasskeyNotAdded.Message
 		again(http.StatusBadRequest)
+		return
+	}
+	// Checked before the code, which may be a recovery code used up by checking it: a reset that would
+	// fail anyway must not cost one.
+	if inUse, err := db.CredentialRegistered(key.ID); err != nil {
+		ServerError(w, r, err)
+		return
+	} else if inUse {
+		page.Error = fault.PasskeyElsewhere.Message
+		again(http.StatusConflict)
 		return
 	}
 	st, err := db.GetMFAStatus(acct.ID)

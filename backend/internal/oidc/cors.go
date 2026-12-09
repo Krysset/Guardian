@@ -22,13 +22,14 @@ import (
 const corsMaxAge = "600"
 
 // webOrigin returns the origin (scheme://host[:port]) of a redirect URI, or "" for a native app's
-// private-use URI. A loopback IP address matches any port, as in redirect URIs, so it has no port here.
-func webOrigin(raw string) string {
+// private-use URI. With anyPort, a loopback IP address matches any port, as an app without a secret's
+// redirect URIs do (RFC 8252 7.3), so it has no port here.
+func webOrigin(raw string, anyPort bool) string {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return ""
 	}
-	if h := u.Hostname(); h == "127.0.0.1" || h == "::1" {
+	if h := u.Hostname(); anyPort && (h == "127.0.0.1" || h == "::1") {
 		if strings.Contains(h, ":") {
 			return u.Scheme + "://[" + h + "]"
 		}
@@ -37,14 +38,15 @@ func webOrigin(raw string) string {
 	return u.Scheme + "://" + strings.ToLower(u.Host)
 }
 
-// originAllowedFor reports whether origin is the web origin of one of the redirect URIs.
-func originAllowedFor(origin string, redirectURIs []string) bool {
-	want := webOrigin(origin + "/")
+// originAllowedFor reports whether origin is the web origin of one of the redirect URIs; anyPort as in
+// webOrigin.
+func originAllowedFor(origin string, redirectURIs []string, anyPort bool) bool {
+	want := webOrigin(origin+"/", anyPort)
 	if want == "" {
 		return false
 	}
 	for _, r := range redirectURIs {
-		if webOrigin(r) == want {
+		if webOrigin(r, anyPort) == want {
 			return true
 		}
 	}
@@ -55,7 +57,7 @@ func originAllowedFor(origin string, redirectURIs []string) bool {
 // every CORSCacheFor, so preflights (which anyone can send, without credentials) cost no database query
 // each; a new app's origin works within that time.
 func originRegistered(origin string) bool {
-	return originAllowedFor(origin, registeredRedirectURIs())
+	return originAllowedFor(origin, registeredRedirectURIs(), true) // narrowed per app by corsForApp
 }
 
 // CORSCacheFor is how long the registered origins are kept; tests set it to 0.
@@ -116,9 +118,10 @@ func corsApps(methods string, next http.HandlerFunc) http.HandlerFunc {
 }
 
 // corsForApp narrows corsApps once the calling app is known: only that app's own origins may read the
-// answer, so a site cannot use another site's app.
+// answer, so a site cannot use another site's app. A loopback origin matches on any port only for an app
+// without a secret, as its redirect URIs do; for one with a secret the port must match too.
 func corsForApp(w http.ResponseWriter, r *http.Request, app db.App) {
-	if origin := r.Header.Get("Origin"); origin != "" && !originAllowedFor(origin, app.RedirectURIs) {
+	if origin := r.Header.Get("Origin"); origin != "" && !originAllowedFor(origin, app.RedirectURIs, app.ClientType == "public") {
 		w.Header().Del("Access-Control-Allow-Origin")
 	}
 }

@@ -107,9 +107,8 @@ func TestAdminEndpointsValidateInputBeforeTouchingTheDatabase(t *testing.T) {
 		{"update group: empty display name", updateGroup, `{"display_name":""}`},
 		{"update group: owner is not an id", updateGroup, `{"owner_group_id":"nope"}`},
 		{"app access: unknown field", setAppAccess, `{"id":"` + someUUID + `","access_rule":"anyone"}`},
-		{"app access: unknown rule", setAppAccess, `{"access_rule":"everyone"}`},
-		{"app access: missing rule", setAppAccess, `{}`},
-		{"app access: group is not an id", setAppAccess, `{"access_rule":"groups","group_ids":["nope"]}`},
+		// setAppAccess checks the rule after the permission check (app owners may call it), so a wrong rule
+		// is covered end to end instead (TestE2EAppAccessRuleDecidesWhoMaySignIn).
 		{"app update: empty pretty name", updateApp, `{"pretty_name":""}`},
 		{"app update: no redirect uris", updateApp, `{"redirect_uris":[]}`},
 		{"app update: ttl too small", updateApp, `{"access_token_ttl_seconds":14}`},

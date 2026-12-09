@@ -75,6 +75,15 @@ func TestAppsCreateRegistersTheAppWithItsGroups(t *testing.T) {
 	}
 	file := writeFile(t, sampleRegistration)
 	creds := filepath.Join(t.TempDir(), "notes.env")
+	os.WriteFile(creds, []byte("old"), 0o644) // a file already there, readable by others
+
+	// A group key that is taken fails the whole registration: no app without its groups.
+	testutil.Group(t, "notes-writers-taken", "")
+	taken := strings.Replace(sampleRegistration, `"notes-writers"`, `"notes-writers-taken"`, 1)
+	if code, _, _ := runApps(t, cfg, "apps", "create", "--file", writeFile(t, taken), "--execute", "--reason", "x"); code != 1 ||
+		testutil.Count(t, `SELECT count(*) FROM app`) != 0 || testutil.Count(t, `SELECT count(*) FROM user_group WHERE key = 'notes-readers'`) != 0 {
+		t.Fatalf("a registration whose group key is taken: exit %d, or something was made", code)
+	}
 
 	// The checks of POST /apps apply, and nothing is made.
 	for content, want := range map[string]string{
@@ -145,10 +154,39 @@ func TestAppsCreateRegistersTheAppWithItsGroups(t *testing.T) {
 	if b2, _ := os.ReadFile(creds); !bytes.Equal(b, b2) {
 		t.Error("a rerun changed the credentials file")
 	}
+	// Without the file, the app's secret is lost: a rerun says so instead of succeeding.
+	if code, _, stderr := runApps(t, cfg, "apps", "create", "--file", file, "--credentials-file", creds+".gone",
+		"--if-missing", "--execute", "--reason", "local stack"); code != 1 || !strings.Contains(stderr, "rotate its secret") {
+		t.Errorf("rerun without its credentials file: exit %d, stderr %q", code, stderr)
+	}
 	// Without it, the name is taken.
 	code, _, stderr = runApps(t, cfg, "apps", "create", "--file", writeFile(t,
 		`{"name": "notes", "pretty_name": "x", "redirect_uris": ["https://a.test/cb"]}`), "--execute", "--reason", "x")
 	if code != 1 || testutil.Count(t, `SELECT count(*) FROM app`) != 1 {
 		t.Errorf("a second app with the same name: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// A command run with a keyring that cannot open what is stored stops before it writes anything, as the
+// server does at startup: what it wrote could not be read by the server.
+//
+// Covers: P3
+func TestCommandsCheckTheKeyringFirst(t *testing.T) {
+	testutil.Reset(t)
+	acct := testutil.CreateAccount(t, "kim")
+	testutil.EnableTOTP(t, acct.ID) // a value encrypted with the test keyring
+	dbCfg, err := config.LoadDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := func() (config.Config, error) {
+		return config.Config{DB: dbCfg, Keyring: "k1:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))}, nil
+	}
+	code, _, stderr := runApps(t, wrong, "apps", "create", "--file", writeFile(t, sampleRegistration), "--execute", "--reason", "x")
+	if code != 1 || !strings.Contains(stderr, "keyring") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM app`); n != 0 {
+		t.Errorf("%d apps were made with a wrong keyring", n)
 	}
 }

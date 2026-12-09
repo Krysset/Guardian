@@ -53,9 +53,12 @@ func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
 		return c, err
 	}
 	// Not redeemable. If it was redeemed before, end what it gave.
+	// The code is marked reused as well: the first redemption may not have saved its refresh token yet
+	// (it signs two tokens first), and saving it then must not make a live token (bornRevoked).
 	err = GetDatabaseConnection().QueryRow(
-		`WITH used AS (SELECT app_id, account_id, refresh_family FROM authorization_code
-		               WHERE code_hash = $1 AND app_id = $2 AND used_at IS NOT NULL),
+		`WITH used AS (UPDATE authorization_code SET reused_at = COALESCE(reused_at, now())
+		               WHERE code_hash = $1 AND app_id = $2 AND used_at IS NOT NULL
+		               RETURNING app_id, account_id, refresh_family),
 		      revoked AS (UPDATE refresh_token SET revoked_at = now()
 		                  WHERE id = (SELECT refresh_family FROM used) AND revoked_at IS NULL)
 		 SELECT app_id, account_id FROM used`, codeHash, appID).Scan(&c.AppID, &c.AccountID)
@@ -86,11 +89,17 @@ func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
 // ("" for a new id).
 func SaveRefreshToken(tokenHash, familyID, appID, accountID, sessionID string, scopes []string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`INSERT INTO refresh_token (token_hash, id, app_id, account_id, session_id, scopes)
-		 VALUES ($1, COALESCE(NULLIF($2, '')::uuid, gen_random_uuid()), $3, $4, $5, $6)`,
+		`WITH f AS (SELECT COALESCE(NULLIF($2, '')::uuid, gen_random_uuid()) AS id)
+		 INSERT INTO refresh_token (token_hash, id, app_id, account_id, session_id, scopes, revoked_at)
+		 SELECT $1, f.id, $3, $4, $5, $6, `+bornRevoked+` FROM f`,
 		tokenHash, familyID, appID, accountID, sessionID, strArray(scopes))
 	return err
 }
+
+// bornRevoked is a new refresh token's revoked_at (f.id is its family): now, when the code that started
+// the family came back before the token was saved (ConsumeAuthCode), so a race cannot leave it live.
+const bornRevoked = `CASE WHEN EXISTS (SELECT 1 FROM authorization_code
+	WHERE refresh_family = f.id AND reused_at IS NOT NULL) THEN now() END`
 
 // RefreshKeys seal and open a rotating sign-in's key with the keyring, bound to its row (aad).
 type RefreshKeys struct {
@@ -147,7 +156,9 @@ func NewRotatingRefresh(familyID, appID, accountID, sessionID string, scopes []s
 		return "", err
 	}
 	if _, err := GetDatabaseConnection().Exec(
-		`INSERT INTO refresh_token (id, key_sealed, app_id, account_id, session_id, scopes) VALUES ($1, $2, $3, $4, $5, $6)`,
+		`WITH f AS (SELECT $1::uuid AS id)
+		 INSERT INTO refresh_token (id, key_sealed, app_id, account_id, session_id, scopes, revoked_at)
+		 SELECT f.id, $2, $3, $4, $5, $6, `+bornRevoked+` FROM f`,
 		familyID, sealed, appID, accountID, sessionID, strArray(scopes)); err != nil {
 		return "", err
 	}

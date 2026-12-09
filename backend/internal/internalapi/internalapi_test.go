@@ -1,8 +1,10 @@
 package internalapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,9 +41,13 @@ func TestInternalRouterBasics(t *testing.T) {
 //
 // Covers: P6
 func TestReadinessFollowsTheDatabaseAndShutdown(t *testing.T) {
+	var logged bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
 	h := Router()
 	previous := ping
-	t.Cleanup(func() { ping = previous; draining.Store(false) })
+	t.Cleanup(func() { ping = previous; draining.Store(false); dbDown.Store(false) })
 	probe := func(path string) int {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
@@ -59,5 +65,37 @@ func TestReadinessFollowsTheDatabaseAndShutdown(t *testing.T) {
 	Drain()
 	if probe("/readyz") != http.StatusServiceUnavailable || probe("/healthz") != 200 {
 		t.Error("while draining: readyz must fail and healthz must not")
+	}
+}
+
+// A failing readiness probe is expected (every probe while shutting down or while the database is away),
+// so it is no server error in the log: the database going away and coming back are logged once each, with
+// the cause.
+//
+// Covers: P6, P9
+func TestReadinessDoesNotFloodTheLog(t *testing.T) {
+	var logged bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+	previous := ping
+	t.Cleanup(func() { slog.SetDefault(old); ping = previous; draining.Store(false); dbDown.Store(false) })
+	dbDown.Store(false)
+	h := Router()
+	probe := func() {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/readyz", nil))
+	}
+	ping = func(context.Context) error { return errors.New("dial tcp: connection refused") }
+	probe()
+	probe()
+	probe()
+	ping = func(context.Context) error { return nil }
+	probe()
+	Drain()
+	probe()
+	probe()
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "connection refused") || !strings.Contains(lines[1], "ready again") ||
+		strings.Contains(logged.String(), `"level":"ERROR"`) {
+		t.Errorf("log:\n%s", logged.String())
 	}
 }

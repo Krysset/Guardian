@@ -283,12 +283,16 @@ CREATE TABLE IF NOT EXISTS notification_schedule (
 CREATE TABLE IF NOT EXISTS notification_pending (
 	id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 	account_id UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+	-- The account the notification names (a group request's requester), so it goes when that account is
+	-- deleted or erased: the title holds their name.
+	about      UUID REFERENCES account(id) ON DELETE CASCADE,
 	kind       TEXT NOT NULL,
 	title      TEXT NOT NULL,
 	link       TEXT NOT NULL,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS ix_notification_pending_account ON notification_pending (account_id);
+CREATE INDEX IF NOT EXISTS ix_notification_pending_about ON notification_pending (about) WHERE about IS NOT NULL;
 
 -- Which groups an app is told about. An app only ever sees the groups linked to it, and with
 -- access_rule = 'groups' only their members may sign in to it.
@@ -344,8 +348,10 @@ CREATE TABLE IF NOT EXISTS authorization_code (
 	auth_time              TIMESTAMPTZ NOT NULL,
 	expires_at             TIMESTAMPTZ NOT NULL,
 	used_at                TIMESTAMPTZ,
-	refresh_family         UUID          -- set when redeemed: the refresh tokens it gave, revoked if the code comes back
+	refresh_family         UUID,         -- set when redeemed: the refresh tokens it gave, revoked if the code comes back
+	reused_at              TIMESTAMPTZ   -- set when it came back: a refresh token of its family saved later is born revoked
 );
+CREATE INDEX IF NOT EXISTS ix_authorization_code_family ON authorization_code (refresh_family) WHERE refresh_family IS NOT NULL;
 
 -- Refresh tokens, usable only while their session is alive, so they end with logout, disabling and the
 -- session timeouts. No token is stored, only what checks it.

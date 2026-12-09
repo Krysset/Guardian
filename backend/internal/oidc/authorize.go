@@ -52,16 +52,9 @@ type authError struct {
 	Description string
 	Redirect    bool
 	// Detail is, for a request that cannot go back to the app, what its developers see on the broken-link
-	// page (it may repeat what the request sent; the Description, which is logged, does not).
+	// page. It never repeats what the request sent: anyone can make such a link, and must not be able to
+	// put their own words on a Guardian page.
 	Detail string
-}
-
-// cut shortens what a request sent before it is shown back.
-func cut(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "…"
-	}
-	return s
 }
 
 func parseAuthRequest(q url.Values) (*authRequest, *authError) {
@@ -74,7 +67,7 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	// Exact, or for an app without a secret a loopback IP on any port.
 	if !httpx.RedirectURIMatches(app.RedirectURIs, redirectURI, app.ClientType == "public") {
 		return nil, &authError{"invalid_request", "The redirect_uri is not registered for this application.", false,
-			fmt.Sprintf("redirect_uri %q is not registered for the app %q: it must match one of the app's redirect URIs exactly (scheme, host, port and path)", cut(redirectURI, 200), app.Name)}
+			fmt.Sprintf("The redirect_uri the app sent is not registered for the app %q: it must match one of the app's redirect URIs exactly (scheme, host, port and path).", app.Name)}
 	}
 	req := &authRequest{
 		App: app, RedirectURI: redirectURI, State: q.Get("state"), Nonce: q.Get("nonce"),
@@ -93,6 +86,12 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	default:
 		req.ResponseMode = "query"
 		return fail("invalid_request", "response_mode must be query or form_post")
+	}
+	// A browser can only post a form to a web address: to an app's own scheme (com.example.app:/callback)
+	// the form would go nowhere, and the code would end up in Guardian's own address and logs instead.
+	if req.ResponseMode == "form_post" && !strings.HasPrefix(req.RedirectURI, "https://") && !strings.HasPrefix(req.RedirectURI, "http://") {
+		req.ResponseMode = "query"
+		return fail("invalid_request", "response_mode=form_post needs an http or https redirect_uri")
 	}
 
 	// state comes back to the app and nonce is stored with the code and put into the ID token: neither needs
@@ -150,6 +149,10 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	// then relies on the ID token's nonce (RFC 9700 2.1.1). Sent anyway, it is checked as usual.
 	if req.Challenge == "" {
 		if !app.RequirePKCE && q.Get("code_challenge_method") == "" {
+			// Without PKCE only the nonce binds the code to the browser that asked for it.
+			if req.Nonce == "" {
+				return fail("invalid_request", "nonce is required when PKCE is not used")
+			}
 			return req, nil
 		}
 		return fail("invalid_request", "PKCE is required: send code_challenge and code_challenge_method=S256")
@@ -216,8 +219,8 @@ func answerApp(w http.ResponseWriter, r *http.Request, req *authRequest, params 
 }
 
 // refuseAuthRequest answers a request that parseAuthRequest refused: back to the app when its redirect
-// address can be trusted, otherwise with the "broken sign-in link" page. The page never shows the reason,
-// so it is logged for whoever runs the app.
+// address can be trusted, otherwise with the "broken sign-in link" page. The page says what was wrong in
+// Guardian's own words (authError.Detail), for whoever runs the app, and the reason is logged.
 func refuseAuthRequest(w http.ResponseWriter, r *http.Request, req *authRequest, aerr *authError) {
 	if aerr.Redirect {
 		redirectWithError(w, r, req, aerr.Code, aerr.Description)

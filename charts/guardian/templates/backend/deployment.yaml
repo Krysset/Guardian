@@ -53,13 +53,13 @@ spec:
             # (Kubernetes updates the file within a minute or two; Guardian rereads it every minute).
             - name: KEY_ENCRYPTION_KEYS_FILE
               value: /etc/guardian/keyring/keys
-            # Used once, for the seeded admin's first password; the key may be removed from the Secret after.
+            # The seeded admin's first password, used only while that account has none. Required: without it
+            # Guardian would make one up and write it to the log, where pod status could pick it up.
             - name: ADMIN_INITIAL_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ required "secrets.existingSecret is required" .Values.secrets.existingSecret }}
                   key: {{ .Values.secrets.keys.adminInitialPassword }}
-                  optional: true
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:

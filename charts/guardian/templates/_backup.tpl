@@ -97,8 +97,8 @@ spec:
                       name: {{ .credentialsSecret }}
                       key: secret-access-key
                 {{- if .caSecret }}
-                # Go trusts the authorities in this file instead of the system's: the store's private CA.
-                - name: SSL_CERT_FILE
+                # The store's private CA, trusted for the store's connections only (not the database's).
+                - name: BACKUP_S3_CA_FILE
                   value: /etc/guardian/s3-ca/ca.crt
                 {{- end }}
                 {{- end }}

@@ -59,7 +59,7 @@ func AskToJoin(r *http.Request, accountID, groupID, message string) (db.GroupReq
 	}
 	for _, d := range deciders {
 		// Named by username: the display name is the requester's own text (see mail.GroupRequested).
-		notify(r.Context(), d, kind, q.Username+" asks to join "+q.GroupName, link, func() mail.Message {
+		notify(r.Context(), d, q.AccountID, kind, q.Username+" asks to join "+q.GroupName, link, func() mail.Message {
 			return mail.GroupRequested(d.Email, q.Username, q.DisplayName, q.GroupName, message, link, NotificationsURL(), q.CreatedAt, d.Zoneinfo)
 		})
 	}

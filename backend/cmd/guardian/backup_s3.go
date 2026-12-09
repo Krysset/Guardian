@@ -47,7 +47,7 @@ func backupToS3(c cli, conn *sql.DB, opt backup.Options, f backupFlags, store *s
 	}
 	defer os.Remove(logFile.Name())
 	defer logFile.Close()
-	n, err := backup.ExportDeletions(ctx, conn, logFile)
+	n, err := backup.ExportDeletions(ctx, conn, opt.Keyring, logFile)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -181,6 +181,8 @@ func restoreFromS3(c cli, conn *sql.DB, opt backup.Options, f backupFlags, store
 		if name, err = newest("guardian-"); err != nil {
 			return c.fail(err)
 		}
+		// Chosen by its name, so its signed time must not be older than the name says.
+		f.namedAt = nameTime(name, "guardian-", ".gbk")
 	} else if !strings.HasPrefix(name, "guardian-") || !strings.HasSuffix(name, ".gbk") || strings.Contains(name, "/") {
 		return c.usage("--from-s3 takes latest or a backup's name as backup list --s3 shows it (guardian-<time>.gbk)")
 	}
@@ -204,6 +206,7 @@ func restoreFromS3(c cli, conn *sql.DB, opt backup.Options, f backupFlags, store
 		}
 		fmt.Fprintf(c.stderr, "Applying the deletion log %s.\n", logName)
 		f.deletionsFile = tmp.Name()
+		f.deletionsNamedAt = nameTime(logName, "deletions-", ".log")
 	}
 	body, err := store.Get(ctx, name)
 	if err != nil {
@@ -213,6 +216,12 @@ func restoreFromS3(c cli, conn *sql.DB, opt backup.Options, f backupFlags, store
 	fmt.Fprintf(c.stderr, "Restoring %s from %s.\n", name, store.Describe())
 	f.in, f.fileNamed = body, true
 	return restore(c, conn, opt, f, nil)
+}
+
+// nameTime is the time in a backup's or deletion log's name (guardian-<time>.gbk), or zero.
+func nameTime(name, prefix, suffix string) time.Time {
+	t, _ := time.Parse("20060102T150405Z", strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix))
+	return t
 }
 
 func closeWith(f *os.File, err error) error {

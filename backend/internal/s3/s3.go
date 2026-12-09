@@ -10,11 +10,13 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"guardian/internal/tlspolicy"
 	"io"
 	"net/http"
 	"net/url"
@@ -37,17 +39,20 @@ type Config struct {
 	// StorageClass for uploads, such as STANDARD_IA, GLACIER_IR or DEEP_ARCHIVE on AWS; empty for the
 	// store's default.
 	StorageClass string
+	// CAFile, if set, holds the certificate authorities (PEM) trusted for this store instead of the system's:
+	// a store with a private CA. Only the store's connections use it, not the database's.
+	CAFile string
 }
 
 // ConfigFromEnv reads a store from BACKUP_S3_NAME, BACKUP_S3_ENDPOINT, _REGION, _BUCKET, _PREFIX, _PATH_STYLE,
-// _STORAGE_CLASS, _ACCESS_KEY_ID and _SECRET_ACCESS_KEY.
+// _STORAGE_CLASS, _CA_FILE, _ACCESS_KEY_ID and _SECRET_ACCESS_KEY.
 func ConfigFromEnv() (Config, error) {
 	c := Config{
 		Name:     os.Getenv("BACKUP_S3_NAME"),
 		Endpoint: os.Getenv("BACKUP_S3_ENDPOINT"), Region: os.Getenv("BACKUP_S3_REGION"),
 		Bucket: os.Getenv("BACKUP_S3_BUCKET"), Prefix: os.Getenv("BACKUP_S3_PREFIX"),
-		StorageClass: os.Getenv("BACKUP_S3_STORAGE_CLASS"),
-		AccessKeyID:  os.Getenv("BACKUP_S3_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("BACKUP_S3_SECRET_ACCESS_KEY"),
+		StorageClass: os.Getenv("BACKUP_S3_STORAGE_CLASS"), CAFile: os.Getenv("BACKUP_S3_CA_FILE"),
+		AccessKeyID: os.Getenv("BACKUP_S3_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("BACKUP_S3_SECRET_ACCESS_KEY"),
 	}
 	if v := os.Getenv("BACKUP_S3_PATH_STYLE"); v != "" {
 		b, err := strconv.ParseBool(v)
@@ -97,7 +102,20 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Bucket == "" || strings.ContainsAny(cfg.Bucket, "/ ") {
 		return nil, fmt.Errorf("invalid S3 bucket %q", cfg.Bucket)
 	}
-	return &Client{cfg: cfg, endpoint: u, HTTP: &http.Client{Timeout: 30 * time.Minute}, now: time.Now}, nil
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = tlspolicy.Apply(t.TLSClientConfig)
+	if cfg.CAFile != "" {
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading the S3 store's CA file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("the S3 store's CA file %s holds no PEM certificate", cfg.CAFile)
+		}
+		t.TLSClientConfig.RootCAs = pool
+	}
+	return &Client{cfg: cfg, endpoint: u, HTTP: &http.Client{Timeout: 30 * time.Minute, Transport: t}, now: time.Now}, nil
 }
 
 // Name is the store's name (Config.Name, or the bucket).

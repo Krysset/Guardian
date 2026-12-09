@@ -141,6 +141,8 @@ type browser struct {
 	t  *testing.T
 	c  *http.Client
 	ip string // sent as X-Forwarded-For when set: the servers trust one proxy hop, like behind an ingress
+	// signIns counts the times visit typed a password at Guardian's sign-in page.
+	signIns int
 }
 
 func newBrowser(t *testing.T) *browser {

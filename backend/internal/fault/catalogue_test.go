@@ -16,7 +16,7 @@ var (
 	internalRe = regexp.MustCompile(`\b[a-z]+_[a-z_]+\b|/api/|\bPOST\b|\bGET\b|\bPUT\b`)
 )
 
-// The catalogue follows its own rules (catalogue.go): stable snake_case codes, an error status, and
+// The catalogue follows its own rules (catalogue.go): stable snake_case codes, each with one status, and
 // messages for people that end with a full stop and name no API field, route or internal.
 //
 // Covers: P9
@@ -26,6 +26,7 @@ func TestCatalogue(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := 0
+	statusOf := map[string]string{} // code -> status: a client branching on the code alone gets one meaning
 	ast.Inspect(f, func(node ast.Node) bool {
 		spec, ok := node.(*ast.ValueSpec)
 		if !ok || len(spec.Values) != 1 {
@@ -52,6 +53,10 @@ func TestCatalogue(t *testing.T) {
 			}
 		}
 		status := lit.Elts[1].(*ast.SelectorExpr).Sel.Name
+		if prev, ok := statusOf[code]; ok && prev != status {
+			t.Errorf("%s: code %q has status %s here and %s elsewhere: give it a code of its own", name, code, status, prev)
+		}
+		statusOf[code] = status
 		switch {
 		case !codeRe.MatchString(code):
 			t.Errorf("%s: code %q is not snake_case", name, code)

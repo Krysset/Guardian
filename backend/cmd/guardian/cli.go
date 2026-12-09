@@ -94,6 +94,11 @@ func connect(cfg config.Config) (*sql.DB, *auth.Keyring, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("the encryption keyring: %w", err)
 	}
+	// As the server does at startup: a keyring that cannot open what is stored would have a command write
+	// values (a new signing key, a backup's secrets) that the server could not read.
+	if err := auth.CheckKeyring(ring); err != nil {
+		return nil, nil, fmt.Errorf("the encryption keyring: %w", err)
+	}
 	auth.SetKeyring(ring)
 	return conn, ring, nil
 }

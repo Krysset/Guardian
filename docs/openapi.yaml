@@ -249,7 +249,7 @@ paths:
     delete:
       tags: [me]
       summary: Remove the authenticator app
-      description: A protected change. The recovery codes go too when it was the last two-factor method. An account that must use two-factor (administrators and group owners) keeps at least one method. The account is told by email.
+      description: A protected change. The recovery codes go too when it was the last two-factor method. An account that must use two-factor (administrators and group owners) keeps at least one method (409 last_factor). The account is told by email.
       operationId: removeTOTP
       responses:
         '204': { description: Removed. }
@@ -285,7 +285,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/RecoveryCodes' }
         '400':
-          description: The code is wrong (error wrong_code), or the setup expired (error setup_expired).
+          description: The code is wrong (error wrong_setup_code), or the setup expired (error setup_expired).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -306,7 +306,7 @@ paths:
       responses:
         '204': { description: Two-factor is on. }
         '400':
-          description: That is not one of the codes (error wrong_code), or the setup expired (error setup_expired).
+          description: That is not one of the codes (error wrong_setup_code), or the setup expired (error setup_expired).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -372,7 +372,7 @@ paths:
                 properties:
                   key: { $ref: '#/components/schemas/SecurityKey' }
         '400':
-          description: The answer could not be checked (error key_not_recognised), the setup expired (error setup_expired), or the name is too long.
+          description: The answer could not be checked (error key_not_checked), the setup expired (error setup_expired), or the name is too long.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -464,7 +464,7 @@ paths:
       responses:
         '204': { description: The new codes replace the old ones. }
         '400':
-          description: That is not one of the codes (error wrong_code), or the setup expired (error setup_expired).
+          description: That is not one of the codes (error wrong_setup_code), or the setup expired (error setup_expired).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -547,7 +547,7 @@ paths:
       responses:
         '204': { description: Removed. }
         '400':
-          description: The ceremony expired (setup_expired) or the passkey is not one of this account's (key_not_recognised).
+          description: The ceremony expired (setup_expired) or the passkey is not one of this account's (key_registered_elsewhere).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

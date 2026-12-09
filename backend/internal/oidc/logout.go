@@ -2,7 +2,6 @@ package oidc
 
 import (
 	"guardian/internal/logout"
-	"log/slog"
 
 	"net/http"
 	"net/url"
@@ -82,14 +81,19 @@ func finishLogout(w http.ResponseWriter, r *http.Request, redirectURI, state str
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
 
-func performLogout(w http.ResponseWriter, r *http.Request, sess db.Session) {
+// performLogout ends the session and tells its apps. If the session could not be ended, it shows the error
+// page (with its reference) and reports false: saying "Signed out" then would be wrong, as the session and
+// its apps' refresh tokens would go on.
+func performLogout(w http.ResponseWriter, r *http.Request, sess db.Session) bool {
 	notices, err := db.RevokeSession(sess.ID)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to revoke a session", "error", err)
+		web.Fail(w, r, fault.Internal.From(err).With("ending the session"))
+		return false
 	}
 	httpx.ClearSessionCookie(w)
 	logout.Send(r.Context(), notices)
 	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
+	return true
 }
 
 func logoutPage(w http.ResponseWriter, r *http.Request) {
@@ -107,8 +111,9 @@ func logoutPage(w http.ResponseWriter, r *http.Request) {
 	// the page, so a page elsewhere cannot sign the person out silently.
 	if claims, ok := parseIDTokenHint(hint); ok {
 		if sub, _ := claims["sub"].(string); sub == sess.AccountID && claims["sid"] == sess.ID {
-			performLogout(w, r, sess)
-			finishLogout(w, r, redirectURI, state)
+			if performLogout(w, r, sess) {
+				finishLogout(w, r, redirectURI, state)
+			}
 			return
 		}
 	}
@@ -123,8 +128,8 @@ func logoutSubmit(w http.ResponseWriter, r *http.Request) {
 		web.Fail(w, r, fault.PageFormExpired)
 		return
 	}
-	if sess, ok := httpx.SessionFromRequest(r); ok {
-		performLogout(w, r, sess)
+	if sess, ok := httpx.SessionFromRequest(r); ok && !performLogout(w, r, sess) {
+		return
 	}
 	// "Not you? Sign out" and "Sign out to switch account" continue the app's sign-in as someone else.
 	if returnTo := httpx.SafeReturnTo(r.PostFormValue("return_to")); returnTo != "" {

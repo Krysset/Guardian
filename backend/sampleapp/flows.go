@@ -12,9 +12,18 @@ import (
 
 // The browser side: sign-in, the pages, two-factor for one action, sign-out and back-channel logout.
 
-// startLogin sends the browser to Guardian: code flow with PKCE, state and nonce. With step_up=1 (from
-// deleteAll) it asks for two-factor for this one sign-in (acr_values=mfa, INTEGRATION.md section 2).
+// startLogin sends the browser to Guardian: code flow with PKCE, state and nonce.
 func (a *App) startLogin(w http.ResponseWriter, r *http.Request) {
+	a.beginLogin(w, r, &login{})
+}
+
+// maxLogins is how many sign-ins may be under way at once; each lasts at most ten minutes.
+const maxLogins = 10000
+
+// beginLogin records the sign-in l and sends the browser to Guardian. A step-up (l.stepUp set) asks for a
+// fresh sign-in with two-factor: acr_values=mfa alone would come straight back for a Guardian session that
+// passed two-factor at any time (INTEGRATION.md section 2), so max_age=0 makes Guardian ask again.
+func (a *App) beginLogin(w http.ResponseWriter, r *http.Request, l *login) {
 	d, err := a.p.discovery(r.Context())
 	if err != nil {
 		a.log.Warn("Guardian cannot be reached", "error", err)
@@ -22,24 +31,19 @@ func (a *App) startLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.cfg.Now()
-	l := &login{state: random(), nonce: random(), verifier: random(), created: now}
-	if r.URL.Query().Get("step_up") == "1" {
-		s := a.current(w, r)
-		if s == nil {
-			http.Redirect(w, r, "/", http.StatusSeeOther)
-			return
-		}
-		l.stepUp = s.id
-	}
+	l.state, l.nonce, l.verifier, l.created = random(), random(), random(), now
 	key := random()
 	a.mu.Lock()
-	for k, old := range a.logins {
-		if now.Sub(old.created) > 10*time.Minute {
-			delete(a.logins, k)
-		}
+	a.sweep(now)
+	full := len(a.logins) >= maxLogins
+	if !full {
+		a.logins[key] = l
 	}
-	a.logins[key] = l
 	a.mu.Unlock()
+	if full {
+		a.page(w, http.StatusServiceUnavailable, pageData{Problem: "Too many sign-ins are under way. Try again in a moment."})
+		return
+	}
 	a.setCookie(w, loginCookie, key, 600)
 
 	q := url.Values{
@@ -49,8 +53,36 @@ func (a *App) startLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if l.stepUp != "" {
 		q.Set("acr_values", "mfa")
+		q.Set("max_age", "0")
 	}
 	http.Redirect(w, r, d.AuthorizationEndpoint+"?"+q.Encode(), http.StatusFound)
+}
+
+// sweep forgets sign-ins older than ten minutes and sessions past any use: their access token expired a
+// whole token lifetime ago, so keepFresh would end them anyway. Called with a.mu held.
+func (a *App) sweep(now time.Time) {
+	for k, l := range a.logins {
+		if now.Sub(l.created) > 10*time.Minute {
+			delete(a.logins, k)
+		}
+	}
+	for k, s := range a.sessions {
+		if s.mu.TryLock() {
+			dead := now.After(s.expires.Add(s.lifetime))
+			s.mu.Unlock()
+			if dead {
+				delete(a.sessions, k)
+			}
+		}
+	}
+}
+
+// authTime is the ID token's auth_time: when the person last signed in at Guardian.
+func authTime(c map[string]any) time.Time {
+	if v, ok := c["auth_time"].(float64); ok {
+		return time.Unix(int64(v), 0)
+	}
+	return time.Time{}
 }
 
 // callback finishes a sign-in: state, iss (RFC 9207), the code with the PKCE verifier, then the ID token
@@ -127,7 +159,8 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	err = a.takeTokens(ctx, s, t)
 	if claimString(c, "acr") == "mfa" {
-		s.mfaAt = a.cfg.Now()
+		// When the person signed in, not now: single sign-on brings back a sign-in from long ago.
+		s.mfaAt = authTime(c)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -142,8 +175,9 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 // finishStepUp ends a sign-in that asked for two-factor: in the same browser session, for the same person,
-// and with acr "mfa" in the ID token (INTEGRATION.md: check acr rather than trust the redirect). Then it
-// does what was waiting for it. problem is set when Guardian answered with an error.
+// with acr "mfa" in the ID token and an auth_time from this sign-in (INTEGRATION.md: check them rather than
+// trust the redirect). Then it does what the sign-in was started for. problem is set when Guardian answered
+// with an error.
 func (a *App) finishStepUp(w http.ResponseWriter, r *http.Request, l *login, c map[string]any, t tokens, problem string) {
 	s := a.sessionFromCookie(r)
 	if s == nil || s.id != l.stepUp {
@@ -152,7 +186,6 @@ func (a *App) finishStepUp(w http.ResponseWriter, r *http.Request, l *login, c m
 	}
 	s.mu.Lock()
 	defer func() {
-		s.pendingDeleteAll = false
 		s.mu.Unlock()
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}()
@@ -166,13 +199,17 @@ func (a *App) finishStepUp(w http.ResponseWriter, r *http.Request, l *login, c m
 	case c["acr"] != "mfa":
 		s.flash = "Two-factor was not confirmed, so nothing was deleted."
 		return
+	case authTime(c).Before(l.created.Add(-30 * time.Second)):
+		// Guardian did not ask again (max_age=0 was ignored or removed on the way): not a fresh confirmation.
+		s.flash = "You were not asked to sign in again, so nothing was deleted."
+		return
 	}
 	if err := a.takeTokens(r.Context(), s, t); err != nil {
 		s.flash = "Two-factor could not be checked, so nothing was deleted."
 		return
 	}
-	s.mfaAt = a.cfg.Now()
-	if s.pendingDeleteAll {
+	s.mfaAt = authTime(c)
+	if l.action == actionDeleteAll {
 		s.flash = a.deleteAllNow(r, s)
 	}
 }
@@ -231,8 +268,12 @@ func (a *App) addNote(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// deleteAll deletes every note: an action that needs two-factor confirmed within the last five minutes.
-// Otherwise it waits while the browser goes through a sign-in with acr_values=mfa.
+// actionDeleteAll is the step-up's action: what its sign-in was started for.
+const actionDeleteAll = "delete-all"
+
+// deleteAll deletes every note: an action that needs a sign-in with two-factor within the last five
+// minutes. Otherwise it starts one, and the action goes with that sign-in alone (its record lives ten
+// minutes): nothing waits on the session for some later sign-in to set off.
 func (a *App) deleteAll(w http.ResponseWriter, r *http.Request) {
 	s := a.formSession(w, r)
 	if s == nil {
@@ -240,9 +281,8 @@ func (a *App) deleteAll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	if a.cfg.Now().Sub(s.mfaAt) >= stepUpFor {
-		s.pendingDeleteAll = true
 		s.mu.Unlock()
-		http.Redirect(w, r, "/login?step_up=1", http.StatusSeeOther)
+		a.beginLogin(w, r, &login{stepUp: s.id, action: actionDeleteAll})
 		return
 	}
 	s.flash = a.deleteAllNow(r, s)

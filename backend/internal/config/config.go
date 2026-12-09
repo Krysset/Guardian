@@ -339,7 +339,7 @@ func LoadDatabase() (Database, error) {
 		User:        os.Getenv("DB_USER"),
 		Password:    os.Getenv("DB_PASSWORD"),
 		Name:        os.Getenv("DB_NAME"),
-		SSLMode:     envOr("DB_SSLMODE", "disable"),
+		SSLMode:     os.Getenv("DB_SSLMODE"),
 		SSLRootCert: os.Getenv("DB_SSLROOTCERT"),
 		MaxConns:    20,
 		Migrate:     envOr("DB_MIGRATE", "startup"),
@@ -355,6 +355,14 @@ func LoadDatabase() (Database, error) {
 			fail("DB_PORT must be a port number between 1 and 65535, got %q", v)
 		} else {
 			d.Port = n
+		}
+	}
+	// Unset, a database on this machine is reached without TLS and any other with full verification: the
+	// password never crosses a network in clear text unless DB_SSLMODE says so.
+	if d.SSLMode == "" {
+		d.SSLMode = "verify-full"
+		if loopbackHost(d.Host) || strings.HasPrefix(d.Host, "/") {
+			d.SSLMode = "disable"
 		}
 	}
 	switch d.SSLMode {

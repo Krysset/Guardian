@@ -79,6 +79,27 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - Account deletion with a grace period and erasure, a data download, audit retention, and minimal data
   (`docs/DATA-PROTECTION.md`).
 
+### Fifth review (security and code)
+- Deletion logs are signed with the keyring; a restore refuses an unsigned or renamed log, a backup older than
+  its name, and one that would leave no administrator.
+- Only Guardian administrators link groups to an app that shows member details to its machine API.
+- An owner group at creation or copy asks the person to confirm it is them; owner lookups by name are limited.
+- Sign-ins without PKCE need a `nonce`; `form_post` needs a web redirect URI; the broken-link page no longer
+  repeats the address it was sent.
+- Every request gets Guardian's own trace id; a caller's `traceparent` is kept beside it (`caller_trace_id`).
+- A code that comes back twice marks itself, so the family it started is cut off even after a race; CORS
+  answers only browser (public) apps.
+- Browser state is sealed, and rate-limit keys hashed, with keys derived from the keyring for that use only.
+- Sessions ended by going idle are removed 30 days after their last activity; purged sign-ups leave no email
+  or address in the audit log; notifications about an account go with it.
+- Database failures are server errors (never `invalid_client` or not found); each error code has one status
+  (`last_factor`, `wrong_setup_code`, `key_registered_elsewhere` and `key_not_checked` are new codes).
+- The database connection defaults to `verify-full` for any host but this machine; S3 stores with a private CA
+  use `BACKUP_S3_CA_FILE`; the chart requires `admin-initial-password`; the management UI's nginx keeps no
+  access log.
+- Apps registered with `guardian apps create` are created in one transaction, and the credentials file is
+  written privately (0600) through a rename.
+
 ### Development
 - A sample app written from `INTEGRATION.md` alone (`backend/sampleapp`): it runs in the local stack, registered
   automatically, and the end-to-end tests drive it against Guardian.

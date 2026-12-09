@@ -151,6 +151,7 @@ func (b *browser) visit(start, username string) (body, at string) {
 		if u.Host == guardian.Host || u.Host == "guardian.test" {
 			switch u.Path {
 			case "/login":
+				b.signIns++
 				r := b.login(username, testutil.DefaultPassword, u.Query().Get("return_to"))
 				wantStatus(b.t, r, http.StatusSeeOther)
 				drain(r)
@@ -438,28 +439,27 @@ func TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything(t *testing.T) {
 	acct := e.member(t, "wren", e.writers)
 	testutil.EnableTOTP(t, acct.ID)
 	b := newBrowser(t)
-	b.mustLogin("wren")
-	// A session that signed in with the password alone (two-factor came later, say).
-	testutil.Exec(t, `UPDATE session SET amr = ARRAY['pwd'] WHERE account_id = $1`, acct.ID)
+	b.mustLogin("wren") // with two-factor: the Guardian session's acr is "mfa"
+	// That sign-in was an hour ago: single sign-on into the app must not count it as a fresh confirmation.
+	testutil.Exec(t, `UPDATE session SET auth_time = now() - interval '1 hour' WHERE account_id = $1`, acct.ID)
 	page, _ := b.visit(e.url+"/login", "wren")
-	if !strings.Contains(page, "(asks for two-factor)") {
-		t.Fatalf("the page should say deleting asks for two-factor: %.600s", page)
+	if !strings.Contains(page, "(asks for two-factor)") || b.signIns != 0 {
+		t.Fatalf("after single sign-on the page should say deleting asks for two-factor: %.600s", page)
 	}
 	drain(b.appPost(e, "/notes", url.Values{"text": {"Keep me?"}}))
 
 	resp := b.appPost(e, "/notes/delete-all", nil)
-	wantStatus(t, resp, http.StatusSeeOther)
+	wantStatus(t, resp, http.StatusFound)
 	drain(resp)
-	if loc := resp.Header.Get("Location"); loc != "/login?step_up=1" || len(e.app.Notes()) != 1 {
-		t.Fatalf("deleting without two-factor: %q, notes %d", loc, len(e.app.Notes()))
+	step := resp.Header.Get("Location")
+	if q := mustURL(t, step).Query(); q.Get("acr_values") != "mfa" || q.Get("max_age") != "0" || len(e.app.Notes()) != 1 {
+		t.Fatalf("deleting without a fresh two-factor: %q, notes %d", step, len(e.app.Notes()))
 	}
-	// The step-up: Guardian asks for the code, then the app deletes.
-	page, _ = b.visit(e.url+resp.Header.Get("Location"), "wren")
-	if flash(page) != "Deleted every note." || len(e.app.Notes()) != 0 {
-		t.Errorf("after two-factor: flash %q, notes %d", flash(page), len(e.app.Notes()))
-	}
-	if n := testutil.Count(t, `SELECT count(*) FROM session WHERE account_id = $1 AND 'otp' = ANY(amr)`, acct.ID); n != 1 {
-		t.Errorf("sessions that passed two-factor = %d, want 1", n)
+	// The step-up: Guardian asks again (password and code, although its session passed two-factor), then
+	// the app deletes.
+	page, _ = b.visit(step, "wren")
+	if b.signIns != 1 || flash(page) != "Deleted every note." || len(e.app.Notes()) != 0 {
+		t.Errorf("after two-factor: signed in again %d times, flash %q, notes %d", b.signIns, flash(page), len(e.app.Notes()))
 	}
 
 	// Confirmed a moment ago: no second step-up within five minutes; after that, one again.
@@ -469,12 +469,30 @@ func TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything(t *testing.T) {
 	if resp.Header.Get("Location") != "/" || len(e.app.Notes()) != 0 {
 		t.Errorf("a second delete right after: %q", resp.Header.Get("Location"))
 	}
+	drain(b.appPost(e, "/notes", url.Values{"text": {"Stay"}}))
 	e.advance(6 * time.Minute)
 	resp = b.appPost(e, "/notes/delete-all", nil)
 	drain(resp)
-	if resp.Header.Get("Location") != "/login?step_up=1" {
+	if q := mustURL(t, resp.Header.Get("Location")).Query(); q.Get("max_age") != "0" {
 		t.Errorf("six minutes later: %q, want another step-up", resp.Header.Get("Location"))
 	}
+	e.offset.Store(0)
+
+	// That step-up is abandoned. A later sign-in, even one a link from another site starts, deletes
+	// nothing: the deletion went with the abandoned sign-in alone.
+	b.visit(e.url+"/login?step_up=1", "wren")
+	if n := len(e.app.Notes()); n != 1 {
+		t.Errorf("an abandoned step-up's deletion ran later: notes %d", n)
+	}
+}
+
+func mustURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
 
 // Signing out of the app signs out of Guardian too (end_session_endpoint with id_token_hint), and comes back.

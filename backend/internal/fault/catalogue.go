@@ -66,7 +66,7 @@ var (
 	PuzzleNeeded     = Reason{"check_needed", http.StatusBadRequest, "After several failed sign-ins, a quick check is needed. Sign in again."}
 	EmailUnconfirmed = Reason{"email_unconfirmed", http.StatusForbidden, "Confirm your email address first: open the link we sent you."}
 	PasskeyUnknown   = Reason{"passkey_unknown", http.StatusUnauthorized, "That passkey isn't registered here. Sign in with your password instead."}
-	PasskeyElsewhere = Reason{"key_not_recognised", http.StatusBadRequest, "That passkey belongs to another account. Use one of this account's passkeys."}
+	PasskeyElsewhere = Reason{"key_registered_elsewhere", http.StatusBadRequest, "That passkey belongs to another account. Use one of this account's passkeys."}
 	SignupFailed     = Reason{"signup_failed", http.StatusBadRequest, "We couldn't create the account. Try again."}
 	SessionNotFound  = Reason{"not_found", http.StatusNotFound, "That session has ended already."}
 	NoPassword       = Reason{"no_password", http.StatusConflict, "Your account has no password."}
@@ -81,21 +81,22 @@ var (
 
 var (
 	WrongCode         = Reason{"wrong_code", http.StatusForbidden, "That code is wrong. Use the current code from your authenticator app, or a recovery code."}
-	WrongSetupCode    = Reason{"wrong_code", http.StatusBadRequest, "That code is wrong. Codes change every 30 seconds."}
-	NewQRCode         = Reason{"wrong_code", http.StatusBadRequest, "That code is wrong. Scan this new QR code and try again."}
+	WrongSetupCode    = Reason{"wrong_setup_code", http.StatusBadRequest, "That code is wrong. Codes change every 30 seconds."}
+	NewQRCode         = Reason{"wrong_setup_code", http.StatusBadRequest, "That code is wrong. Scan this new QR code and try again."}
 	WrongRecoveryCode = Reason{"wrong_code", http.StatusForbidden, "That recovery code is wrong or was used already."}
-	NotARecoveryCode  = Reason{"wrong_code", http.StatusBadRequest, "That is not one of the codes above."}
+	NotARecoveryCode  = Reason{"wrong_setup_code", http.StatusBadRequest, "That is not one of the codes above."}
 	KeyNotYours       = Reason{"key_not_recognised", http.StatusForbidden, "That security key isn't one of yours. Try another, or use another method."}
-	KeyNotChecked     = Reason{"key_not_recognised", http.StatusBadRequest, "The security key's answer could not be checked. Try again."}
+	KeyNotChecked     = Reason{"key_not_checked", http.StatusBadRequest, "The security key's answer could not be checked. Try again."}
 	KeyNotAdded       = Reason{"key_not_added", http.StatusBadRequest, "The security key could not be added. Try again."}
 	PasskeyNotAdded   = Reason{"key_not_added", http.StatusBadRequest, "The passkey was not added. Try again."}
 	KeyRegistered     = Reason{"key_registered", http.StatusConflict, "That security key is already registered. Use another one."}
 	KeyNotFound       = Reason{"not_found", http.StatusNotFound, "That security key was removed already."}
 	KeyNameTooLong    = Reason{"invalid_request", http.StatusBadRequest, "Use at most 64 characters."}
 	NoTOTP            = Reason{"no_totp", http.StatusConflict, "The account has no authenticator app."}
+	NoFactors         = Reason{"no_totp", http.StatusConflict, "The account has no two-factor methods."}
 	NoKeys            = Reason{"no_keys", http.StatusConflict, "The account has no security keys."}
 	NoSecondFactor    = Reason{"no_second_factor", http.StatusConflict, "Set up an authenticator app or a security key first."}
-	LastFactor        = Reason{"mfa_required", http.StatusConflict, "Keep at least one two-factor method."}
+	LastFactor        = Reason{"last_factor", http.StatusConflict, "Keep at least one two-factor method."}
 	SendOneProof      = Reason{"invalid_request", http.StatusBadRequest, "Confirm with your password, a code or a security key."}
 )
 
@@ -125,6 +126,7 @@ var (
 	TooManySignups       = Reason{"rate_limited", http.StatusTooManyRequests, "Too many accounts were created from your network. Try again in an hour."}
 	TooManyLinks         = Reason{"too_many_emails", http.StatusTooManyRequests, "We have sent several links already. Wait an hour, then try again."}
 	TooManyEmails        = Reason{"too_many_emails", http.StatusTooManyRequests, "Too many emails for this account. Try again in an hour."}
+	TooManyLookups       = Reason{"rate_limited", http.StatusTooManyRequests, "Too many names that match no account. Try again in an hour."}
 	TooManyRequests      = Reason{"rate_limited", http.StatusTooManyRequests, "You have asked too many times in the last hour. Try again later."}
 	BusySignup           = Reason{"busy", http.StatusServiceUnavailable, "Too many people are signing up right now. Try again in a moment."}
 )
@@ -157,7 +159,7 @@ var (
 	NoLongerOpen     = Reason{"not_requestable", http.StatusBadRequest, "That group can no longer be asked for."}
 	AlreadyRequested = Reason{"already_requested", http.StatusConflict, "You have asked to join that group already. You get an email when it is decided."}
 	RequestNotOpen   = Reason{"request_not_open", http.StatusConflict, "The request was decided or withdrawn already."}
-	NoOpenRequest    = Reason{"request_not_open", http.StatusNotFound, "That request was decided or withdrawn already."}
+	NoOpenRequest    = Reason{"not_found", http.StatusNotFound, "That request was decided or withdrawn already."}
 	AlreadyBound     = Reason{"already_bound", http.StatusConflict, "The group is already bound to an app. A binding cannot be changed."}
 	LinkedElsewhere  = Reason{"linked_elsewhere", http.StatusConflict, "The group is linked to another app. Unlink it there first."}
 	GroupBound       = Reason{"group_bound", http.StatusConflict, "One of the groups is bound to another app."}
@@ -174,6 +176,7 @@ var (
 	BindTargetGone     = Reason{"invalid_request", http.StatusBadRequest, "The app to bind the group to does not exist."}
 	NoSecret           = Reason{"invalid_request", http.StatusBadRequest, "Only apps with a secret have one to rotate."}
 	MachineNeedsSecret = Reason{"invalid_request", http.StatusBadRequest, "Only apps with a secret can have machine API access."}
-	AdminsOnly         = Reason{"forbidden", http.StatusForbidden, "Only Guardian administrators may change this."}
-	UserNotFound       = Reason{"not_found", http.StatusNotFound, "No such user is visible to this app."}
+	MemberDetailsLinks = Reason{"member_details_links", http.StatusForbidden,
+		"This app gets its members' details, so only Guardian administrators link or unlink its groups."}
+	UserNotFound = Reason{"not_found", http.StatusNotFound, "No such user is visible to this app."}
 )

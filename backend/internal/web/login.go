@@ -274,12 +274,10 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	// its email address (which would tell whose address it is).
 	typed := "name:" + auth.KeyedHash("login-name", strings.ToLower(login))
 	userKey := "login:" + typed + ":ip:" + httpx.LimitAddress(ip)
-	// Failures from every address count against the account (its id when it exists), and only decide when
-	// a puzzle is needed.
+	// Failures from every address count against what was typed, and only decide when a puzzle is needed.
+	// Per name typed, not per account: counted per account, failures typed as an email address would
+	// trigger the puzzle for the username, which would tell whose address it is.
 	accountKey := "login:account:" + typed
-	if err == nil {
-		accountKey = "login:account:" + acct.ID
-	}
 	// The attempt is counted before it is checked, so attempts sent together cannot all slip under the
 	// limits; a correct password gives it back. The address first: once it is over its limit, nothing more
 	// is written, so a flood of names cannot fill the counters.

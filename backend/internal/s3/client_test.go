@@ -3,11 +3,17 @@ package s3_test
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"guardian/internal/s3"
 	"guardian/internal/s3/s3test"
@@ -103,5 +109,39 @@ func TestConfigFromEnv(t *testing.T) {
 		if _, err := s3.New(s3.Config{Endpoint: bad, Bucket: "b"}); err == nil {
 			t.Errorf("endpoint %q accepted", bad)
 		}
+	}
+}
+
+// A store with a private CA is trusted through BACKUP_S3_CA_FILE, for its own connections only; without it
+// the system's roots decide (and refuse the private CA).
+func TestStoreWithAPrivateCA(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "3")
+		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+	}))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := s3.Config{Endpoint: srv.URL, Bucket: "b", Region: "us-east-1", AccessKeyID: "k", SecretAccessKey: "s", PathStyle: true}
+	plain, err := s3.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.Head(context.Background(), "x"); err == nil {
+		t.Error("a private CA must not be trusted without BACKUP_S3_CA_FILE")
+	}
+	cfg.CAFile = ca
+	trusting, err := s3.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trusting.Head(context.Background(), "x"); err != nil {
+		t.Errorf("with the CA file: %v", err)
+	}
+	cfg.CAFile = filepath.Join(t.TempDir(), "missing.crt")
+	if _, err := s3.New(cfg); err == nil {
+		t.Error("a missing CA file must be an error")
 	}
 }

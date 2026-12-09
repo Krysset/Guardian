@@ -12,7 +12,8 @@ RUN npm run build
 
 # Run stage: nginx without root (uid 101), listening on 8080. With a read-only root filesystem, mount an
 # empty directory at /tmp (the chart does).
-# The stable branch: it gets fixes until the next stable replaces it (Dependabot follows it).
+# The stable branch: it gets fixes until the next stable replaces it. Dependabot updates a tag without a
+# version only when it is pinned by digest (tag@sha256:...).
 FROM nginxinc/nginx-unprivileged:stable-alpine
 COPY nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY nginx/headers.conf /etc/nginx/headers.conf

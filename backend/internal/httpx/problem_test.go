@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"guardian/internal/fault"
 	"guardian/internal/trace"
@@ -40,7 +42,8 @@ func router() http.Handler {
 	return r
 }
 
-// A request gets a trace id, or keeps the one of a valid traceparent; it comes back in X-Trace-Id.
+// A request gets a trace id of Guardian's own, which comes back in X-Trace-Id; a valid traceparent's trace id
+// is logged beside it, never used in its place.
 //
 // Covers: P9
 func TestEveryRequestHasATraceID(t *testing.T) {
@@ -64,13 +67,26 @@ func TestEveryRequestHasATraceID(t *testing.T) {
 		t.Errorf("new trace ids %q and %q", a, b)
 	}
 	const caller = "4bf92f3577b34da6a3ce929d0e0e4736"
-	if got := get("00-" + caller + "-00f067aa0ba902b7-01"); got != caller {
-		t.Errorf("a valid traceparent's trace id is not kept: %q", got)
+	logged := captureLog(t)
+	if got := get("00-" + caller + "-00f067aa0ba902b7-01"); got == caller || len(got) != 32 {
+		t.Errorf("a caller chose Guardian's trace id: %q", got)
+	}
+	slog.InfoContext(context.Background(), "unrelated") // no trace: no ids
+	h2 := chi.NewRouter()
+	h2.Use(Trace)
+	h2.Get("/", func(w http.ResponseWriter, r *http.Request) { slog.InfoContext(r.Context(), "seen") })
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("traceparent", "00-"+caller+"-00f067aa0ba902b7-01")
+	rec := httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if !strings.Contains(logged.String(), `"caller_trace_id":"`+caller+`"`) ||
+		!strings.Contains(logged.String(), `"trace_id":"`+rec.Header().Get(TraceHeader)+`"`) {
+		t.Errorf("the caller's trace id is not logged beside Guardian's: %s", logged)
 	}
 	for _, bad := range []string{"00-" + strings.Repeat("0", 32) + "-00f067aa0ba902b7-01", "ff-" + caller + "-00f067aa0ba902b7-01",
 		"00-" + strings.ToUpper(caller) + "-00f067aa0ba902b7-01", "00-" + caller + "-xyz-01", caller} {
-		if got := get(bad); got == caller || len(got) != 32 {
-			t.Errorf("traceparent %q: trace id %q", bad, got)
+		if trace.FromParent(bad) != "" {
+			t.Errorf("traceparent %q was taken as valid", bad)
 		}
 	}
 	if p := trace.Parent(trace.With(t.Context(), caller)); trace.FromParent(p) != caller {
@@ -139,5 +155,41 @@ func TestPanicsAreServerErrors(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/page-panics", nil))
 	if rec.Code != 500 || shown != "server_error "+rec.Header().Get(TraceHeader) {
 		t.Errorf("page panic: %d, page %q", rec.Code, shown)
+	}
+}
+
+// A panic after the answer started cuts the connection (http.ErrAbortHandler) instead of appending an error
+// to a half-sent answer that would look whole; a handler's own ErrAbortHandler passes through. Either way
+// the panic is counted in the request metrics.
+//
+// Covers: P9
+func TestPanicsAfterTheAnswerStartedCutTheConnection(t *testing.T) {
+	captureLog(t)
+	r := chi.NewRouter()
+	r.Use(Trace, Metrics("test"), Recover)
+	r.Get("/half", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"partial":`))
+		panic("lost the rest")
+	})
+	r.Get("/abort", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+	r.Get("/early", func(http.ResponseWriter, *http.Request) { panic("before anything") })
+	serve := func(path string) (rec *httptest.ResponseRecorder, recovered any) {
+		rec = httptest.NewRecorder()
+		defer func() { recovered = recover() }()
+		r.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec, nil
+	}
+	for _, path := range []string{"/half", "/abort"} {
+		if rec, v := serve(path); v != http.ErrAbortHandler || strings.Contains(rec.Body.String(), "server_error") {
+			t.Errorf("%s: recovered %v, body %q", path, v, rec.Body.String())
+		}
+	}
+	before := promtest.ToFloat64(httpRequests.WithLabelValues("test", "/early", "GET", "500"))
+	if rec, v := serve("/early"); v != nil || rec.Code != 500 {
+		t.Errorf("/early: %v %d", v, rec.Code)
+	}
+	if promtest.ToFloat64(httpRequests.WithLabelValues("test", "/early", "GET", "500"))-before != 1 {
+		t.Error("a panic's 500 was not counted")
 	}
 }

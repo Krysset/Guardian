@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -246,14 +247,18 @@ func Render(w http.ResponseWriter, status int, name string, data Page) {
 	}
 	t, ok := pages[name]
 	var buf bytes.Buffer
-	if !ok {
-		slog.Error("unknown page template", "page", name)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
+	err := errors.New("unknown page template")
+	if ok {
+		err = t.ExecuteTemplate(&buf, "layout", data)
 	}
-	if err := t.ExecuteTemplate(&buf, "layout", data); err != nil {
-		slog.Error("failed to render a page", "page", name, "error", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	if err != nil {
+		// No page to show the error on: plain text, with the reference. Render has no request, but the
+		// trace id is in the answer's header already (httpx.Trace).
+		ref := w.Header().Get(httpx.TraceHeader)
+		slog.Error("failed to render a page", "page", name, "error", err, "trace_id", ref)
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'")
+		http.Error(w, "Something went wrong on Guardian's side. Reference: "+ref, http.StatusInternalServerError)
 		return
 	}
 	h := w.Header()

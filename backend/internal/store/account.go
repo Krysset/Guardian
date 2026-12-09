@@ -171,6 +171,11 @@ func SoftDeleteAccount(id, by string) ([]LogoutNotice, error) {
 		WHERE account_id = $1 AND decision IS NULL`, id); err != nil {
 		return nil, err
 	}
+	// Notifications waiting for others' daily summaries that name it (its requests) go: they would mail
+	// the name of someone who left.
+	if _, err := tx.Exec(`DELETE FROM notification_pending WHERE about = $1`, id); err != nil {
+		return nil, err
+	}
 	return notices, tx.Commit()
 }
 

@@ -53,6 +53,14 @@ func RemovePassword(accountID string) error {
 	return tx.Commit()
 }
 
+// CredentialRegistered reports whether a security key or passkey with this credential id is registered to
+// any account.
+func CredentialRegistered(credentialID []byte) (bool, error) {
+	var found bool
+	err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM account_mfa WHERE credential_id = $1)`, credentialID).Scan(&found)
+	return found, err
+}
+
 // ResetWithPasskey uses a password reset link of an account without a password to add a passkey instead,
 // in one transaction, and ends the account's sessions.
 func ResetWithPasskey(tokenHash, name string, credentialID, credential []byte, signCount uint32) (AccountToken, []LogoutNotice, error) {

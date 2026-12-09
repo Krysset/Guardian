@@ -7,6 +7,7 @@ package web
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"guardian/internal/httpx"
@@ -59,8 +60,9 @@ func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
 func NotificationsURL() string { return httpx.Issuer + "/account/notifications" }
 
 // notify sends one notification as the account chose: compose builds the email for "now", and title and
-// link are its line in the daily summary.
-func notify(ctx context.Context, acct db.Account, kind, title, link string, compose func() mail.Message) {
+// link are its line in the daily summary. about is the account the notification names, or "" (see
+// db.QueueNotification).
+func notify(ctx context.Context, acct db.Account, about, kind, title, link string, compose func() mail.Message) {
 	d, err := db.NotificationDelivery(acct.ID, kind)
 	if err != nil {
 		slog.Error("failed to read a notification setting", "error", err)
@@ -69,12 +71,41 @@ func notify(ctx context.Context, acct db.Account, kind, title, link string, comp
 	switch d {
 	case db.DeliveryOff:
 	case db.DeliveryDaily:
-		if err := db.QueueNotification(acct.ID, kind, title, link); err != nil {
+		if err := db.QueueNotification(acct.ID, about, kind, title, link); err != nil {
 			slog.Error("failed to keep a notification for the daily summary", "error", err)
 			mail.Enqueue(ctx, compose()) // better twice than never
 		}
 	default:
 		mail.Enqueue(ctx, compose())
+	}
+}
+
+// background counts the work handlers leave running after they answer (Background).
+var background sync.WaitGroup
+
+// Background runs fn after the handler that calls it has answered. Shutdown waits for it
+// (WaitBackground) before it waits for the email queue, so an email it queues is not lost, and nothing is
+// queued while the queue is being waited for.
+func Background(fn func()) {
+	background.Add(1) // in the handler, before the server's Shutdown returns
+	go func() {
+		defer background.Done()
+		fn()
+	}()
+}
+
+// WaitBackground waits for the work Background started, or until ctx ends.
+func WaitBackground(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		background.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

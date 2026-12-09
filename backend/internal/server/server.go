@@ -64,7 +64,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	httpx.RegisterDBMetrics(schedule.Lifetime)
-	db.StartMaintenance(ctx)
+	db.StartMaintenance(ctx, cfg.SessionIdleTimeout)
 	web.StartSummaries(ctx)
 
 	// Two listeners: the public one goes through the ingress; the internal one (metrics and probes) is only exposed as a ClusterIP Service and protected by a NetworkPolicy.
@@ -104,6 +104,11 @@ func Run(ctx context.Context, cfg config.Config) error {
 	internal.Shutdown(shutdownCtx)
 	mailCtx, cancelMail := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelMail()
+	// What handlers left running (a reset link being made) may still queue an email: first that, then the
+	// queue.
+	if err := web.WaitBackground(mailCtx); err != nil {
+		slog.WarnContext(ctx, "work after answers was still running at shutdown", "error", err)
+	}
 	if err := mail.Wait(mailCtx); err != nil {
 		slog.WarnContext(ctx, "emails were still queued at shutdown and are lost", "error", err)
 	}
@@ -172,8 +177,9 @@ func newServer(addr string, h http.Handler) *http.Server {
 func PublicRouter() http.Handler {
 	r := chi.NewRouter()
 	// No request logger on purpose: it would log authorization codes found in query strings. Trace first, so
-	// everything after it (a panic too) is logged under the request's trace id.
-	r.Use(httpx.Trace, httpx.Recover, httpx.Metrics("public"), httpx.HSTS, httpx.MaxBody)
+	// everything after it (a panic too) is logged under the request's trace id; Metrics before Recover, so a
+	// panic's 500 is counted.
+	r.Use(httpx.Trace, httpx.Metrics("public"), httpx.Recover, httpx.HSTS, httpx.MaxBody)
 	oidc.Mount(r) // /authorize /consent /token /revoke /userinfo /logout /jwks.json /.well-known/...
 	web.Mount(r)  // / /login /signup /password /static/
 	r.Mount("/api/v1", api.Router())

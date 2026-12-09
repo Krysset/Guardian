@@ -1,6 +1,8 @@
 package web
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -16,8 +18,12 @@ import (
 // fixed, never sniffed, and opened on its own it runs nothing.
 func serveMedia(w http.ResponseWriter, r *http.Request) {
 	img, err := db.GetImage(chi.URLParam(r, "id"))
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		Fail(w, r, fault.PageNotFound)
+		return
+	}
+	if err != nil {
+		ServerError(w, r, err)
 		return
 	}
 	h := w.Header()

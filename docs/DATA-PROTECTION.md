@@ -59,13 +59,13 @@ and the email's text. It is your processor.
 | Data | Kept |
 |---|---|
 | An account and everything about it | Until it is deleted, then 30 days (`DELETION_GRACE_PERIOD`) before it is erased |
-| A sign-up waiting for its email confirmation | 48 hours, then removed with its username |
-| Sessions (with IP address and browser) | Until they end (at most 30 days, `SESSION_MAX_LIFETIME`; 7 days idle, `SESSION_IDLE_TIMEOUT`), then 30 more days |
+| A sign-up waiting for its email confirmation | 48 hours, then removed with its username; its audit entries lose their IP address and email address |
+| Sessions (with IP address and browser) | Until they end (at most 30 days, `SESSION_MAX_LIFETIME`; 7 days idle, `SESSION_IDLE_TIMEOUT`), then 30 more days; a session that ends by going idle counts from its last activity |
 | Revoked refresh tokens | 7 days |
 | Replaced refresh tokens (apps without a secret) | 1 day |
 | Expired one-time links and codes | 1 to 7 days |
 | Decided requests to join a group | 30 days |
-| Notifications waiting for a daily summary | Until the summary goes out (about a day), or the kind is no longer summarised |
+| Notifications waiting for a daily summary | Until the summary goes out (about a day), or the kind is no longer summarised; those about an account (a request to join) go when that account is deleted |
 | Rate-limit counters | 2 days |
 | Browsers an account signed in from | A year after their last sign-in; not in backups |
 | Audit log | 6 months (`AUDIT_RETENTION`, at least 1 day) |

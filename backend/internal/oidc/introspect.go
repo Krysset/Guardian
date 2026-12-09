@@ -26,7 +26,11 @@ func introspectEndpoint(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, r, http.StatusBadRequest, "invalid_request", "Malformed request body")
 		return
 	}
-	app, ok, _, _ := authenticateClient(r)
+	app, ok, _, _, err := authenticateClient(r)
+	if err != nil {
+		oauthFailed(w, r, err)
+		return
+	}
 	if !ok || app.ClientType != "confidential" {
 		oauthError(w, r, http.StatusUnauthorized, "invalid_client", "Only apps with a secret may introspect tokens")
 		return

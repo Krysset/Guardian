@@ -57,6 +57,10 @@ func requireMachineToken(next http.Handler) http.Handler {
 			return
 		}
 		app, err := db.GetAppByClientID(clientID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			httpx.Fail(w, r, fault.Internal.From(err)) // Guardian's failure: the token may be fine
+			return
+		}
 		if err != nil || !app.Enabled || !app.MachineAPI {
 			unauthorized()
 			return

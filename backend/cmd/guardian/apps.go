@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"guardian/internal/api"
@@ -88,6 +89,14 @@ func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string
 			if app, found, err := appNamed(name.Name); err != nil {
 				return c.fail(err)
 			} else if found {
+				// The secret is shown only when the app is made: without the file it wrote then, whatever
+				// runs with these credentials cannot start, and saying "nothing changed" would hide that.
+				if credentials != "" {
+					if _, err := os.Stat(credentials); err != nil {
+						return c.fail(fmt.Errorf("the app %q exists, but its credentials file %s does not (%v): rotate its secret in the "+
+							"management UI and write the file by hand, or delete the app so the next run makes it again", app.Name, credentials, err))
+					}
+				}
 				fmt.Fprintf(c.stderr, "The app %q exists already (client id %s); nothing changed.\n", app.Name, app.ClientID)
 				return 0
 			}
@@ -119,7 +128,7 @@ func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string
 		if secret != "" {
 			content += "CLIENT_SECRET=" + secret + "\n"
 		}
-		if err := os.WriteFile(credentials, []byte(content), 0o600); err != nil {
+		if err := writePrivate(credentials, []byte(content)); err != nil {
 			return c.fail(fmt.Errorf("the app was created, but its credentials could not be written: %w", err))
 		}
 		fmt.Fprintf(c.stderr, "Created the app %q; its client id and secret are in %s.\n", app.Name, credentials)
@@ -146,4 +155,27 @@ func appNamed(name string) (db.App, bool, error) {
 		}
 	}
 	return db.App{}, false, nil
+}
+
+// writePrivate writes a file only its owner may read: through a new file in the same directory (made 0600,
+// whatever the umask) renamed over the target, so an existing file's wider mode is never kept and nobody
+// can read a half-written one.
+func writePrivate(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".guardian-credentials-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // after a rename, there is nothing left to remove
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

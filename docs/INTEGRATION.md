@@ -76,7 +76,8 @@ Use your OIDC library with:
 
 - discovery URL `https://<guardian>/.well-known/openid-configuration`;
 - the authorization code flow with PKCE (required by default; a Guardian administrator can turn it off for an
-  app with a secret whose library cannot send it, which then relies on the `nonce`: send one);
+  app with a secret whose library cannot send it; a sign-in without PKCE must then send a `nonce`, or it is
+  refused);
 - scopes `openid profile email groups`.
 
 The token response holds:
@@ -87,7 +88,9 @@ The token response holds:
 | `access_token` | A signed JWT (`typ: at+jwt`, RFC 9068) with `sub`, `aud`, `client_id`, `scope`, `sid`, `amr`, `acr` and `groups`. No profile data. Send it to your own APIs. | `access_token_ttl_seconds` |
 | `refresh_token` | Gets new tokens. With a client secret it stays the same until the user's Guardian session ends; without one it is replaced at every refresh (section 4). | the session |
 
-An app with a server keeps tokens on its server, never in the browser.
+An app with a server keeps tokens on its server, never in the browser. Give the app a host of its own
+(`billing.example.com`), never Guardian's host on another port or path: browsers share cookies between ports
+of one host, so Guardian's session cookie would reach the app, and the two would count as the same site.
 
 ### A fresh sign-in
 
@@ -123,7 +126,9 @@ With `response_mode=form_post`, Guardian answers with a page that posts `code`, 
 browser's history, `Referer` headers and your access logs. Your callback must accept a POST. The post comes
 from Guardian's origin, so a session cookie of yours with `SameSite=Lax` or `Strict` is not sent with it:
 keep the sign-in state (`state`, the PKCE verifier) in a cookie with `SameSite=None; Secure`, or check it
-after the callback redirects within your own site. Other response modes are refused.
+after the callback redirects within your own site. The redirect URI must be an `https://` (or `http://`)
+address: a native app's own scheme cannot receive a POST, so `form_post` is refused for it. Other response
+modes are refused.
 
 ### Two-factor for one sign-in
 
@@ -135,7 +140,10 @@ require it only sometimes, for example before deleting something, send the user 
   straight back. If not, Guardian asks for it first, or has them set it up.
 - The tokens carry `acr`: `mfa` when the session passed two-factor, `password` when it did not. **Check
   `acr` in the ID token** rather than trusting that the redirect happened.
-- Add `max_age=0` to also make them type their password again ("confirm it's you, right now").
+- Add `max_age=0` to also make them type their password again ("confirm it's you, right now"), then check
+  that `auth_time` in the ID token is no older than when you sent them (allow a few seconds of clock skew).
+  Without that check, an old two-factor session counts as "now". The sample app does both
+  (`backend/sampleapp/flows.go`, deleting all notes).
 - With `prompt=none`, a session without two-factor gets `interaction_required` back.
 
 Other `acr_values` are accepted and ignored. The supported values are in discovery
@@ -331,16 +339,19 @@ Every error from `/api/v1` has the same body:
   `server_error`. The OIDC endpoints' errors (`/token`, `/revoke`, `/introspect`) carry it too, and a
   `server_error`'s `error_description` names it.
 
-**Tracing across your app and Guardian.** Send a W3C `traceparent` header and Guardian uses its trace id
-for the request instead of making one, so its log lines join your trace. Back-channel logouts arrive with a
+**Tracing across your app and Guardian.** Send a W3C `traceparent` header and Guardian records its trace id
+beside its own: every request gets a trace id of Guardian's (the `trace_id` above, which is what to quote),
+and its log lines also carry yours as `caller_trace_id`, so either finds them. Guardian keeps its own because
+anyone can send a `traceparent`, and a chosen id must not mix someone's requests into another's trace. Back-channel logouts arrive with a
 `traceparent` that continues the trace of the request that ended the session (a sign-out, a removal from a
 group): log it, and both sides of a logout can be found together. The sample app does both
 (`backend/sampleapp`).
 
 **A broken sign-in link.** When `/authorize` cannot send the browser back to your app (an unknown
 `client_id`, a `redirect_uri` that is not registered), Guardian shows its "The sign-in link is broken" page.
-Its "Details for the app's developers" says exactly what was wrong; the reference finds the request in
-Guardian's logs.
+Its "Details for the app's developers" names the app and says what was wrong, without repeating the address
+that was sent (a broken link could otherwise put any text on Guardian's page); the reference finds the
+request, with that address, in Guardian's logs.
 
 ## What Guardian does not decide
 

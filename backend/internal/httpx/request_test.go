@@ -78,12 +78,12 @@ func TestClientIPBelievesOnlyTrustedProxies(t *testing.T) {
 
 func TestSafeReturnToOnlyAllowsAuthorizeAndTheManagementUI(t *testing.T) {
 	ok := []string{"/authorize?client_id=x", "/authorize?redirect_uri=//evil.example",
-		"/account", "/account/security", "/admin", "/admin/accounts?q=link&page=2", "/account?x=//y"}
+		"/account", "/account/security", "/admin", "/admin/accounts?q=link&page=2", "/account?x=//y", "/admin/accounts?q=a%40b"}
 	bad := []string{
 		"", "/", "/login", "/authorize", "/authorizeevil?x=1", "//evil.example", "https://evil.example/authorize?x=1",
 		"\\\\evil.example", "/\\evil.example", "javascript:alert(1)", " /authorize?x=1",
 		"/accounts", "/administrator", "/account//evil.example", "/admin/..//x", "/account/\\evil", "/account/\x00",
-		"/account/ä", "/account#x", "/admin/../login",
+		"/account/ä", "/account#x", "/admin/../login", "/admin/%2e%2e/login", "/account/%2E%2E/%2E%2E/api/v1/me",
 	}
 	for _, p := range ok {
 		if SafeReturnTo(p) != p {

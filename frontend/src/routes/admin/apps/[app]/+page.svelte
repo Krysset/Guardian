@@ -215,7 +215,7 @@
 <form class="card" onsubmit={saveAccess} novalidate>
 	<h2 class="sec-h">Access</h2>
 	<p class="hint intro">Who may sign in to {name}, and which groups it is told about.</p>
-	<AccessFields bind:rule={access.rule} bind:groupIds={access.groupIds} groups={data.groups} appId={app.id} appName={name} linked={app.linked_groups} ownOnly={!isAdmin} />
+	<AccessFields bind:rule={access.rule} bind:groupIds={access.groupIds} groups={data.groups} appId={app.id} appName={name} linked={app.linked_groups} ownOnly={!isAdmin} lockedLinks={!isAdmin && app.member_details} />
 	{#if confidential && isAdmin}
 		<label class="switch">
 			<span><strong>Machine API</strong><span class="hint block">{name} may read its linked groups and their members with its own credentials.</span></span>

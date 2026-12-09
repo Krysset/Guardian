@@ -81,7 +81,7 @@ or when a test names an id that is not a requirement, and generates this table. 
 |---|---|---|
 | V1 | done | `TestE2ESignInWithEmailAddress`, `TestE2ESignInsPerAccountAreLimited`, `TestE2ESingleSignOnAndLogoutEverywhere`, `TestLoginPageStructure` |
 | V2 | done | `TestClientIPBelievesOnlyTrustedProxies`, `TestE2EAbuseProtection`, `TestE2EAnswersAndCountersKeepPersonalDataIn`, `TestE2EGuessingFromManyAddressesMakesTheAccountAskForAPuzzle`, `TestE2EIPv6AddressesCountPerBlock`, `TestE2ELoginThrottlingAndNoUserEnumeration`, `TestE2ERefusedSignInsAreCheapAndTellNothing`, `TestLimitAddressGroupsIPv6PerBlock`, `TestLoginAttemptsAreCountedTogether` |
-| V3 | done | `TestCommonPasswordsAreRecognised`, `TestE2EAbuseProtection`, `TestE2EAnAddressGetsFewConfirmationEmails`, `TestE2ECommonPasswordsAreRefused`, `TestE2EEmailOffAndEmailRequired`, `TestE2ESignUpEndsTheBrowsersOldSession`, `TestE2ESignUpIsOpenButRateLimited`, `TestE2ESignUpPageCreatesAnAccountAndSignsItIn`, `TestE2ESignUpValidation`, `TestE2ESignUpWithAnEmailWaitsForItsConfirmation`, `TestSignupPageStructure` |
+| V3 | done | `TestCommonPasswordsAreRecognised`, `TestE2EAbuseProtection`, `TestE2EAnAddressGetsFewConfirmationEmails`, `TestE2ECommonPasswordsAreRefused`, `TestE2EEmailOffAndEmailRequired`, `TestE2ESignUpEndsTheBrowsersOldSession`, `TestE2ESignUpIsOpenButRateLimited`, `TestE2ESignUpPageCreatesAnAccountAndSignsItIn`, `TestE2ESignUpValidation`, `TestE2ESignUpWithAnEmailWaitsForItsConfirmation`, `TestPurgedSignUpsLeaveNoPersonalDataInTheAuditLog`, `TestSignupPageStructure` |
 | V4 | done | `TestE2EAuthorizeRequestValidation`, `TestE2EBodiesAreLimited`, `TestE2ECSRFProtections`, `TestE2EEveryFormRefusesAPostWithoutItsToken`, `TestE2EPagesRoutingAndStaticFiles`, `TestErrorPagesNeverShowDetails` |
 | V5 | done | `TestE2EAResetFormWithoutALiveLinkHashesNothing`, `TestE2EAResetLinkGivesAPasskeyBack`, `TestE2EPasswordResetByEmail`, `TestE2EPasswordResetIsLimitedPerNetwork`, `TestE2EResetLinksAndTheLastFactor`, `TestE2EResetLinksEndWhenTheAccountChanges` |
 | V6 | done | `TestE2EAConfirmationLinkOpenedElsewhereDoesNotSignIn`, `TestE2ESignUpWithAnEmailWaitsForItsConfirmation`, `TestE2ETheFirstAccountToConfirmAnAddressGetsIt` |
@@ -113,12 +113,12 @@ or when a test names an id that is not a requirement, and generates this table. 
 | U23 | done | `TestE2EASignInFromANewBrowserIsEmailed` |
 | O1 | done | `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
 | O2 | done | `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestExpiredMembershipsDoNotCount` |
-| O3 | done | `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EJoinRequestsDoNotSkipARecentSignIn`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestEveryRouteHasItsPermissionCheck` |
+| O3 | done | `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EJoinRequestsDoNotSkipARecentSignIn`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestE2EOwnersCannotTestAddressesWithoutLimit`, `TestEveryRouteHasItsPermissionCheck` |
 | O4 | done | `TestE2EAdministratorsAndOwnersMustUseTwoFactor` |
 | O5 | done | `TestE2EMyGroupsAndAddingMembersByLogin` |
 | A15 | done | `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppRegistrationAPI`, `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt` |
 | A17 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppLogosAreHostedByGuardian`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EScopesAndAppActivity`, `TestUploadsAreReencoded` |
-| A18 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers` |
+| A18 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestE2EOnlyAdministratorsLinkGroupsToAnAppWithMemberDetails` |
 | A19 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn` |
 | A20 | done | `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EDisablingAnAppStopsItsRefreshesAndLogins` |
 | A21 | done | `TestE2EAppRegistrationAPI`, `TestE2EDiscoveryAndJWKS` |
@@ -130,14 +130,14 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A4 | done | `TestAccountUpdatesChangeOnlyWhatIsGiven`, `TestE2EAdminsListCreateAndEditAccounts`, `TestE2EProfilePicturesAreHostedByGuardian` |
 | A5 | done | `TestDisablingAnAccountEndsItsSessionsAndSparesTheLastAdmin`, `TestE2EDisablingAnAccountLocksItOutAndEnablingLetsItBackIn`, `TestE2ETheLastAdministratorIsProtected` |
 | A6 | done | `TestE2EAnAdminSetPasswordEndsSessionsAndMustBeChanged`, `TestE2EResetLinksEndWhenTheAccountChanges`, `TestE2ETemporaryPasswordMustBeReplacedBeforeSignIn`, `TestE2ETemporaryPasswordsBlockTheAPI` |
-| A7 | done | `TestDeletedAccountsAreErasedAfterTheGracePeriod`, `TestE2EAdminActionsThatTakeOverAccountsNeedARecentSignIn`, `TestE2EAdminDeletionLocksTheUserOutImmediately`, `TestE2EErasingAnAccountNow`, `TestE2EProfilePicturesAreHostedByGuardian` |
+| A7 | done | `TestDeletedAccountsAreErasedAfterTheGracePeriod`, `TestDeletingAnAccountDropsNotificationsThatNameIt`, `TestE2EAdminActionsThatTakeOverAccountsNeedARecentSignIn`, `TestE2EAdminDeletionLocksTheUserOutImmediately`, `TestE2EErasingAnAccountNow`, `TestE2EProfilePicturesAreHostedByGuardian`, `TestEndedSessionsAreRemovedThirtyDaysLater` |
 | A8 | done | `TestE2EDeletingYourOwnAccountAndRestoringIt`, `TestE2EOwnersAndAdminsAreAskedFirst` |
 | A9 | done | `TestE2EAdministratorsResetTwoFactor`, `TestE2EAnAccountCanSignInWithPasskeysOnly`, `TestE2EResetLinksEndWhenTheAccountChanges` |
 | A10 | done | `TestE2EAdminAccountsPagesFiltersAndActivity` |
 | A11 | done | `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt`, `TestE2EGroupAndAppAPIsAreForAdministrators` |
 | A12 | done | `TestBuiltInGroupsAreProtected`, `TestDeletingAGroupRemovesItsMembershipsAndAppLinks`, `TestE2EGroupAndAppAPIsAreForAdministrators`, `TestE2EGroupsEveryoneJoinsCannotHoldRights`, `TestEveryRouteHasItsPermissionCheck`, `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups` |
 | A13 | done | `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EGroupAndAppAPIsAreForAdministrators`, `TestExpiredMembershipsDoNotCount` |
-| A14 | done | `TestE2EGroupsEveryoneJoinsCannotHoldRights`, `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
+| A14 | done | `TestE2EAnOwnerGroupAtCreationNeedsAConfirmation`, `TestE2EGroupsEveryoneJoinsCannotHoldRights`, `TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
 | A26 | done | `TestE2EHiddenGroups`, `TestE2EJoinRequestsDoNotSkipARecentSignIn` |
 | A27 | done | `TestAuditEntriesAndOrphanedSingleAppGroupsGoAfterRetention`, `TestE2ESingleAppGroupsThroughTheAPI`, `TestSingleAppGroupsAreBoundToOneAppForGood` |
 | A29 | done | `TestE2ECopyingAGroup` |
@@ -151,14 +151,14 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A23 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone`, `TestE2ETheLastAdministratorIsProtected` |
 | A28 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone` |
 | P1 | done | `TestMigrateSurvivesConcurrentStartups`, `TestMigrationsAreRecordedAndRunOnce` |
-| P2 | done | `TestARestoreRefusesABackupNotSignedByTheKeyring`, `TestBackupCommandLine`, `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupToAPostQuantumKey`, `TestBackupToAnS3Store`, `TestBackupWithoutAuditLogAndDryRun`, `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestRestoreAppliesANewerDeletionLog` |
-| P3 | done | `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn`, `TestKeyringRotationReencryptsEverything`, `TestKeysCommandLine`, `TestKeysFollowARotation`, `TestPostQuantumKeyExchange`, `TestPostQuantumTLSSetting`, `TestSigningKeysMoveThroughTheirStages` |
+| P2 | done | `TestARestoreRefusesABackupNotSignedByTheKeyring`, `TestBackupCommandLine`, `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupToAPostQuantumKey`, `TestBackupToAnS3Store`, `TestBackupWithoutAuditLogAndDryRun`, `TestDeletionLogsMustBeSigned`, `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestRenamedBackupsAreNotTheNewest`, `TestRestoreAppliesANewerDeletionLog`, `TestRestoreKeepsAnAdministrator`, `TestSplitDeletionsSeparatesTheLogFromTheBackup` |
+| P3 | done | `TestCommandsCheckTheKeyringFirst`, `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn`, `TestKeyringRotationReencryptsEverything`, `TestKeysCommandLine`, `TestKeysFollowARotation`, `TestPostQuantumKeyExchange`, `TestPostQuantumTLSSetting`, `TestSigningKeysMoveThroughTheirStages` |
 | P4 | done | `TestKeysCommandLine`, `TestResettingEveryAuthenticatorAppKeepsSecurityKeys` |
 | P5 | done | `TestE2EAnAccountCanSignInWithPasskeysOnly`, `TestE2EFirstAdminPasswordFollowsTheRule`, `TestSeededAdminHasNoPasswordUntilBootstrapped` |
-| P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestEmailsAreCountedByStatusAndTraced`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessFollowsTheDatabaseAndShutdown` |
+| P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestEmailsAreCountedByStatusAndTraced`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessDoesNotFloodTheLog`, `TestReadinessFollowsTheDatabaseAndShutdown` |
 | P7 | done | `TestTheRunbookRecoversALockedOutAdministrator` |
 | P8 | done | `TestAppsCommandLine`, `TestAppsCreateRegistersTheAppWithItsGroups` |
-| P9 | done | `TestBackchannelLogoutCarriesTheTrace`, `TestCatalogue`, `TestE2EErrorsCarryTheRequestsTraceID`, `TestEmailsAreCountedByStatusAndTraced`, `TestEveryRequestHasATraceID`, `TestPanicsAreServerErrors`, `TestProblems`, `TestServerErrorsAreLoggedWithTheirTraceID` |
+| P9 | done | `TestBackchannelLogoutCarriesTheTrace`, `TestCatalogue`, `TestE2EADatabaseFailureIsNotTheAppsFault`, `TestE2EErrorsCarryTheRequestsTraceID`, `TestEmailsAreCountedByStatusAndTraced`, `TestEveryRequestHasATraceID`, `TestLogHandlerAddsTheTrace`, `TestPanicsAfterTheAnswerStartedCutTheConnection`, `TestPanicsAreServerErrors`, `TestProblems`, `TestReadinessDoesNotFloodTheLog`, `TestServerErrorsAreLoggedWithTheirTraceID`, `TestTraceparent` |
 | M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAnAlteredLogoutHintSendsNobodyAnywhere`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
 | M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIKeepsToConsent`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
 | M3 | done | `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EALateCopyOfARotatedTokenStillEndsTheSignIn`, `TestE2ERotatingRefreshTokens`, `TestRotatingRefreshTokensAreOneRowPerSignIn` |
@@ -166,9 +166,9 @@ or when a test names an id that is not a requirement, and generates this table. 
 | M5 | done | `TestE2EAppsWithoutASecretRevokeTheirOwnTokens` |
 | M6 | done | `TestCORSOriginsComeFromRedirectURIs`, `TestE2EBrowserAppsCallGuardianDirectly`, `TestPublicEndpointsAnswerPreflights` |
 | M7 | done | `TestBackchannelLogoutCarriesTheTrace`, `TestBackchannelLogoutDoesNotFollowRedirects`, `TestBackchannelLogoutIsRetriedThenGivenUp`, `TestE2EBackChannelLogoutReachesEveryAddress`, `TestE2ESampleAppTakesBackchannelLogouts` |
-| M8 | done | `TestE2EFormPostResponseMode` |
+| M8 | done | `TestE2EFormPostNeedsAWebRedirectURI`, `TestE2EFormPostResponseMode` |
 | M9 | done | `TestE2EIntrospection` |
-| M10 | done | `TestE2EAnAppWithASecretMayGoWithoutPKCE` |
+| M10 | done | `TestE2EASignInWithoutPKCENeedsANonce`, `TestE2EAnAppWithASecretMayGoWithoutPKCE` |
 | M11 | done | `TestE2ELoginHint` |
 | M12 | done | `TestE2EPromptCreate` |
 | M13 | done | `TestE2ESampleAppAPIChecksAccessTokens`, `TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything`, `TestE2ESampleAppRefreshes`, `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESampleAppSignsOutThroughGuardian`, `TestE2ESampleAppTakesBackchannelLogouts`, `TestTheSampleAppImportsNothingOfGuardians` |
@@ -230,6 +230,12 @@ What holds across requirements: security properties, behaviour under concurrency
 | Two-factor: no session before the code; codes and recovery codes work once; setup saves nothing until one recovery code is typed back; administrators, group owners and apps that require it get the setup or a step-up; attempts are limited; the admin reset ends sessions and emails the reason | `TestE2ETwoFactorThroughTheAPIAndAtSignIn`, `TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled`, `TestE2EAdministratorsAndOwnersMustUseTwoFactor`, `TestE2EAppsThatRequireTwoFactor`, `TestE2EAdministratorsResetTwoFactor`, `TestTOTPMatchesTheRFC` |
 | Protected changes need a sign-in or re-authentication within 5 minutes, per session; wrong passwords are limited | `TestE2EProtectedChangesNeedARecentSignIn`, `TestE2EReauthIsLimited` |
 | A backup restores exactly into a new installation, and never over one in use | `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupWithoutAuditLogAndDryRun`, `TestEveryTableIsBackedUpOrLeftOutOnPurpose`, `TestFormatDetectsDamage`, `TestBackupCommandLine` |
+| Deletion logs are signed and checked; a renamed old backup or log cannot pass for the newest; a restore never leaves no administrator | `TestDeletionLogsMustBeSigned`, `TestRenamedBackupsAreNotTheNewest`, `TestRestoreKeepsAnAdministrator`, `TestSplitDeletions*` |
+| Every delegated route (a real group, app and request) refuses a user who manages none of them before it reads the body | `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt` |
+| A database failure is a server error, never blamed on the app or the person (`invalid_client`, not found) | `TestE2EADatabaseFailureIsNotTheAppsFault` |
+| An error code has one status, so a client may branch on the code alone | `TestCatalogue` |
+| A panic after the answer started cuts the connection instead of appending an error to it | `TestPanicsAfterTheAnswerStartedCutTheConnection` |
+| Retention: purged sign-ups leave no personal data in the audit log, idle sessions go 30 days after their last activity, notifications go with the account they name | `TestPurgedSignUpsLeaveNoPersonalDataInTheAuditLog`, `TestEndedSessionsAreRemovedThirtyDaysLater`, `TestDeletingAnAccountDropsNotificationsThatNameIt` |
 | Metrics available for the Prometheus scrape | `TestE2EInternalListenerProbesAndMetrics`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus` |
 
 ## Not covered (yet)
@@ -238,7 +244,8 @@ What holds across requirements: security properties, behaviour under concurrency
   run goes through TLS with the suite's own browser, without checking the cookies themselves). The sign-in pages'
   JavaScript (password show buttons, vertical centring) and their look are checked by hand.
 * `TRUSTED_PROXY_HOPS` and `TRUSTED_PROXY_CIDRS` end to end (only the IP function is unit tested).
-* Graceful SIGTERM shutdown, `/readyz` failing when the database is down, connection-pool limits.
+* Graceful SIGTERM shutdown and connection-pool limits (`/readyz` is unit tested against a database that
+  goes away).
 * Kubernetes manifests and the NetworkPolicy: only in CI (the chart workflow's `install` job on kind), not in
   `go test`.
 * Load and latency: use `guardian_http_request_duration_seconds{route="/token"}` and `guardian_tokens_issued_total` from a staging deployment.

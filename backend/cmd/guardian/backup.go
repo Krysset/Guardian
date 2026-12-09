@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"guardian/internal/auth"
 	"guardian/internal/backup"
 	"guardian/internal/config"
 	"guardian/internal/s3"
@@ -47,12 +48,15 @@ type backupFlags struct {
 	unsigned                    bool
 	recipientsFile, out, outDir string
 	identityFile, deletionsFile string
-	recipients                  listFlag
-	keep                        int
-	s3, fromS3                  string    // --s3 (as "on"), --from-s3 NAME
-	identities                  io.Reader // read from identityFile
-	in                          io.Reader // the file named on the command line, or stdin
-	fileNamed                   bool      // a file other than - was named
+	// The times in the names of a backup and a deletion log chosen as the newest (--from-s3 latest,
+	// --apply-deletions s3): their signed times must not be older.
+	namedAt, deletionsNamedAt time.Time
+	recipients                listFlag
+	keep                      int
+	s3, fromS3                string    // --s3 (as "on"), --from-s3 NAME
+	identities                io.Reader // read from identityFile
+	in                        io.Reader // the file named on the command line, or stdin
+	fileNamed                 bool      // a file other than - was named
 }
 
 // runBackupCommand runs `guardian backup ...` or `guardian restore ...` and returns the exit code.
@@ -202,7 +206,7 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 	opt := backup.Options{Issuer: cfg.IssuerURL, Keyring: ring, Execute: f.execute, Reason: f.reason}
 	switch command {
 	case "deletions export":
-		return exportDeletions(c, conn, f.out, stdout)
+		return exportDeletions(c, conn, ring, f.out, stdout)
 	case "restore":
 		if store != nil {
 			return restoreFromS3(c, conn, opt, f, store)
@@ -216,12 +220,12 @@ func runBackupCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 }
 
 // exportDeletions writes the deletion log to path, or stdout (deletions export).
-func exportDeletions(c cli, conn *sql.DB, path string, stdout io.Writer) int {
+func exportDeletions(c cli, conn *sql.DB, ring *auth.Keyring, path string, stdout io.Writer) int {
 	w, finish, err := output(path, stdout)
 	if err != nil {
 		return c.fail(err)
 	}
-	n, err := backup.ExportDeletions(context.Background(), conn, w)
+	n, err := backup.ExportDeletions(context.Background(), conn, ring, w)
 	if err := finish(err); err != nil {
 		return c.fail(err)
 	}
@@ -232,29 +236,41 @@ func exportDeletions(c cli, conn *sql.DB, path string, stdout io.Writer) int {
 // restore restores a backup, with the deletion log applied after it when one is given.
 func restore(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdin io.Reader) int {
 	var deletions []db.Deletion
+	// The log is signed like the backup; --allow-unsigned takes both unsigned (and the audit entry says so).
+	ring := opt.Keyring
+	if f.unsigned {
+		ring = nil
+	}
 	in := f.in
 	if f.deletionsFile == "-" {
 		// The log, then the backup, both on stdin.
 		if f.fileNamed {
 			return c.usage("--apply-deletions - reads the deletion log from stdin, so the backup must follow it there too (-)")
 		}
-		var err error
-		if deletions, in, err = backup.SplitDeletions(stdin); err != nil {
+		log, rest, err := backup.SplitDeletions(stdin, ring)
+		if err != nil {
 			return c.fail(err)
 		}
+		deletions, in = log.Entries, rest
 	} else if f.deletionsFile != "" {
 		file, err := os.Open(f.deletionsFile)
 		if err != nil {
 			return c.fail(err)
 		}
-		deletions, err = backup.ReadDeletions(file)
+		log, err := backup.ReadDeletions(file, ring)
 		file.Close()
 		if err != nil {
 			return c.fail(err)
 		}
+		if backup.OlderThanItsName(log.WrittenAt, f.deletionsNamedAt) {
+			return c.fail(fmt.Errorf("the deletion log was written %s, but its name says %s: it was renamed, so it is not the newest",
+				log.WrittenAt.Format(time.RFC3339), f.deletionsNamedAt.Format(time.RFC3339)))
+		}
+		deletions = log.Entries
 	}
 	err := backup.Restore(context.Background(), conn, backup.RestoreOptions{
 		Options: opt, Confirm: f.confirm, Identities: f.identities, AllowOtherIssuer: f.otherIssuer, AllowUnsigned: f.unsigned, Deletions: deletions,
+		NamedAt: f.namedAt,
 	}, in, c.stderr)
 	if err != nil {
 		return c.fail(err)
@@ -297,7 +313,7 @@ func runBackup(c cli, conn *sql.DB, opt backup.Options, f backupFlags, stdout io
 	if err != nil {
 		return c.fail(err)
 	}
-	n, err := backup.ExportDeletions(ctx, conn, dw)
+	n, err := backup.ExportDeletions(ctx, conn, opt.Keyring, dw)
 	if err := finishDeletions(err); err != nil {
 		return c.fail(err)
 	}

@@ -37,7 +37,7 @@ func setUpTOTPByAPI(t *testing.T, br *browser) (secret string, codes []string, u
 	if !strings.HasPrefix(str(view["qr_code"]), "data:image/png;base64,") || !strings.HasPrefix(str(view["otpauth_uri"]), "otpauth://totp/") {
 		t.Errorf("setup view = %v", view)
 	}
-	if m := br.call("POST", "/api/v1/me/mfa/totp/confirm", map[string]any{"setup_token": view["setup_token"], "code": "000000"}, 400); m["error"] != "wrong_code" {
+	if m := br.call("POST", "/api/v1/me/mfa/totp/confirm", map[string]any{"setup_token": view["setup_token"], "code": "000000"}, 400); m["error"] != "wrong_setup_code" {
 		t.Errorf("wrong first code: %v", m)
 	}
 	used = codeAt(t, secret, 0)
@@ -48,7 +48,7 @@ func setUpTOTPByAPI(t *testing.T, br *browser) (secret string, codes []string, u
 	if len(codes) != 10 {
 		t.Fatalf("%d recovery codes", len(codes))
 	}
-	if m := br.call("POST", "/api/v1/me/mfa/finish", map[string]any{"setup_token": conf["setup_token"], "recovery_code": "abcd-efgh"}, 400); m["error"] != "wrong_code" {
+	if m := br.call("POST", "/api/v1/me/mfa/finish", map[string]any{"setup_token": conf["setup_token"], "recovery_code": "abcd-efgh"}, 400); m["error"] != "wrong_setup_code" {
 		t.Errorf("a code that was not shown: %v", m)
 	}
 	// The token of the first step cannot finish.
@@ -270,7 +270,7 @@ func TestE2EAdministratorsAndOwnersMustUseTwoFactor(t *testing.T) {
 		t.Errorf("after the setup: %q", loc)
 	}
 	br.call("GET", "/api/v1/apps", nil, 200)
-	if m := br.call("DELETE", "/api/v1/me/mfa/totp", nil, http.StatusConflict); m["error"] != "mfa_required" {
+	if m := br.call("DELETE", "/api/v1/me/mfa/totp", nil, http.StatusConflict); m["error"] != "last_factor" {
 		t.Errorf("an administrator removing two-factor: %v", m)
 	}
 

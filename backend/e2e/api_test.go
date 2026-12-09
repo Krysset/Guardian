@@ -1104,14 +1104,32 @@ func TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers(t *testing.T) {
 func TestE2EEveryAPIRouteRefusesWhoMayNotUseIt(t *testing.T) {
 	newTestEnv(t)
 	testutil.CreateAccount(t, "plain")
+	someone := testutil.CreateAccount(t, "someone")
+	// Real ids, so a delegated route gets as far as its permission check (an unknown id stops at 404 before
+	// it): a group, an app, a request to join the group and another account, none of them the user's.
+	group := testutil.Group(t, "staff", "")
+	testutil.Exec(t, `UPDATE user_group SET requestable = true WHERE id = $1`, group)
+	app, _ := testutil.CreateApp(t, "billing", testutil.AppOptions{})
+	var request string
+	if err := db.GetDatabaseConnection().QueryRow(`INSERT INTO group_request (group_id, account_id) VALUES ($1, $2) RETURNING id`,
+		group, someone.ID).Scan(&request); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{"group": group, "app": app.ID, "request": request, "account": someone.ID}
 	anon := newBrowser(t)
 	user := newBrowser(t)
 	user.mustLogin("plain")
 	admin := map[string]bool{}
 	var routes [][2]string
+	param := regexp.MustCompile(`\{([^}]+)\}`)
 	chi.Walk(api.Router().(chi.Routes), func(method, route string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
 		route = strings.TrimSuffix(strings.ReplaceAll(route, "/*/", "/"), "/")
-		path := regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(route, "00000000-0000-4000-8000-000000000000")
+		path := param.ReplaceAllStringFunc(route, func(m string) string {
+			if id, ok := ids[strings.Trim(m, "{}")]; ok {
+				return id
+			}
+			return "00000000-0000-4000-8000-000000000000"
+		})
 		routes = append(routes, [2]string{method, path})
 		p := reflect.ValueOf(httpx.AdminOnly).Pointer()
 		for _, mw := range mws {
@@ -1124,6 +1142,7 @@ func TestE2EEveryAPIRouteRefusesWhoMayNotUseIt(t *testing.T) {
 	if len(routes) < 40 || len(admin) < 15 {
 		t.Fatalf("walked %d routes, %d for administrators", len(routes), len(admin))
 	}
+	delegated := 0
 	for _, r := range routes {
 		method, path := r[0], r[1]
 		resp := anon.sendJSON(method, "/api/v1"+path, map[string]any{})
@@ -1131,12 +1150,30 @@ func TestE2EEveryAPIRouteRefusesWhoMayNotUseIt(t *testing.T) {
 			t.Errorf("%s %s without a session: %d, want 401", method, path, resp.StatusCode)
 		}
 		drain(resp)
-		if admin[method+" "+path] {
+		switch {
+		case admin[method+" "+path]:
 			resp := user.sendJSON(method, "/api/v1"+path, map[string]any{})
 			if resp.StatusCode != http.StatusForbidden {
 				t.Errorf("%s %s by a user who is not an administrator: %d, want 403", method, path, resp.StatusCode)
 			}
 			drain(resp)
+		case strings.HasPrefix(path, "/me") || strings.HasPrefix(path, "/apps/self") || path == "/scopes" ||
+			(method == "POST" && path == "/groups/"+group+"/requests"):
+			// The user's own, the machine API (its own token), a list anyone may read, and asking to join.
+		case strings.Contains(path, group) || strings.Contains(path, app.ID) || strings.Contains(path, request):
+			// A route for those who manage this group, app or request: the user manages none of them.
+			delegated++
+			resp := user.sendJSON(method, "/api/v1"+path, map[string]any{})
+			if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+				t.Errorf("%s %s by a user who manages nothing: %d, want 403 or 404", method, path, resp.StatusCode)
+			}
+			drain(resp)
 		}
+	}
+	if delegated < 10 {
+		t.Errorf("only %d routes were checked as delegated", delegated)
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM group_member WHERE group_id = $1`, group); n != 0 {
+		t.Errorf("the sweep changed the group: %d members", n)
 	}
 }

@@ -29,6 +29,7 @@ services:
       DB_USER: guardian
       DB_PASSWORD: guardian-dev
       DB_NAME: guardian
+      DB_SSLMODE: disable   # the compose network's own database; the default for another host is verify-full
       PUBLIC_ADDR: ":3001"
       INTERNAL_ADDR: ":3002"
       ISSUER_URL: http://localhost:3001

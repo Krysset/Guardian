@@ -86,10 +86,12 @@ func SetNotificationSettings(accountID string, settings map[string]Delivery, hou
 	return tx.Commit()
 }
 
-// QueueNotification keeps a notification for the account's next daily summary.
-func QueueNotification(accountID, kind, title, link string) error {
+// QueueNotification keeps a notification for the account's next daily summary. about is the account it
+// names ("" for none): it goes when that account is deleted or erased.
+func QueueNotification(accountID, about, kind, title, link string) error {
 	_, err := GetDatabaseConnection().Exec(
-		`INSERT INTO notification_pending (account_id, kind, title, link) VALUES ($1, $2, $3, $4)`, accountID, kind, title, link)
+		`INSERT INTO notification_pending (account_id, about, kind, title, link) VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5)`,
+		accountID, about, kind, title, link)
 	return err
 }
 

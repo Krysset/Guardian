@@ -321,7 +321,7 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n == 0 {
-		httpx.Fail(w, r, fault.NoTOTP)
+		httpx.Fail(w, r, fault.NoFactors)
 		return
 	}
 	notices, err := db.RevokeOtherSessions(acct.ID, "")

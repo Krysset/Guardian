@@ -207,7 +207,11 @@ func listMyGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 // addGroupMemberByLogin adds the account with this exact username or email address. Owners use it: they
-// never search accounts, so the only answers are "added" and "No user found".
+// never search accounts, so the only answers are "added" and "No account has that username or email
+// address". Misses are limited per owner (lookupMisses an hour), so it cannot be used to test addresses.
+// lookupMisses is how many logins that match no account an owner may try in an hour.
+const lookupMisses = 20
+
 func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 	group, via, ok := groupAccess(w, r)
 	if !ok {
@@ -233,8 +237,29 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 	if !rightsReauth(w, r, group) {
 		return
 	}
+	// Administrators see every account anyway; owners' misses count.
+	missKey := "owner-lookup:account:" + httpx.AccountID(r)
+	if via != "admin" {
+		if n, err := db.RateLimitCount(missKey, time.Hour); err != nil {
+			httpx.Fail(w, r, fault.Internal.From(err))
+			return
+		} else if n >= lookupMisses {
+			httpx.Fail(w, r, fault.TooManyLookups)
+			return
+		}
+	}
 	member, _, err := db.GetAccountForLogin(req.Login)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.Fail(w, r, fault.Internal.From(err))
+		return
+	}
 	if err != nil || member.Status != "active" {
+		if via != "admin" {
+			if _, err := db.RateLimitHit(missKey, time.Hour); err != nil {
+				httpx.Fail(w, r, fault.Internal.From(err))
+				return
+			}
+		}
 		httpx.Fail(w, r, fault.NoSuchLogin)
 		return
 	}
@@ -284,7 +309,7 @@ func askToJoinGroup(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, db.ErrAlreadyRequested):
 		httpx.Fail(w, r, fault.AlreadyRequested)
 	case errors.Is(err, web.ErrTooManyRequests):
-		httpx.Fail(w, r, fault.TooManyAttempts.With(err.Error()))
+		httpx.Fail(w, r, fault.TooManyRequests)
 	case err != nil:
 		accountFail(w, r, err)
 	default:

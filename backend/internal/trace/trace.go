@@ -15,6 +15,20 @@ import (
 
 type key struct{}
 
+// callerKey holds the trace id a request arrived with (its traceparent), logged beside Guardian's own.
+type callerKey struct{}
+
+// WithCaller records the trace id the request arrived with.
+func WithCaller(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, callerKey{}, id)
+}
+
+// Caller is the trace id the request arrived with, or "".
+func Caller(ctx context.Context) string {
+	id, _ := ctx.Value(callerKey{}).(string)
+	return id
+}
+
 // New is a random trace id.
 func New() string {
 	b := make([]byte, 16)
@@ -57,12 +71,16 @@ func Parent(ctx context.Context) string {
 }
 
 // LogHandler adds "trace_id" to every record logged with a context that has one (slog.InfoContext and the
-// like). main wraps the process's handler in it.
+// like), and "caller_trace_id" when the request arrived with a trace of its own. main wraps the process's
+// handler in it.
 type LogHandler struct{ slog.Handler }
 
 func (h LogHandler) Handle(ctx context.Context, rec slog.Record) error {
 	if id := ID(ctx); id != "" {
 		rec.AddAttrs(slog.String("trace_id", id))
+	}
+	if id := Caller(ctx); id != "" {
+		rec.AddAttrs(slog.String("caller_trace_id", id))
 	}
 	return h.Handler.Handle(ctx, rec)
 }

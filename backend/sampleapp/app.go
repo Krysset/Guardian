@@ -83,20 +83,20 @@ type session struct {
 	sid      string // the Guardian session, for back-channel logout
 	groups   []string
 
-	mu               sync.Mutex // one refresh at a time
-	idToken, access  string
-	refresh          string
-	expires          time.Time     // of the access token
-	lifetime         time.Duration // of an access token
-	mfaAt            time.Time     // when two-factor was last confirmed, for deleting every note
-	pendingDeleteAll bool          // asked to delete every note, waiting for two-factor
-	flash            string
+	mu              sync.Mutex // one refresh at a time
+	idToken, access string
+	refresh         string
+	expires         time.Time     // of the access token
+	lifetime        time.Duration // of an access token
+	mfaAt           time.Time     // when the person last signed in with two-factor (auth_time), for deleting every note
+	flash           string
 }
 
 // login is a sign-in under way: what the callback checks.
 type login struct {
 	state, nonce, verifier string
 	stepUp                 string // the session asking for two-factor, or ""
+	action                 string // what a step-up was started for (actionDeleteAll), or ""
 	created                time.Time
 }
 

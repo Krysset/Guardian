@@ -156,8 +156,9 @@ func (req *createAppRequest) prepare() *fault.Problem {
 	return nil
 }
 
-// add creates the prepared app, and its secret for an app with one ("" otherwise).
-func (req createAppRequest) add() (db.App, string, error) {
+// add creates the prepared app with its single-app groups, all or nothing, and returns its secret for an
+// app with one ("" otherwise).
+func (req createAppRequest) add(groups ...db.SingleAppGroup) (db.App, string, error) {
 	secret, secretHash := "", ""
 	if req.ClientType == "confidential" {
 		var err error
@@ -175,7 +176,7 @@ func (req createAppRequest) add() (db.App, string, error) {
 		GroupIDs: req.GroupIDs, RequireMFA: deref(req.RequireMFA), SigningAlg: deref(req.SigningAlg),
 		RequirePKCE:  req.RequirePKCE == nil || *req.RequirePKCE,
 		OwnerGroupID: deref(req.OwnerGroupID),
-	}, *req.Scopes, secretHash)
+	}, *req.Scopes, secretHash, groups...)
 	return app, secret, err
 }
 
@@ -194,12 +195,12 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	if !validAccessRule(req.AccessRule) || !allUUIDs(req.GroupIDs...) {
-		httpx.Fail(w, r, fault.Invalid.With("access_rule must be 'groups' or 'anyone'; group_ids must be group ids"))
-		return
-	}
 	app, via, ok := appAccess(w, r)
 	if !ok {
+		return
+	}
+	if !validAccessRule(req.AccessRule) || !allUUIDs(req.GroupIDs...) {
+		httpx.Fail(w, r, fault.Invalid.With("access_rule must be 'groups' or 'anyone'; group_ids must be group ids"))
 		return
 	}
 	id := app.ID
@@ -224,9 +225,16 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 	if turningOn && !httpx.RequireReauth(w, r) {
 		return
 	}
-	// An app's admins link and unlink only groups they own: a link tells the app who is in the group.
+	// An app's admins link and unlink only groups they own: a link tells the app who is in the group. When
+	// the app gets its members' details, a link tells it everyone's email and profile, so only Guardian
+	// administrators change its links (as only they turned the details on).
 	if via != "admin" {
-		for _, g := range changedGroups(app.GroupIDs, req.GroupIDs) {
+		changed := changedGroups(app.GroupIDs, req.GroupIDs)
+		if app.MemberDetails && len(changed) > 0 {
+			httpx.Fail(w, r, fault.MemberDetailsLinks)
+			return
+		}
+		for _, g := range changed {
 			_, owns, err := db.OwnsGroup(httpx.AccountID(r), g)
 			if err != nil {
 				httpx.Fail(w, r, fault.Internal.From(err).With("failed to update the app"))

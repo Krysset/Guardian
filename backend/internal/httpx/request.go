@@ -79,9 +79,11 @@ func SafeReturnTo(p string) string {
 		if !ok || (rest != "" && rest[0] != '/' && rest[0] != '?') {
 			continue
 		}
-		// The path stays on this origin: no "//", no backslashes, no "..", only printable ASCII.
+		// The path stays on this origin and in its area: no "//", no backslashes, no "..", no
+		// percent-encoding (%2e%2e is ".." to a browser; the areas' paths are ids and words), only
+		// printable ASCII.
 		path, _, _ := strings.Cut(rest, "?")
-		if strings.Contains(path, "//") || strings.Contains(path, "..") || strings.ContainsAny(p, "\\#") {
+		if strings.Contains(path, "//") || strings.Contains(path, "..") || strings.Contains(path, "%") || strings.ContainsAny(p, "\\#") {
 			return ""
 		}
 		for _, c := range p {

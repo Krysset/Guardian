@@ -5,6 +5,8 @@ package logout
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -160,15 +162,18 @@ func sendBackchannelLogout(j logoutJob) {
 	}
 	resp, err := client().Do(req)
 	if err == nil {
+		// Read (a little of) the body before closing, so the connection can be used again.
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			logoutsSent.WithLabelValues("sent").Inc()
 			return
 		}
+		err = fmt.Errorf("the app answered %s", resp.Status)
 	}
 	if j.attempt == len(logoutRetryDelays) {
 		logoutsSent.WithLabelValues("failed").Inc()
-		slog.WarnContext(ctx, "back-channel logout failed after retries", "uri", t.URI)
+		slog.WarnContext(ctx, "back-channel logout failed after retries", "uri", t.URI, "error", err)
 		return
 	}
 	j.attempt++

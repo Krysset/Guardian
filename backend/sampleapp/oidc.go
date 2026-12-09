@@ -50,19 +50,25 @@ type provider struct {
 
 func (p *provider) discovery(ctx context.Context) (*discovery, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.disc != nil {
-		return p.disc, nil
+	d := p.disc
+	p.mu.Unlock()
+	if d != nil {
+		return d, nil
 	}
-	var d discovery
-	if err := p.getJSON(ctx, strings.TrimSuffix(p.issuer, "/")+"/.well-known/openid-configuration", &d); err != nil {
+	// Fetched without the lock held, so a slow Guardian holds up only the requests that need discovery.
+	var fresh discovery
+	if err := p.getJSON(ctx, strings.TrimSuffix(p.issuer, "/")+"/.well-known/openid-configuration", &fresh); err != nil {
 		return nil, fmt.Errorf("discovery: %w", err)
 	}
 	// OIDC Discovery 1.0, section 4.3: the issuer in the document must be the one asked for.
-	if d.Issuer != p.issuer {
-		return nil, fmt.Errorf("discovery: issuer is %q, want %q", d.Issuer, p.issuer)
+	if fresh.Issuer != p.issuer {
+		return nil, fmt.Errorf("discovery: issuer is %q, want %q", fresh.Issuer, p.issuer)
 	}
-	p.disc = &d
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disc == nil {
+		p.disc = &fresh
+	}
 	return p.disc, nil
 }
 
@@ -83,31 +89,39 @@ func (p *provider) getJSON(ctx context.Context, u string, v any) error {
 }
 
 // key is the public key with this kid, reading the JWKS again (at most every 10 seconds) when it is unknown.
+// The JWKS is fetched without the lock held, so known keys keep working while it is read.
 func (p *provider) key(ctx context.Context, kid string) (any, error) {
 	d, err := p.discovery(ctx)
 	if err != nil {
 		return nil, err
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if k, ok := p.keys[kid]; ok {
+		p.mu.Unlock()
 		return k, nil
 	}
 	if p.keys != nil && p.now().Sub(p.keysFetch) < 10*time.Second {
+		p.mu.Unlock()
 		return nil, fmt.Errorf("unknown signing key %q", kid)
 	}
+	p.keysFetch = p.now() // one reader at a time; the others wait for its result or the next window
+	p.mu.Unlock()
+
 	var set struct {
 		Keys []jwk `json:"keys"`
 	}
 	if err := p.getJSON(ctx, d.JWKSURI, &set); err != nil {
 		return nil, fmt.Errorf("jwks: %w", err)
 	}
-	p.keys, p.keysFetch = map[string]any{}, p.now()
+	keys := map[string]any{}
 	for _, k := range set.Keys {
 		if pub, err := k.public(); err == nil && k.Use != "enc" {
-			p.keys[k.Kid] = pub
+			keys[k.Kid] = pub
 		}
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keys = keys
 	if k, ok := p.keys[kid]; ok {
 		return k, nil
 	}

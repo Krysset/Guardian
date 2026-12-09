@@ -1,8 +1,6 @@
 package httpx
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,11 +27,6 @@ func Fail(w http.ResponseWriter, r *http.Request, f fault.Failure) {
 		LogProblem(r, p, fault.Stack(1))
 	}
 	JSON(w, p.Status, Problem{Error: p.Code, Message: p.Message, Detail: p.Detail, TraceID: TraceID(r.Context())})
-}
-
-// Problemf is a shorthand: the reason with a formatted detail.
-func Problemf(reason fault.Reason, format string, args ...any) *fault.Problem {
-	return reason.With(fmt.Sprintf(format, args...))
 }
 
 // LogProblem writes the log line of a server error: the reason, the cause, the route and the stack, with
@@ -65,9 +58,12 @@ var PanicPage func(w http.ResponseWriter, r *http.Request, p *fault.Problem)
 
 // Recover turns a panic in a handler into a logged server error (with the panic's stack) and the usual
 // answer: the API's error body under /api/, the error page elsewhere. It replaces chi's Recoverer, which
-// answered with an empty page and printed its own unstructured trace.
+// answered with an empty page and printed its own unstructured trace. When the handler had started its
+// answer already, adding an error to it would make a broken answer look whole: the connection is cut
+// instead (http.ErrAbortHandler), so the client sees it fail.
 func Recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw := &startedWriter{ResponseWriter: w}
 		defer func() {
 			v := recover()
 			if v == nil {
@@ -82,8 +78,8 @@ func Recover(next http.Handler) http.Handler {
 			}
 			p := fault.Internal.From(fmt.Errorf("panic: %w", err))
 			LogProblem(r, p, fault.Stack(2))
-			if r.Header.Get("Connection") == "Upgrade" {
-				return
+			if sw.started {
+				panic(http.ErrAbortHandler)
 			}
 			if PanicPage != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
 				PanicPage(w, r, p)
@@ -91,9 +87,25 @@ func Recover(next http.Handler) http.Handler {
 			}
 			JSON(w, p.Status, Problem{Error: p.Code, Message: p.Message, TraceID: TraceID(r.Context())})
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(sw, r)
 	})
 }
 
-// IsCancelled reports whether an error only means the client went away: not worth a log line.
-func IsCancelled(err error) bool { return errors.Is(err, context.Canceled) }
+// startedWriter notes whether the answer was started (its status or a byte of its body sent).
+type startedWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (s *startedWriter) WriteHeader(code int) {
+	s.started = true
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *startedWriter) Write(b []byte) (int, error) {
+	s.started = true
+	return s.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the writer underneath (flushing, deadlines).
+func (s *startedWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }

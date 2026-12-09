@@ -44,7 +44,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.SessionIdleTimeout != 7*24*time.Hour || cfg.SessionMaxLifetime != 30*24*time.Hour || cfg.TrustedProxyHops != 0 {
 		t.Errorf("session idle = %v, max = %v, hops = %d", cfg.SessionIdleTimeout, cfg.SessionMaxLifetime, cfg.TrustedProxyHops)
 	}
-	if cfg.DB.Port != 5432 || cfg.DB.SSLMode != "disable" || cfg.DB.MaxConns != 20 || cfg.DB.Migrate != "startup" {
+	if cfg.DB.Port != 5432 || cfg.DB.SSLMode != "verify-full" || cfg.DB.MaxConns != 20 || cfg.DB.Migrate != "startup" {
 		t.Errorf("db = %+v", cfg.DB)
 	}
 	if cfg.Log.Format != "json" || cfg.Log.Level != "info" {
@@ -268,6 +268,7 @@ func TestPostQuantumTLSSetting(t *testing.T) {
 		t.Fatalf("default: %q, %v", cfg.PostQuantumTLS, err)
 	}
 	t.Setenv("TLS_POST_QUANTUM", "require")
+	t.Setenv("DB_SSLMODE", "disable")
 	_, err := Load()
 	if err == nil || !strings.Contains(err.Error(), "DB_SSLMODE") {
 		t.Errorf("require with a plain database connection: %v", err)
@@ -286,5 +287,25 @@ func TestPostQuantumTLSSetting(t *testing.T) {
 	t.Setenv("TLS_POST_QUANTUM", "always")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TLS_POST_QUANTUM") {
 		t.Errorf("an unknown value: %v", err)
+	}
+}
+
+// Without DB_SSLMODE, a database on another host is reached with full TLS verification and one on this
+// machine without TLS; DB_SSLMODE always wins.
+func TestDatabaseTLSDefaultsToVerificationOffThisMachine(t *testing.T) {
+	setValid(t)
+	for host, want := range map[string]string{
+		"db.example": "verify-full", "postgres": "verify-full", "10.0.0.5": "verify-full",
+		"localhost": "disable", "127.0.0.1": "disable", "::1": "disable", "/var/run/postgresql": "disable",
+	} {
+		t.Setenv("DB_HOST", host)
+		cfg, err := Load()
+		if err != nil || cfg.DB.SSLMode != want {
+			t.Errorf("DB_HOST=%s: %q, %v; want %s", host, cfg.DB.SSLMode, err, want)
+		}
+	}
+	t.Setenv("DB_SSLMODE", "require")
+	if cfg, err := Load(); err != nil || cfg.DB.SSLMode != "require" {
+		t.Errorf("an explicit DB_SSLMODE: %q, %v", cfg.DB.SSLMode, err)
 	}
 }

@@ -1,6 +1,7 @@
 <!-- Who may sign in to an app: the rule, and the linked groups as chips with "Link a group". Groups bound to
      another app cannot be picked. For an app admin, `groups` holds only the groups they own: the others that
-     are linked are named from `linked` and cannot be unlinked here. -->
+     are linked are named from `linked` and cannot be unlinked here. With `lockedLinks` (an app that gets its
+     members' details, seen by an app admin) the links are shown but only Guardian administrators change them. -->
 <script lang="ts">
 	import type { Schema } from '#lib/api/client.ts';
 
@@ -11,7 +12,8 @@
 		appId = '',
 		appName = 'the app',
 		linked = [],
-		ownOnly = false
+		ownOnly = false,
+		lockedLinks = false
 	}: {
 		rule: 'groups' | 'anyone';
 		groupIds?: string[];
@@ -20,6 +22,7 @@
 		appName?: string;
 		linked?: { id: string; display_name: string }[];
 		ownOnly?: boolean;
+		lockedLinks?: boolean;
 	} = $props();
 
 	let picking = $state('');
@@ -50,7 +53,9 @@
 		<span class="chip">
 			{label}
 			{#if g?.single_app}<span class="badge tiny">bound to {appName}</span>{/if}
-			{#if g || !ownOnly}
+			{#if lockedLinks}
+				<!-- shown, not changed -->
+			{:else if g || !ownOnly}
 				<button type="button" aria-label="Unlink {label}" onclick={() => (groupIds = groupIds.filter((x) => x !== id))}>✕</button>
 			{:else}
 				<span class="badge tiny" title="Only its owners or an administrator can unlink it">not yours</span>
@@ -60,15 +65,19 @@
 		<span class="hint none">None linked.</span>
 	{/each}
 </div>
-<div class="pick">
-	<label class="visually-hidden" for="link-group">Group to link</label>
-	<select class="in" id="link-group" bind:value={picking}>
-		<option value="">Choose a group to link</option>
-		{#each pickable as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
-	</select>
-	<button class="btn alt" type="button" disabled={!picking} onclick={link}>Link</button>
-</div>
-<p class="hint">{ownOnly ? 'You can link the groups you own. ' : ''}Groups bound to another app can't be picked.</p>
+{#if lockedLinks}
+	<p class="hint">{appName} gets its members' details, so only a Guardian administrator links or unlinks its groups.</p>
+{:else}
+	<div class="pick">
+		<label class="visually-hidden" for="link-group">Group to link</label>
+		<select class="in" id="link-group" bind:value={picking}>
+			<option value="">Choose a group to link</option>
+			{#each pickable as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
+		</select>
+		<button class="btn alt" type="button" disabled={!picking} onclick={link}>Link</button>
+	</div>
+	<p class="hint">{ownOnly ? 'You can link the groups you own. ' : ''}Groups bound to another app can't be picked.</p>
+{/if}
 
 <style>
 	.rule {

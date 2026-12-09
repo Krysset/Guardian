@@ -165,7 +165,12 @@ func Encrypt(plain []byte, aad string) (string, error) {
 		return "", errors.New("the encryption keyring is not set")
 	}
 	k := r.Primary()
-	aead, err := gcm(k.key)
+	return encryptWith(k.ID, k.key, plain, aad)
+}
+
+// encryptWith encrypts with key, naming it id in the value.
+func encryptWith(id string, key, plain []byte, aad string) (string, error) {
+	aead, err := gcm(key)
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +178,7 @@ func Encrypt(plain []byte, aad string) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	return "v1:" + k.ID + ":" + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(aad))), nil
+	return "v1:" + id + ":" + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(aad))), nil
 }
 
 // KeyIDOf returns the id of the key a value is encrypted with, or "" if it is not a keyring value.
@@ -204,11 +209,16 @@ func (r *Keyring) decrypt(value, aad string) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w (key id %s)", ErrUnknownKey, parts[1])
 	}
-	raw, err := base64.StdEncoding.DecodeString(parts[2])
+	return decryptWith(k.key, parts[2], aad)
+}
+
+// decryptWith decrypts the base64 part of a value with key.
+func decryptWith(key []byte, b64, aad string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := gcm(k.key)
+	aead, err := gcm(key)
 	if err != nil {
 		return nil, err
 	}
@@ -224,19 +234,47 @@ func AAD(table, column, row string) string { return table + "." + column + ":" +
 // Seal encrypts a small secret that the browser carries (a sign-in flow, a setup token). kind names what it
 // is ("mfa-flow", "totp-setup", "pow", "passkey"); it is bound into the ciphertext, so a token made for one
 // purpose can never be opened as another.
-func Seal(kind string, plain []byte) (string, error) { return Encrypt(plain, "sealed:"+kind) }
+//
+// It uses a key derived for sealing from the primary keyring key (DeriveKey), never the key itself, which
+// protects the stored secrets: what browsers carry and what the database holds share no key.
+func Seal(kind string, plain []byte) (string, error) {
+	r := CurrentKeyring()
+	if r == nil {
+		return "", errors.New("the encryption keyring is not set")
+	}
+	id := r.Primary().ID
+	key, _ := r.DeriveKey(id, sealPurpose)
+	return encryptWith(id, key[:32], plain, "sealed:"+kind)
+}
+
+const sealPurpose = "sealed for the browser"
 
 // Open decrypts what Seal produced for the same kind. Tampered, foreign or other-kind ciphertext fails.
-func Open(kind, sealed string) ([]byte, error) { return Decrypt(sealed, "sealed:"+kind) }
+func Open(kind, sealed string) ([]byte, error) {
+	r := CurrentKeyring()
+	if r == nil {
+		return nil, errors.New("the encryption keyring is not set")
+	}
+	parts := strings.SplitN(sealed, ":", 3)
+	if len(parts) != 3 || parts[0] != "v1" {
+		return nil, errors.New("not a sealed value")
+	}
+	key, ok := r.DeriveKey(parts[1], sealPurpose)
+	if !ok {
+		return nil, fmt.Errorf("%w (key id %s)", ErrUnknownKey, parts[1])
+	}
+	return decryptWith(key[:32], parts[2], "sealed:"+kind)
+}
 
-// KeyedHash is an HMAC-SHA256 of value under the keyring's first key, for purpose, cut to 128 bits in hex.
+// KeyedHash is an HMAC-SHA256 of value under a key derived from the keyring's first key (never the key
+// itself), for purpose, cut to 128 bits in hex.
 // It keeps something guessable (a mistyped sign-in name, which can be a password) out of the database while
 // still letting equal values match, on every replica. A rotation changes it, which only matters for
 // short-lived values such as rate-limit counters.
 func KeyedHash(purpose, value string) string {
 	var key []byte
 	if r := CurrentKeyring(); r != nil {
-		key = r.Primary().key
+		key, _ = r.DeriveKey(r.Primary().ID, "keyed hash")
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(purpose + "\x00" + value))

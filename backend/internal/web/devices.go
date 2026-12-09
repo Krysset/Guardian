@@ -57,7 +57,7 @@ func rememberDevice(w http.ResponseWriter, r *http.Request, acct db.Account, not
 		return
 	}
 	browser, ip, when := httpx.DescribeUserAgent(r.UserAgent()), httpx.ClientIP(r), time.Now()
-	notify(r.Context(), acct, KindNewSignIn, "New sign-in from "+browser, httpx.Issuer+"/account/sessions", func() mail.Message {
+	notify(r.Context(), acct, "", KindNewSignIn, "New sign-in from "+browser, httpx.Issuer+"/account/sessions", func() mail.Message {
 		return mail.NewSignIn(acct.Email, browser, ip, httpx.Issuer+"/account/sessions", NotificationsURL(), when, acct.Zoneinfo)
 	})
 }

@@ -220,7 +220,7 @@ func TestE2EKeysConfirmItsYouAndFollowTheRemovalRules(t *testing.T) {
 
 	// An administrator may drop the app while the key remains, but never the last method.
 	br.call("DELETE", "/api/v1/me/mfa/totp", nil, 204)
-	if got := br.call("DELETE", "/api/v1/me/mfa/keys/"+keyID, nil, 409); got["error"] != "mfa_required" {
+	if got := br.call("DELETE", "/api/v1/me/mfa/keys/"+keyID, nil, 409); got["error"] != "last_factor" {
 		t.Errorf("removing an administrator's last method: %v", got)
 	}
 	mfa := br.call("GET", "/api/v1/me", nil, 200)["mfa"].(map[string]any)

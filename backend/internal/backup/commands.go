@@ -54,6 +54,15 @@ type RestoreOptions struct {
 	// Deletions is a deletion log newer than the backup (ReadDeletions): the accounts in it that the backup
 	// still holds are erased in the same transaction.
 	Deletions []db.Deletion
+	// NamedAt is the time in the backup's name, when it was chosen by name as the newest (--from-s3
+	// latest): the signed time must not be older, or an old backup was renamed to pass for a new one.
+	NamedAt time.Time
+}
+
+// OlderThanItsName reports whether a signed time is older than the time in a backup's or deletion log's
+// name (with a minute's leeway): someone renamed an old file to pass it off as the newest.
+func OlderThanItsName(signed, named time.Time) bool {
+	return !named.IsZero() && signed.Before(named.Add(-time.Minute))
 }
 
 // RecipientList returns the recipients without blank lines and comments.
@@ -192,6 +201,9 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 	case missingKeys(m.KeyringKeys, opt.Keyring) != "":
 		return fmt.Errorf("the backup's secrets are encrypted with keyring key(s) %s, which this installation's keyring lacks "+
 			"(or has with other key material); add them to the keyring", missingKeys(m.KeyringKeys, opt.Keyring))
+	case OlderThanItsName(m.CreatedAt, opt.NamedAt):
+		return fmt.Errorf("the backup was taken %s, but its name says %s: it was renamed, so it is not the newest; restore it by its own name if that is what you want",
+			m.CreatedAt.Format(time.RFC3339), opt.NamedAt.Format(time.RFC3339))
 	case m.Issuer != opt.Issuer && !opt.AllowOtherIssuer:
 		return fmt.Errorf("the backup was taken at %s, this installation is %s: apps would see a new issuer. "+
 			"Add --allow-other-issuer if that is intended", m.Issuer, opt.Issuer)
@@ -245,7 +257,7 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 	if err := audit(ctx, tx, "backup.restored", map[string]any{
 		"reason": opt.Reason, "backup_created_at": m.CreatedAt, "backup_issuer": m.Issuer,
 		"audit_log_included": m.AuditLogIncluded, "tables": countMap(counts),
-		"deletions_applied": len(opt.Deletions), "accounts_erased": erased, "signature_checked": !opt.AllowUnsigned,
+		"deletions_applied": len(opt.Deletions), "accounts_erased": len(erased), "signature_checked": !opt.AllowUnsigned,
 	}); err != nil {
 		return err
 	}

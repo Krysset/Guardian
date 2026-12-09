@@ -57,8 +57,9 @@ func tokenFailed(w http.ResponseWriter, r *http.Request, app, grant string, err 
 //
 // When it fails, label is the app's name if the client id is a registered app ("unknown" otherwise, so a
 // client id someone made up never becomes a label), and reason is unknown_client, app_disabled or
-// wrong_secret.
-func authenticateClient(r *http.Request) (app db.App, ok bool, label, reason string) {
+// wrong_secret. err is set when the database failed: that is Guardian's fault, not the app's, and must not
+// be answered invalid_client (which tells an app its credentials are wrong).
+func authenticateClient(r *http.Request) (app db.App, ok bool, label, reason string, err error) {
 	clientID, secret, hasBasic := r.BasicAuth()
 	if hasBasic {
 		clientID, _ = url.QueryUnescape(clientID)
@@ -66,23 +67,27 @@ func authenticateClient(r *http.Request) (app db.App, ok bool, label, reason str
 	} else {
 		clientID, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
 	}
-	var err error
 	if secret != "" {
 		app, err = db.GetAppByClientIDAndSecret(clientID, auth.HashToken(secret))
 		if err == nil {
-			return app, true, app.Name, ""
+			return app, true, app.Name, "", nil
 		}
 	} else if app, err = db.GetAppByClientID(clientID); err == nil && app.Enabled && app.ClientType == "public" {
-		return app, true, app.Name, ""
+		return app, true, app.Name, "", nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return db.App{}, false, "unknown", "server_error", err
 	}
 	known, err := db.GetAppByClientID(clientID)
 	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return db.App{}, false, "unknown", "unknown_client", nil
 	case err != nil:
-		return db.App{}, false, "unknown", "unknown_client"
+		return db.App{}, false, "unknown", "server_error", err
 	case !known.Enabled:
-		return db.App{}, false, known.Name, "app_disabled"
+		return db.App{}, false, known.Name, "app_disabled", nil
 	default: // a confidential app without its secret, or with a wrong or retired one
-		return db.App{}, false, known.Name, "wrong_secret"
+		return db.App{}, false, known.Name, "wrong_secret", nil
 	}
 }
 
@@ -117,7 +122,11 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant := r.PostFormValue("grant_type")
-	app, ok, label, reason := authenticateClient(r)
+	app, ok, label, reason, err := authenticateClient(r)
+	if err != nil {
+		tokenFailed(w, r, label, grant, err)
+		return
+	}
 	if !ok {
 		refuse(w, r, label, grant, reason, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
 		return
@@ -137,6 +146,10 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			db.Audit("token.code_reuse_detected", ac.AccountID, ac.AppID, httpx.ClientIP(r), nil)
 			slog.WarnContext(r.Context(), "an authorization code was used again; the refresh tokens it gave were revoked", "app", app.Name)
 			refuse(w, r, app.Name, grant, "code_reused", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
+			return
+		}
+		if err != nil && !errors.Is(err, db.ErrInvalidGrant) {
+			tokenFailed(w, r, app.Name, grant, err)
 			return
 		}
 		if err != nil || ac.AppID != app.ID || ac.RedirectURI != r.PostFormValue("redirect_uri") {
@@ -411,7 +424,11 @@ func revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, r, http.StatusBadRequest, "invalid_request", "Malformed request body")
 		return
 	}
-	app, ok, _, _ := authenticateClient(r)
+	app, ok, _, _, err := authenticateClient(r)
+	if err != nil {
+		oauthFailed(w, r, err)
+		return
+	}
 	if !ok {
 		oauthError(w, r, http.StatusUnauthorized, "invalid_client", "Client authentication failed")
 		return

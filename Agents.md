@@ -348,6 +348,24 @@ current: they are the hand-off between sessions.
   (`network_mode: service:backend`, so localhost:3001/3007 work both ways; port 3007 published on backend;
   Dockerfile target `sampleapp`, before the final stage). Not run with Docker here (images cannot be pulled);
   smoke-tested with the binaries against a local Postgres. Docs: `docs/LOCAL-SAMPLEAPP.md`, M13.
+- **Fifth review (2026-12-08, security + code, 7 agent reports in scratchpad `review5/`, not in the repo).**
+  Owner's answers: broken-link page keeps app name and reason but not the redirect_uri; always accept a
+  caller's traceparent but keep Guardian's own id (`trace.WithCaller`, logged `caller_trace_id`); only admins
+  change group links on apps with `member_details` (`fault.MemberDetailsLinks`); release protection (INFRA-4)
+  later. Done: signed deletion logs (`GUARDIAN-DELETIONS 2`, `backup.ReadDeletions(r, ring)`, nil ring =
+  --allow-unsigned; `OlderThanItsName` refuses renamed files; restore keeps a permanent admin), reauth for
+  owner group on create/copy, owner lookup misses limited, nonce required without PKCE, form_post needs web
+  URI, `authorization_code.reused_at` + born-revoked refresh tokens, CORS only for public apps, sealing and
+  keyed-hash keys derived (`DeriveKey` labels "sealed for the browser", "keyed hash"), idle sessions pruned
+  from last activity, `notification_pending.about` cascade, CLI checks keyring in `connect`, `AddApp` in one
+  tx, credentials file 0600 via rename, `httpx.Recover` aborts once the answer started (order Trace, Metrics,
+  Recover), readyz logs once per change, DB errors never mapped to client errors, one status per error code
+  (catalogue test), `web.Background`/`WaitBackground` for detached work, delegated routes check permission
+  before validating the body (sweep in `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt` uses real ids), sample
+  app step-up with `max_age=0` and an `auth_time` check. Infra: DB_SSLMODE defaults to verify-full off this
+  machine (compose sets disable), `BACKUP_S3_CA_FILE`, admin-initial-password key required, nginx access log
+  off, Dependabot gomod/npm. Not done: base images pinned by digest (no registry access here; owner pins with
+  `docker buildx imagetools inspect`), INFRA-4. Next: frontend polish review.
 - **S3 backups + login_hint/prompt=create (2026-12-05):** `internal/s3` (own SigV4 client: sign.go with
   VerifySignature; s3.go Put/Head/Get/List/Delete; ConfigFromEnv BACKUP_S3_*), `internal/s3/s3test` fake store
   checking signatures/MD5/sha256. Signer verified vs AWS GET example (f0e8bd…) and minio-go signer (harness

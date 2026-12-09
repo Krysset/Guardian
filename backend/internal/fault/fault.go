@@ -9,7 +9,6 @@
 package fault
 
 import (
-	"errors"
 	"runtime"
 	"strconv"
 	"strings"
@@ -60,19 +59,6 @@ func (p *Problem) Error() string {
 }
 
 func (p *Problem) Unwrap() error { return p.Cause }
-
-// Is matches problems of the same reason: errors.Is(err, fault.LastAdmin.Problem()).
-func (p *Problem) Is(target error) bool {
-	t, ok := target.(*Problem)
-	return ok && t.Code == p.Code
-}
-
-// As is the error's Problem, if it is or wraps one.
-func As(err error) (*Problem, bool) {
-	var p *Problem
-	ok := errors.As(err, &p)
-	return p, ok
-}
 
 // Stack is the calling goroutine's stack, skip frames up from the caller, as "function file:line" lines,
 // without the runtime's and the router's frames and stopping at the HTTP server's own. It goes into the log line of a server error.

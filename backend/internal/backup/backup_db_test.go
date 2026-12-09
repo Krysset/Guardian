@@ -306,11 +306,12 @@ func TestRestoreAppliesANewerDeletionLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	var exported bytes.Buffer
-	if n, err := ExportDeletions(ctx, conn, &exported); err != nil || n != 1 {
+	if n, err := ExportDeletions(ctx, conn, testRing, &exported); err != nil || n != 1 {
 		t.Fatalf("export: %d %v", n, err)
 	}
-	deletions, err := ReadDeletions(bytes.NewReader(exported.Bytes()))
-	if err != nil || len(deletions) != 1 || deletions[0].AccountID != gone.ID {
+	log, err := ReadDeletions(bytes.NewReader(exported.Bytes()), testRing)
+	deletions := log.Entries
+	if err != nil || len(deletions) != 1 || deletions[0].AccountID != gone.ID || time.Since(log.WrittenAt) > time.Minute {
 		t.Fatalf("read back: %v %v", deletions, err)
 	}
 
@@ -330,13 +331,47 @@ func TestRestoreAppliesANewerDeletionLog(t *testing.T) {
 	if testutil.Count(t, `SELECT count(*) FROM deletion_log WHERE account_id = $1`, gone.ID) != 1 {
 		t.Error("the restored deletion log lacks the applied entry")
 	}
-	if !strings.Contains(report.String(), "1 accounts erased") {
+	if !strings.Contains(report.String(), "1 accounts erased that the backup still held: gone.") {
 		t.Errorf("report: %s", report.String())
 	}
-	for _, bad := range []string{"", "GUARDIAN-DELETIONS 1\nnot json\n", "GUARDIAN-DELETIONS 1\n{\"account_id\":\"x\"}\n"} {
-		if _, err := ReadDeletions(strings.NewReader(bad)); err == nil {
+	for _, bad := range []string{"", "GUARDIAN-DELETIONS 2 k1 2026-12-01T00:00:00Z\nnot json\n", "GUARDIAN-DELETIONS 2 k1 2026-12-01T00:00:00Z\n{\"account_id\":\"x\"}\n", "GUARDIAN-DELETIONS 2 k1\n"} {
+		if _, err := ReadDeletions(strings.NewReader(bad), testRing); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+// Whatever a deletion log says, a restore never leaves Guardian without an administrator: a log that
+// names every one of them is refused, and nothing is restored.
+//
+// Covers: P2
+func TestRestoreKeepsAnAdministrator(t *testing.T) {
+	testutil.RequireTestDB(t)
+	ctx := context.Background()
+	conn := db.GetDatabaseConnection()
+	fresh(t)
+	testutil.AdminAccount(t, "boss")
+	var all []db.Deletion
+	rows, err := conn.Query(`SELECT m.account_id FROM group_member m JOIN user_group g ON g.id = m.group_id WHERE g.key = $1`, db.AdminGroupKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var d db.Deletion
+		rows.Scan(&d.AccountID)
+		all = append(all, d)
+	}
+	rows.Close()
+	file, identity := takeBackup(t, true)
+	fresh(t)
+	before := testutil.Count(t, `SELECT count(*) FROM account`)
+	err = Restore(ctx, conn, RestoreOptions{Options: opts(true), Confirm: "auth.test", Identities: strings.NewReader(identity),
+		Deletions: all}, bytes.NewReader(file), io.Discard)
+	if !errors.Is(err, ErrNoAdminLeft) {
+		t.Fatalf("restore: %v, want ErrNoAdminLeft", err)
+	}
+	if testutil.Count(t, `SELECT count(*) FROM account`) != before {
+		t.Error("a refused restore changed the database")
 	}
 }
 

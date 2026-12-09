@@ -161,7 +161,8 @@ config:
   tlsPostQuantum: prefer
   logFormat: json
   logLevel: info
-  # Extra environment variables for the backend, as name: value.
+  # Extra environment variables for the backend, as name: value. They go into a ConfigMap, so not for
+  # secrets: those belong in the Secret (secrets.existingSecret) under the keys above.
   extraEnv: {}
 
 # The management UI (Home at /, the account area at /account, the admin area at /admin): static files served
