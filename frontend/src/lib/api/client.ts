@@ -1,8 +1,11 @@
+import { site } from '#lib/site.svelte.ts';
 // The management UI's client for Guardian's API (/api/v1, described by docs/openapi.yaml). The types come
 // from schema.d.ts, generated with `npm run api`; regenerate it whenever openapi.yaml changes.
 //
 // Every call shares three behaviours:
-// - 401 (not signed in, or the session ended): the browser goes to the sign-in page and comes back here.
+// - 401 (not signed in, or the session ended): while opening a page, the browser goes to the sign-in page and
+//   comes back to that page. For a change, the page stays (with what was typed): a dialog offers to sign in
+//   again in a new tab, and the change can then be sent again.
 // - 403 mfa_required (an administrator's or owner's rights, from a session without two-factor): the browser
 //   goes to /mfa/stepup, which asks for a code and comes back here.
 // - 403 reauth_required (a protected change): the "Confirm it's you" dialog (AC8) opens; once the user
@@ -11,6 +14,8 @@
 //   (for developers) and the request's trace id; messageOf in format.ts turns it into what to show.
 
 import { error } from '@sveltejs/kit';
+import { navigating } from '$app/state';
+import { askConfirm } from '#lib/confirm.svelte.ts';
 import type { paths } from './schema.d.ts';
 import { confirmIdentity } from '#lib/reauth.svelte.ts';
 import { messageOf } from '#lib/format.ts';
@@ -43,6 +48,8 @@ export type Options<O> = {
 	file?: Blob;
 	/** What the change is, for the "Confirm it's you" dialog: "change your email address". */
 	reason?: string;
+	/** Aborts the request (a newer search replaced it); it then rejects as cancelled. */
+	signal?: AbortSignal;
 };
 
 /** A failed API call. code is the API's error code (reauth_required, last_admin, ...) or "cancelled";
@@ -83,22 +90,33 @@ function url(template: string, path?: Record<string, unknown>, query?: Record<st
 	return base + p;
 }
 
-/** Sends the browser to a sign-in page that brings it back to the current page. The promise never settles:
- *  the page is being left, so nothing should render an error meanwhile. */
-function leaveFor(path: string): Promise<never> {
-	const back = location.pathname + location.search;
-	location.assign(path + '?return_to=' + encodeURIComponent(back));
+/** Sends the browser to a sign-in page that brings it back: to the page being opened, if one is, else to the
+ *  current page. The promise never settles: the page is being left, so nothing renders an error meanwhile. */
+function leaveFor(path: string, extra = ''): Promise<never> {
+	const to = navigating.to?.url ?? location;
+	location.assign(path + '?return_to=' + encodeURIComponent(to.pathname + to.search) + extra);
 	return new Promise(() => {});
 }
 
-/** Sign in again, then come back here. */
-export const signIn = () => leaveFor('/login');
+/** The session ended. Opening a page: sign in again and come back to it. Making a change: keep the page and
+ *  what was typed, offer to sign in again in another tab, and fail this attempt so it can be sent again. */
+async function signedOut(method: Method): Promise<never> {
+	if (method === 'get') return leaveFor('/login', '&reason=expired');
+	const open = await askConfirm({
+		title: 'You were signed out',
+		message: 'Your change is not saved. Sign in again in a new tab, then come back here and try again. What you typed stays on this page.',
+		confirm: 'Sign in in a new tab'
+	});
+	if (open) window.open('/login?reason=expired', '_blank', 'noopener');
+	throw new ApiError(401, 'signed_out', 'You were signed out. Sign in again in another tab, then try again.');
+}
 
 async function send(method: Method, template: string, opts: Options<unknown>, fetcher: typeof fetch): Promise<unknown> {
 	const init: RequestInit = {
 		method: method.toUpperCase(),
 		headers: { Accept: 'application/json' },
-		credentials: 'same-origin'
+		credentials: 'same-origin',
+		signal: opts.signal
 	};
 	if (opts.body !== undefined) {
 		init.headers = { ...init.headers, 'Content-Type': 'application/json' };
@@ -113,13 +131,23 @@ async function send(method: Method, template: string, opts: Options<unknown>, fe
 		let res: Response;
 		try {
 			res = await fetcher(target, init);
-		} catch {
-			throw new ApiError(0, 'network', "Guardian can't be reached. Check your connection and try again.");
+		} catch (e) {
+			if (opts.signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw new ApiError(0, 'cancelled', 'Cancelled');
+			throw new ApiError(0, 'network', `${site.title} can't be reached. Check your connection and try again.`);
 		}
 		if (res.ok) {
 			if (res.status === 204) return undefined;
-			const type = res.headers.get('Content-Type') ?? '';
-			return type.includes('application/json') ? res.json() : res.blob();
+			const traceId = res.headers.get('X-Trace-Id') ?? '';
+			// Only Guardian's own JSON is an answer: a proxy's or portal's page in its place, or an answer cut
+			// off, is a failure with a message, not data the page would trip over.
+			const unreadable = () => new ApiError(502, 'bad_response', `${site.title} sent an answer this page could not read. Try again.`, '', traceId);
+			if (!(res.headers.get('Content-Type') ?? '').includes('application/json')) throw unreadable();
+			try {
+				return await res.json();
+			} catch (e) {
+				if (opts.signal?.aborted) throw new ApiError(0, 'cancelled', 'Cancelled');
+				throw unreadable();
+			}
 		}
 		let code = 'server_error';
 		let message = 'Something went wrong. Try again.';
@@ -134,7 +162,7 @@ async function send(method: Method, template: string, opts: Options<unknown>, fe
 		} catch {
 			// not a JSON error (a proxy's page, say): keep the generic message
 		}
-		if (res.status === 401) return signIn();
+		if (res.status === 401) return signedOut(method);
 		if (res.status === 403 && code === 'mfa_required') return leaveFor('/mfa/stepup');
 		if (res.status === 403 && code === 'reauth_required' && attempt === 0) {
 			if (await confirmIdentity(opts.reason ?? 'make this change')) continue;

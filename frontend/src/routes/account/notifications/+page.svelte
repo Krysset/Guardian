@@ -5,6 +5,7 @@
      they were made: the chosen button flashes with "Saved" beside it, or "Saved" beside the hour; a failure
      shows under that row. -->
 <script lang="ts">
+	import { site } from '#lib/site.svelte.ts';
 	import { untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import Icon from '#lib/components/Icon.svelte';
@@ -21,10 +22,13 @@
 	let failedAt = $state('');
 	let error = $state('');
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => () => clearTimeout(timer));
+	// Only the answer to the latest change is shown: two quick clicks never end on the first one's answer.
+	let seq = 0;
 
 	const panels = [
 		{ key: 'owner', title: 'Groups you own' },
-		{ key: 'admin', title: 'Guardian admin' }
+		{ key: 'admin', title: 'As an administrator' }
 	] as const;
 	const choices: [Delivery, string][] = [
 		['now', 'Right away'],
@@ -49,28 +53,34 @@
 	async function save(at: string, body: { settings?: Record<string, Delivery>; summary_hour?: number }) {
 		clearTimeout(timer);
 		savedAt = failedAt = error = '';
+		const mine = ++seq;
 		try {
-			view = await api.put('/me/notifications', { body });
+			const answer = await api.put('/me/notifications', { body });
+			if (mine !== seq) return;
+			view = answer;
 			savedAt = at;
 			timer = setTimeout(() => (savedAt = ''), 2500);
 		} catch (e) {
+			if (mine !== seq) return;
 			failedAt = at;
 			error = messageOf(e);
-			view = await api.get('/me/notifications').catch(() => view);
+			// A new object, so every radio is drawn again from what is saved (not left on the failed choice).
+			const saved = await api.get('/me/notifications').catch(() => view);
+			view = { ...saved, settings: saved.settings.map((x) => ({ ...x })) };
 		}
 	}
 </script>
 
-<svelte:head><title>Notifications · Guardian</title></svelte:head>
+<svelte:head><title>Notifications · {site.title}</title></svelte:head>
 
-<div class="ph"><h1>Notifications</h1><p>Choose which emails Guardian sends you, and when.</p></div>
+<div class="ph"><h1>Notifications</h1><p>Choose which emails {site.title} sends you, and when.</p></div>
 
 <section class="card">
 	<h2 class="sec-h">How emails reach you</h2>
 	{#if view.email}
 		<p class="text">To <strong>{view.email}</strong>. Change it under <a href="/account">Profile</a>.</p>
 	{:else}
-		<p class="note warn">You have no confirmed email address, so Guardian can't email you. Add one under <a href="/account">Profile</a>.</p>
+		<p class="note warn">You have no confirmed email address, so {site.title} can't email you. Add one under <a href="/account">Profile</a>.</p>
 	{/if}
 	{#if summarised}
 		<div class="summary">
@@ -106,7 +116,7 @@
 		<span><strong>{s.label}</strong><span class="hint block">{s.hint}</span></span>
 		<div class="ctl">
 			<div class="seg" role="radiogroup" aria-label={s.label}>
-				{#each options as [value, label] (value)}
+				{#each options as [value, label] (value + s.delivery)}
 					<label class:on={s.delivery === value} class:flash={savedAt === s.kind && s.delivery === value}>
 						<input type="radio" name={s.kind} {value} checked={s.delivery === value} onchange={() => save(s.kind, { settings: { [s.kind]: value } })} />
 						{label}
@@ -139,11 +149,6 @@
 	}
 	.note.warn {
 		margin: 14px 0 0;
-		color: var(--warn);
-		background: var(--warnbg);
-	}
-	.msg {
-		margin-top: 14px;
 	}
 	.always {
 		color: var(--mute);
@@ -155,30 +160,20 @@
 		padding: 0;
 	}
 	.row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
+		flex-wrap: nowrap;
 		gap: 18px;
 		padding: 12px 0;
-		border-top: 1px solid var(--line);
 	}
 	.row.keep {
 		flex-wrap: nowrap;
 	}
-	.row:first-child {
-		border-top: 0;
-	}
 	.row strong {
 		font-weight: 600;
-	}
-	.block {
-		display: block;
-		margin: 0;
 	}
 	.seg {
 		display: inline-flex;
 		flex: none;
-		border: 1px solid var(--line);
+		border: 1px solid var(--field-line);
 		border-radius: 8px;
 		overflow: hidden;
 		background: var(--field);

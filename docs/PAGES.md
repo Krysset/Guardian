@@ -101,6 +101,9 @@ appear from that release; until then the page is drawn without them.
 
 ### Shared parts
 
+The look (title, colours, background, logo, favicon) can be set per installation: `docs/INSTALL.md`, "Look".
+Wherever these pages say "Guardian" as the site's name, the title is used.
+
 - **F1 Sign-in frame** (every S page): the Guardian logo, a heading, the page's content, and the footer (Help,
   Privacy, "Powered by Guardian"). Works without JavaScript; only S14 needs it.
 - **F2 Management UI frame** (every AC and AD page):
@@ -108,6 +111,13 @@ appear from that release; until then the page is drawn without them.
     admin area, shown to admins only.
   - The area's navigation.
   - In the admin area, the one-administrator warning (A23) while it applies.
+  - On a phone (frontend polish, 2026-12): one 56 px bar with the logo, the area switch and a round button with
+    the person's initial, which opens "Signed in as" and Sign out; the area's navigation becomes one row of
+    chips under it that scrolls sideways and keeps the current page in view (option A of three mockups, chosen
+    for now; C, a section picker, is to be tried later).
+  - A "Skip to content" link; the page's main region takes focus after each navigation; a thin loading bar
+    shows when a page takes longer than 150 ms.
+  - Unsaved edits ask "Leave without saving?" before leaving the page (in the app and on closing the tab).
 - **Common elements:**
   - Every password field has a show button. Wherever a password is chosen or set (sign-up, any change or
     reset, an admin setting one), it is typed twice, in two fields, and must match; the rule ("at least 10
@@ -117,10 +127,12 @@ appear from that release; until then the page is drawn without them.
   - Confirmation dialogs for destructive actions. The most serious (deleting an account, app or group) make
     the admin type the name.
   - Field-level error messages and a page-level error banner.
-  - Short success messages ("Saved").
+  - Short success messages ("Saved"), shown beside the button that did it and read out by screen readers;
+    they fade after a few seconds. Errors stay until the next action.
   - Empty states ("No members yet").
   - Status badges: active, disabled, deleted, built-in, bound to an app.
-  - Page controls for paged lists: Next and Previous.
+  - Page controls for paged lists: Next and Previous, as links: the page is in the address, so Back and
+    reload keep it.
   - A date picker for membership expiry.
   - Copy buttons for ids, URLs and secrets.
 
@@ -128,6 +140,8 @@ appear from that release; until then the page is drawn without them.
 
 **S1 Sign in** (approved design)
 - Fields: username or email; password.
+- When it is reached from an app's sign-in, the heading says "to continue to `<app>`" (frontend polish).
+  When the management UI's session ended, it says "Your session ended. Sign in again to continue."
 - Actions: Sign in. "Forgot password?" (0.3). "Use a security key" (0.5). **"Create an account"** (new, leads to
   S2).
 - States: wrong username or password (the same message whether or not the account exists); too many
@@ -167,6 +181,10 @@ appear from that release; until then the page is drawn without them.
 - Fields: new password, twice.
 - Actions: Save and continue. Sign out. There is no way to skip it.
 - States: too short; passwords do not match; same as the temporary password.
+- Frontend polish (2026-12): S3 comes straight after the password, before S15 when the account must also set
+  up two-factor: "Step 1 of 3" (new password, set up two-factor, recovery codes), or no steps when two-factor
+  is not required. Two-factor stays optional for ordinary accounts, which only ever see S3. In this flow there
+  is no session yet, so its link is "Cancel sign-in".
 
 **S4 Consent**
 - Shows:
@@ -189,8 +207,11 @@ appear from that release; until then the page is drawn without them.
     decision" when asked already);
   - after asking, a notice: sent, asked already, too many requests in the last hour, or no longer requestable;
   - "Signed in as `<username>`".
-- Actions: Ask to join; Sign out to switch account (signs out, then back to sign-in for the same app); go to
+- Actions: Ask to join; "Use another account" (signs out, then back to sign-in for the same app); go to
   your account (0.4).
+- Frontend polish (2026-12): "Back to `<app>`" returns to the app with `access_denied`, so the app can show
+  its own page. The same button is on the "Continue to `<app>`?" page. Groups the person already owns through
+  their owner group are not offered.
 
 **S6 Sign out?**
 - Shows: "Sign out of Guardian? You will also be signed out of the apps you use through Guardian."
@@ -202,13 +223,15 @@ appear from that release; until then the page is drawn without them.
 
 **S8 Already signed in**
 - Shows: "You're signed in as `<username>`."
-- Actions: Go to your account (0.4); Sign out.
+- Actions: Go to Home (H0); Sign out.
 
 **S9 Error**
 - Shows: a plain title, what happened, and what to do, and the reference (the request's trace id) to give an
   administrator, who finds the request in the logs with it. Never technical details, except on the broken-link
   page: there "Details for the app's developers" says what exactly was wrong (the redirect URI that is not
   registered, an unknown client id), so whoever runs the app can fix it without asking for Guardian's logs.
+- "Page not found" and the broken-link page offer "Go to Home"; a page not found shows no reference, since
+  there is nothing in the logs to find.
 - The words come from the error catalogue (`backend/internal/fault/catalogue.go`), like every other error.
 - Variants:
   - the app's sign-in link is broken (unknown app or redirect address): contact whoever runs the app;
@@ -255,6 +278,8 @@ appear from that release; until then the page is drawn without them.
   waiting sign-in), and also when an app requires two-factor of a session that signed in without it. Five
   wrong codes in 15 minutes make the account wait. "Sign out" drops the waiting sign-in (and ends a session
   that was stepping up).
+- Frontend polish (2026-12): when an app or the admin area asks a signed-in person for two-factor (a step-up),
+  the link is "Not now": it goes to Home and keeps the session. During a sign-in it is "Cancel sign-in".
 
 **S14 Security key** (0.5)
 - Shows: "Use your security key or passkey", with what to do and a waiting state.
@@ -264,7 +289,8 @@ appear from that release; until then the page is drawn without them.
   has "Sign in with a passkey" and the browser's passkey suggestions in the username field.
 
 **S15 Set up two-factor** (0.3)
-- Shows: why it is required ("Administrators must use two-factor", or "`<app>` requires two-factor").
+- Shows: why it is required ("Administrators must use two-factor", or "`<app>` requires two-factor"). With
+  `REQUIRE_ROLE_MFA` off, only an app's requirement brings someone here.
 - Fields: the method (authenticator app; security key from 0.5). For the authenticator: a QR code, the secret
   as text (with copy) for typing in by hand, and a code to confirm.
 - Actions: Continue (to S16). Sign out. There is no way to skip it.
@@ -277,6 +303,9 @@ appear from that release; until then the page is drawn without them.
   requires two-factor, or `acr_values=mfa`), both tabs also ask for the current password, so a borrowed
   session cannot add a second factor of its own. During sign-in the password was just typed, so it is not
   asked again. An account that has a second factor never gets S15.
+- Frontend polish (2026-12): a wrong current password keeps the same QR code and secret (only a wrong code
+  makes new ones). During a sign-in that also needs a new password, S15 is "Step 2 of 3" and S16 "Step 3 of 3";
+  otherwise "Step 1 of 2" and "Step 2 of 2".
 
 **S16 Recovery codes** (0.3)
 - Shows:

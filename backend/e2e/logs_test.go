@@ -41,13 +41,14 @@ var (
 )
 
 // personalDataInLogs returns the logged lines that hold an email or IP address. The database's own
-// address in the startup line is configuration, not a person.
+// address in the startup line is configuration, not a person; so is an app's registered back-channel
+// logout URI when delivery to it fails (a test app on a loopback port that has already stopped).
 func personalDataInLogs() []string {
 	serverLog.mu.Lock()
 	defer serverLog.mu.Unlock()
 	var found []string
 	for _, line := range strings.Split(serverLog.buf.String(), "\n") {
-		if strings.Contains(line, `msg="connected to the database"`) {
+		if strings.Contains(line, `msg="connected to the database"`) || strings.Contains(line, `msg="back-channel logout failed after retries"`) {
 			continue
 		}
 		if emailInLog.MatchString(line) || ipInLog.MatchString(line) {

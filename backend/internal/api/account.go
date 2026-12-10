@@ -132,8 +132,9 @@ func getMe(w http.ResponseWriter, r *http.Request) {
 		AppAdmin bool      `json:"app_admin"` // an admin of at least one app: the admin area shows its apps
 		MFA      mfaInfo   `json:"mfa"`
 		Email    emailInfo `json:"email_settings"`
+		Title    string    `json:"site_title"` // THEME_TITLE, for the management UI's titles and headings
 	}{me.Account, me.IsAdmin, me.AppAdmin, mfaInfo{me.MFA, me.MFARequired != "", me.MFARequired},
-		emailInfo{mail.Enabled(), web.RequireEmail(), me.Pending, me.PendingUntil}})
+		emailInfo{mail.Enabled(), web.RequireEmail(), me.Pending, me.PendingUntil}, web.Title()})
 }
 
 // updateMe changes the signed-in user's profile. Only fields present in the body change; "" clears one.
@@ -345,8 +346,8 @@ func listAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	status := q.Get("status")
-	if status != "" && status != "active" && status != "disabled" && status != "must_change_password" {
-		httpx.Fail(w, r, fault.Invalid.With("status must be active, disabled or must_change_password"))
+	if status != "" && status != "active" && status != "disabled" && status != "pending" && status != "must_change_password" {
+		httpx.Fail(w, r, fault.Invalid.With("status must be active, disabled, pending or must_change_password"))
 		return
 	}
 	if len(q.Get("q")) > 256 {

@@ -84,7 +84,9 @@ CREATE TABLE IF NOT EXISTS account (
 	deleted_at           TIMESTAMPTZ,
 	deleted_by           UUID,                          -- who deleted it (itself or an admin); no FK
 	erase_after          TIMESTAMPTZ,                   -- when maintenance erases it
-	held_memberships     JSONB                          -- its group memberships, given back on restore
+	held_memberships     JSONB,                         -- its group memberships, given back on restore
+	-- A deleted account always has its erase date, and only a deleted one does.
+	CONSTRAINT account_erase_after_set CHECK ((deleted_at IS NULL) = (erase_after IS NULL))
 );
 -- Case-insensitive uniqueness (no citext extension needed)
 CREATE UNIQUE INDEX IF NOT EXISTS ux_account_username ON account (lower(username));
@@ -533,13 +535,13 @@ DO $$
 BEGIN
 	IF NOT EXISTS (SELECT 1 FROM scope) THEN
 		INSERT INTO scope (name, description, claims) VALUES
-			('openid',         'Verify your identity',                    ARRAY['sub']),
-			('profile',        'Your name, username and profile picture', ARRAY['name','given_name','family_name','preferred_username','picture','locale','zoneinfo','updated_at']),
+			('openid',         'Who you are (an id that never changes)', ARRAY['sub']),
+			('profile',        'Your name, username, picture, language and time zone', ARRAY['name','given_name','family_name','preferred_username','picture','locale','zoneinfo','updated_at']),
 			('email',          'Your email address',                      ARRAY['email','email_verified']),
-			('groups',         'Which of this app''s groups you are in',    ARRAY['groups']),
+			('groups',         'Your groups that are linked to the app',  ARRAY['groups']),
 			-- Accepted so that apps which always ask for it keep working. It changes nothing: refresh
 			-- tokens never outlive the sign-in session.
-			('offline_access', 'Stay signed in while your session lasts', ARRAY[]::TEXT[]);
+			('offline_access', 'Stay signed in while your Guardian session lasts', ARRAY[]::TEXT[]);
 	END IF;
 END $$;
 

@@ -176,7 +176,7 @@ func TestE2EAResetLinkGivesAPasskeyBack(t *testing.T) {
 	if n := testutil.Count(t, `SELECT count(*) FROM account WHERE username = 'zelda' AND password_hash IS NULL`); n != 1 {
 		t.Error("the reset gave the account a password")
 	}
-	if body := readBody(t, anon.get(link)); !strings.Contains(body, "This link has expired") {
+	if body := readBody(t, anon.get(link)); !strings.Contains(body, "This link no longer works") {
 		t.Error("the link works twice")
 	}
 }

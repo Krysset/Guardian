@@ -224,7 +224,7 @@ func TestE2ESignOutToSwitchAccountContinuesTheSignIn(t *testing.T) {
 	resp := br.get(authorizeURL)
 	wantStatus(t, resp, http.StatusForbidden)
 	page := readBody(t, resp)
-	for _, want := range []string{"have access to App library", "Signed in as", "kim", "Sign out to switch account"} {
+	for _, want := range []string{"have access to App library", "Signed in as", "kim", "Use another account", "Back to App library"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("no-access page lacks %q", want)
 		}

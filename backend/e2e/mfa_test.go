@@ -371,7 +371,7 @@ func TestE2EAdministratorsResetTwoFactor(t *testing.T) {
 	admin.call("POST", path, map[string]any{"reason": "Lost the Sheikah Slate"}, 400)
 	ub.call("POST", path, map[string]any{"reasons": []string{"locked_out"}}, 403)
 	admin.call("POST", path, map[string]any{"reasons": []string{"asked_by_user", "locked_out", "locked_out"}}, 204)
-	if m, ok := mailbox.WaitFor("link@hyrule.example", "An administrator reset your two-factor"); !ok || !strings.Contains(m.Text, "Locked out, Asked by the user") {
+	if m, ok := mailbox.WaitFor("link@hyrule.example", "An administrator reset your two-factor"); !ok || !strings.Contains(m.Text, "You were locked out, you asked for it") {
 		t.Errorf("the reset email lacks the reason: %q", m.Text)
 	}
 	resp := ub.sendJSON("GET", "/api/v1/me", nil)

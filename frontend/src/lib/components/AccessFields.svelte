@@ -25,6 +25,7 @@
 		lockedLinks?: boolean;
 	} = $props();
 
+	// Choosing a group links it at once: nothing is left half-picked when the form is sent.
 	let picking = $state('');
 	const byId = $derived(new Map(groups.map((g) => [g.id, g])));
 	const linkedName = $derived(new Map(linked.map((g) => [g.id, g.display_name])));
@@ -34,15 +35,23 @@
 	);
 
 	function link() {
-		if (picking) groupIds = [...groupIds, picking];
+		if (picking && !groupIds.includes(picking)) groupIds = [...groupIds, picking];
 		picking = '';
 	}
 </script>
 
-<fieldset class="rule">
+<fieldset class="choices rule">
 	<legend class="visually-hidden">Who may sign in</legend>
-	<label class="radio"><input type="radio" name="rule" value="groups" bind:group={rule} /><span><strong>Members of linked groups</strong><span class="hint block">{groupIds.length ? 'Everyone else is refused at sign-in.' : 'Nobody can sign in until a group is linked.'}</span></span></label>
-	<label class="radio"><input type="radio" name="rule" value="anyone" bind:group={rule} /><span><strong>Anyone with an account</strong><span class="hint block">Linked groups only decide what {appName} sees.</span></span></label>
+	<label class="radio"
+		><input type="radio" name="rule" value="groups" bind:group={rule} /><span
+			><strong>Linked groups only</strong><span class="hint block" id="rule-groups">{groupIds.length ? 'Everyone else is refused at sign-in.' : 'Nobody can sign in until a group is linked.'}</span></span
+		></label
+	>
+	<label class="radio"
+		><input type="radio" name="rule" value="anyone" bind:group={rule} /><span
+			><strong>Anyone with an account</strong><span class="hint block" id="rule-anyone">Linked groups only decide what {appName} sees.</span></span
+		></label
+	>
 </fieldset>
 
 <span class="lbl" id="linked-l">Linked groups</span>
@@ -52,13 +61,13 @@
 		{@const label = g?.display_name ?? linkedName.get(id) ?? 'A group'}
 		<span class="chip">
 			{label}
-			{#if g?.single_app}<span class="badge tiny">bound to {appName}</span>{/if}
+			{#if g?.single_app}<span class="badge tiny">Bound to {appName}</span>{/if}
 			{#if lockedLinks}
 				<!-- shown, not changed -->
 			{:else if g || !ownOnly}
 				<button type="button" aria-label="Unlink {label}" onclick={() => (groupIds = groupIds.filter((x) => x !== id))}>✕</button>
 			{:else}
-				<span class="badge tiny" title="Only its owners or an administrator can unlink it">not yours</span>
+				<span class="badge tiny" title="Only its owners or an administrator can unlink it">Not yours</span>
 			{/if}
 		</span>
 	{:else}
@@ -70,74 +79,17 @@
 {:else}
 	<div class="pick">
 		<label class="visually-hidden" for="link-group">Group to link</label>
-		<select class="in" id="link-group" bind:value={picking}>
-			<option value="">Choose a group to link</option>
+		<select class="in" id="link-group" bind:value={picking} onchange={link}>
+			<option value="">Link a group…</option>
 			{#each pickable as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
 		</select>
-		<button class="btn alt" type="button" disabled={!picking} onclick={link}>Link</button>
 	</div>
 	<p class="hint">{ownOnly ? 'You can link the groups you own. ' : ''}Groups bound to another app can't be picked.</p>
 {/if}
 
 <style>
 	.rule {
-		border: 0;
-		padding: 0;
 		margin: 0 0 18px;
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-		gap: 12px;
-	}
-	.radio {
-		display: flex;
-		gap: 12px;
-		align-items: flex-start;
-		padding: 14px 16px;
-		border: 1px solid var(--line);
-		border-radius: 8px;
-		cursor: pointer;
-	}
-	.radio:has(input:checked) {
-		border-color: var(--accent);
-		background: var(--sel);
-	}
-	.radio input {
-		margin-top: 4px;
-		accent-color: var(--accent);
-	}
-	.radio strong {
-		font-weight: 600;
-	}
-	.block {
-		display: block;
-		margin: 0;
-	}
-	.chips {
-		display: flex;
-		gap: 8px;
-		flex-wrap: wrap;
-		align-items: center;
-	}
-	.chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		padding: 4px 8px 4px 12px;
-		border: 1px solid var(--line);
-		border-radius: 99px;
-		background: var(--bg);
-		font-size: 14px;
-	}
-	.chip button {
-		border: 0;
-		background: none;
-		color: var(--mute);
-		cursor: pointer;
-		padding: 0 4px;
-		font: inherit;
-	}
-	.chip button:hover {
-		color: var(--danger);
 	}
 	.badge.tiny {
 		font-size: 11px;
@@ -148,8 +100,6 @@
 		margin: 0;
 	}
 	.pick {
-		display: flex;
-		gap: 8px;
 		margin-top: 12px;
 		max-width: 460px;
 	}

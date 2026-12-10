@@ -51,6 +51,12 @@ spec:
             - "ssl_key_file=/etc/postgres-tls/tls.key"
             - "-c"
             - "hba_file=/etc/postgres-hba/pg_hba.conf"
+            {{- if ge (regexFind "^[0-9]+" (toString $pg.image.tag) | atoi) 18 }}
+            # Post-quantum key exchange first (ML-KEM together with ECDH), classical for other clients.
+            # ssl_groups is new in Postgres 18; its default leaves the post-quantum groups out.
+            - "-c"
+            - "ssl_groups=SecP384r1MLKEM1024:X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1:secp384r1"
+            {{- end }}
             {{- end }}
             {{- range $name, $value := $pg.settings }}
             - "-c"

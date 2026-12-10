@@ -29,7 +29,7 @@ config:
   mail:
     host: smtp.example.com
     username: guardian
-    from: Guardian <no-reply@example.com>
+    from: no-reply@example.com
     requireEmail: true
 networkPolicy:
   publicFrom: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway-system } } }]

@@ -33,7 +33,11 @@ type email struct {
 	Facts   []fact
 	Items   []Item // a list of things, each linking to its page (the daily summary)
 	NotMe   string // "Wasn't you?" and what to do then
-	Footer  string // why this email came, for emails that are not about security
+	// NotMeLabel replaces "Wasn't you?" where the person did not do it themselves (an administrator did).
+	NotMeLabel string
+	Footer     string // why this email came, for emails that are not about security
+	// Why replaces "because this address belongs to a <title> account" where it does not yet (a sign-up).
+	Why string
 }
 
 type button struct{ Label, URL string }
@@ -76,11 +80,13 @@ func Mask(address string) string {
 
 // ConfirmAddress is E1: the link that confirms an email address, at sign-up or when the address changes.
 func ConfirmAddress(to, link string, expires time.Time, zone string, signup bool) Message {
-	lines := []string{"Someone, hopefully you, added this address to a Guardian account. Confirm it so you can reset your password by email."}
+	lines := []string{"Someone, hopefully you, added this address to a " + SiteName() + " account. Confirm it so you can reset your password by email."}
 	notMe := "Ignore this email. The address won't be added."
+	why := ""
 	if signup {
-		lines = []string{"Someone, hopefully you, created a Guardian account with this address. Confirm it to finish creating the account."}
+		lines = []string{"Someone, hopefully you, created a " + SiteName() + " account with this address. Confirm it to finish creating the account."}
 		notMe = "Ignore this email. The account won't be created."
+		why = "because someone entered this address."
 	}
 	return email{
 		Subject: "Confirm your email address",
@@ -88,6 +94,7 @@ func ConfirmAddress(to, link string, expires time.Time, zone string, signup bool
 		Button:  &button{"Confirm this address", link},
 		Small:   "The link works once, until " + When(expires, zone) + ".",
 		NotMe:   notMe,
+		Why:     why,
 	}.message(to)
 }
 
@@ -96,10 +103,10 @@ func ConfirmAddress(to, link string, expires time.Time, zone string, signup bool
 func AddressHasAccount(to, signIn, forgot string) Message {
 	return email{
 		Subject: "You already have an account",
-		Lines: []string{"Someone, hopefully you, tried to create a Guardian account with this address. It already " +
-			"belongs to an account, so no new one was made. Sign in with it, or reset its password if you forgot it."},
+		Lines: []string{"Someone, hopefully you, tried to create a " + SiteName() + " account with this address. You already " +
+			"have an account with this address, so no new one was made. Sign in, or choose a new password if you forgot it."},
 		Button: &button{"Sign in", signIn},
-		Small:  "Forgot the password? " + forgot,
+		Small:  "Forgot your password? Choose a new one: " + forgot,
 		NotMe:  "Ignore this email. Nothing changed.",
 	}.message(to)
 }
@@ -110,7 +117,7 @@ func AddressHasAccount(to, signIn, forgot string) Message {
 func AddressAddedElsewhere(to string) Message {
 	return email{
 		Subject: "Someone tried to use your address",
-		Lines: []string{"Someone tried to add this address to another Guardian account. It already belongs to " +
+		Lines: []string{"Someone tried to add this address to another " + SiteName() + " account. It already belongs to " +
 			"your account, so nothing changed and it stays yours.",
 			"If that was you, use another address for the other account, or remove this one from your account first."},
 		NotMe: "Ignore this email. Nothing changed.",
@@ -135,7 +142,7 @@ func DailySummary(to string, items []Item, settings string) Message {
 func ResetPassword(to, link string, expires time.Time, zone string) Message {
 	return email{
 		Subject: "Reset your password",
-		Lines:   []string{"Someone asked to reset the password of your Guardian account."},
+		Lines:   []string{"Someone asked to reset the password of your " + SiteName() + " account."},
 		Button:  &button{"Choose a new password", link},
 		Small:   "The link works once, until " + When(expires, zone) + ". Two-factor still applies when you sign in.",
 		NotMe:   "Ignore this email. Your password stays the same.",
@@ -146,9 +153,9 @@ func ResetPassword(to, link string, expires time.Time, zone string) Message {
 func PasswordChanged(to string, when time.Time, zone string) Message {
 	return email{
 		Subject: "Your password was changed",
-		Lines:   []string{"The password of your Guardian account was changed. Other sessions were signed out."},
+		Lines:   []string{"The password of your " + SiteName() + " account was changed. Other sessions were signed out."},
 		Facts:   []fact{{"When", When(when, zone)}},
-		NotMe:   "Reset your password from the sign-in page, or ask your administrator for a temporary one.",
+		NotMe:   "Choose a new password with \"Forgot password?\" on the sign-in page, then tell an administrator.",
 	}.message(to)
 }
 
@@ -158,7 +165,7 @@ func PasswordChanged(to string, when time.Time, zone string) Message {
 func NewSignIn(to, browser, ip, sessions, settings string, when time.Time, zone string) Message {
 	return email{
 		Subject: "New sign-in to your account",
-		Lines:   []string{"Your Guardian account was signed in to from a browser or device it has not used before."},
+		Lines:   []string{"Your " + SiteName() + " account was signed in to from a browser or device it has not used before."},
 		Button:  &button{"See your sessions", sessions},
 		Facts:   []fact{{"When", When(when, zone)}, {"Browser", browser}, {"Address", MaskIP(ip)}},
 		NotMe:   "Sign that session out on the sessions page, then change your password and check your two-factor methods.",
@@ -185,9 +192,9 @@ func MaskIP(ip string) string {
 func PasswordRemoved(to string, when time.Time, zone string) Message {
 	return email{
 		Subject: "Your password was removed",
-		Lines:   []string{"The password of your Guardian account was removed. From now on it signs in with a passkey."},
+		Lines:   []string{"The password of your " + SiteName() + " account was removed. From now on it signs in with a passkey."},
 		Facts:   []fact{{"When", When(when, zone)}},
-		NotMe:   "Ask your administrator for a temporary password, and tell them.",
+		NotMe:   "Tell an administrator at once and ask them for a temporary password.",
 	}.message(to)
 }
 
@@ -195,9 +202,9 @@ func PasswordRemoved(to string, when time.Time, zone string) Message {
 func PasskeyRecovered(to string, when time.Time, zone string) Message {
 	return email{
 		Subject: "A passkey was added with a reset link",
-		Lines:   []string{"A passkey was added to your Guardian account with a password reset link, and its other sessions were signed out."},
+		Lines:   []string{"A passkey was added to your " + SiteName() + " account with a password reset link, and its other sessions were signed out."},
 		Facts:   []fact{{"When", When(when, zone)}},
-		NotMe:   "Ask your administrator to set a temporary password and reset your two-factor, and tell them.",
+		NotMe:   "Tell an administrator at once, and ask them to set a temporary password and reset your two-factor.",
 	}.message(to)
 }
 
@@ -205,33 +212,34 @@ func PasskeyRecovered(to string, when time.Time, zone string) Message {
 func EmailChanging(to, newAddress string, when time.Time, zone string) Message {
 	return email{
 		Subject: "Your email address is being changed",
-		Lines: []string{"Your Guardian account is moving to a new email address. " +
+		Lines: []string{"Your " + SiteName() + " account is moving to a new email address. " +
 			"This address stops getting emails once the new one is confirmed."},
 		Facts: []fact{{"New address", Mask(newAddress)}, {"When", When(when, zone)}},
-		NotMe: "Change your password now and sign out everywhere else. Then tell your administrator.",
+		NotMe: "Change your password now and sign out everywhere else. Then tell an administrator.",
 	}.message(to)
 }
 
 // TwoFactorChanged is E4, sent when a two-factor method is added or removed by the account itself.
 func TwoFactorChanged(to string, added bool, method string, when time.Time, zone string) Message {
-	subject, line := "Two-factor was added to your account", "A two-factor method was added to your Guardian account."
+	subject, line := "Two-factor was added to your account", "A two-factor method was added to your "+SiteName()+" account."
 	if !added {
-		subject, line = "Two-factor was removed from your account", "A two-factor method was removed from your Guardian account."
+		subject, line = "Two-factor was removed from your account", "A two-factor method was removed from your "+SiteName()+" account."
 	}
 	return email{
 		Subject: subject,
 		Lines:   []string{line},
 		Facts:   []fact{{"Method", method}, {"When", When(when, zone)}},
-		NotMe:   "Change your password now and sign out everywhere else. Then tell your administrator.",
+		NotMe:   "Change your password now and sign out everywhere else. Then tell an administrator.",
 	}.message(to)
 }
 
 // The reasons an administrator may give for resetting two-factor (A9). A fixed list rather than free text,
-// so nothing personal is typed into the audit log or the email by mistake.
+// so nothing personal is typed into the audit log or the email by mistake. The email speaks to the person,
+// so it says them its own way (the management UI keeps the administrator's words).
 var resetReasons = []struct{ code, label string }{
-	{"locked_out", "Locked out"},
-	{"lost_security_key", "Lost security key"},
-	{"asked_by_user", "Asked by the user"},
+	{"locked_out", "You were locked out"},
+	{"lost_security_key", "You lost a security key"},
+	{"asked_by_user", "You asked for it"},
 }
 
 // ResetReasonCodes lists the codes of the reasons for a two-factor reset.
@@ -264,7 +272,11 @@ func resetReasonLabels(codes []string) string {
 	var labels []string
 	for _, r := range resetReasons {
 		if slices.Contains(codes, r.code) {
-			labels = append(labels, r.label)
+			label := r.label
+			if len(labels) > 0 { // one sentence: "You were locked out, you lost a security key"
+				label = strings.ToLower(label[:1]) + label[1:]
+			}
+			labels = append(labels, label)
 		}
 	}
 	return strings.Join(labels, ", ")
@@ -284,10 +296,11 @@ func TwoFactorResetForAll(to, reason string, when time.Time, zone string) Messag
 func twoFactorReset(to, reason string, when time.Time, zone string) Message {
 	return email{
 		Subject: "An administrator reset your two-factor",
-		Lines: []string{"An administrator removed the two-factor methods from your Guardian account. " +
+		Lines: []string{"An administrator removed the two-factor methods from your " + SiteName() + " account. " +
 			"If your account must use two-factor, you will be asked to set it up again at the next sign-in."},
-		Facts: []fact{{"When", When(when, zone)}, {"Reason", reason}},
-		NotMe: "Tell your administrator at once and change your password.",
+		Facts:      []fact{{"When", When(when, zone)}, {"Reason", reason}},
+		NotMeLabel: "Didn't expect this?",
+		NotMe:      "Change your password and tell an administrator at once.",
 	}.message(to)
 }
 
@@ -302,11 +315,11 @@ func GroupRequested(to, username, displayName, group, message, link, settings st
 	}
 	facts = append(facts, fact{"Group", group}, fact{"When", When(when, zone)})
 	if message = PlainText(message); message != "" {
-		facts = append(facts, fact{"Their message (their words, not Guardian's)", "“" + message + "”"})
+		facts = append(facts, fact{"Their message (their words, not ours)", "“" + message + "”"})
 	}
 	return email{
 		Subject: username + " asks to join " + group,
-		Lines:   []string{username + " asks to join the group " + group + " in Guardian. You can approve or deny the request."},
+		Lines:   []string{username + " asks to join the group " + group + " in " + SiteName() + ". You can approve or deny the request."},
 		Button:  &button{"Open the request", link},
 		Facts:   facts,
 		Footer:  "You get this because you decide who may join " + group + ". Choose how you get these under Notifications in your account: " + settings,
@@ -322,7 +335,7 @@ func GroupRequestDecided(to, group string, approved bool, link string, when time
 	return email{
 		Subject: subject,
 		Lines:   []string{line},
-		Button:  &button{"Your groups", link},
+		Button:  &button{"See your groups", link},
 		Facts:   []fact{{"When", When(when, zone)}},
 		Footer:  "You get this because you asked to join " + group + ".",
 	}.message(to)

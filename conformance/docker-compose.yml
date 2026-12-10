@@ -8,7 +8,7 @@
 # suite's own address, localhost.emobix.co.uk, which Guardian trusts for its back-channel logouts.
 services:
   guardian-db:
-    image: postgres:16
+    image: postgres:18
     environment:
       POSTGRES_USER: guardian
       POSTGRES_PASSWORD: guardian

@@ -45,7 +45,20 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       SMTP_SECURITY: none
-      MAIL_FROM: Local Guardian <no-reply@guardian.localhost>
+      MAIL_FROM: no-reply@guardian.localhost
+      # The look (docs/INSTALL.md, "Look"). Set any of these in .env (git-ignored) to try a theme; files go in
+      # theme.local/ (git-ignored too), which is mounted at /theme: THEME_BACKGROUND_IMAGE=/theme/background.jpg
+      THEME_TITLE: ${THEME_TITLE:-Local Guardian}
+      THEME_COLORS: ${THEME_COLORS:-}
+      THEME_BACKGROUND_COLOR: ${THEME_BACKGROUND_COLOR:-}
+      THEME_BACKGROUND_IMAGE: ${THEME_BACKGROUND_IMAGE:-}
+      THEME_LOGO: ${THEME_LOGO:-}
+      THEME_FAVICON: ${THEME_FAVICON:-}
+      # Local only: administrators, group owners and app admins need no two-factor, so a fresh database is
+      # quick to use. Two-factor still works for anyone who sets it up. Installations keep the default (true).
+      REQUIRE_ROLE_MFA: "false"
+    volumes:
+      - ./theme.local:/theme:ro
     # This machine only: the admin password above is known, and the sign-in pages run over plain http.
     ports:
       - "127.0.0.1:3001:3001"
@@ -111,13 +124,14 @@ services:
   postgres:
     container_name: guardian-postgres
     # Major version pinned on purpose: a new major cannot read the old data files.
-    image: postgres:16
+    # 18 or newer: the volume is /var/lib/postgresql (the data goes in a folder named after the major version).
+    image: postgres:18
     environment:
       POSTGRES_USER: guardian
       POSTGRES_PASSWORD: guardian-dev
       POSTGRES_DB: guardian
     volumes:
-      - postgres-db:/var/lib/postgresql/data
+      - postgres-db:/var/lib/postgresql
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:

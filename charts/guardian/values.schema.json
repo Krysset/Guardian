@@ -87,10 +87,34 @@
       }
     },
     "migrations": { "type": "object", "properties": { "mode": { "enum": ["startup", "job"] } } },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "maxLength": 60, "pattern": "^[^\\n\\r]*$" },
+        "colors": {
+          "type": "object",
+          "propertyNames": { "enum": ["text", "muted", "accent", "link", "surface", "line", "highlight", "danger", "warning", "success"] },
+          "additionalProperties": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", "description": "A colour as #rgb or #rrggbb." }
+        },
+        "background": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": { "type": "string", "pattern": "^(#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}))?$" },
+            "image": { "type": "string" }
+          }
+        },
+        "logo": { "type": "string" },
+        "favicon": { "type": "string" },
+        "volume": { "type": "object", "description": "A volume source holding the files, mounted read-only at /theme." }
+      }
+    },
     "config": {
       "type": "object",
       "properties": {
         "tlsPostQuantum": { "enum": ["prefer", "require"] },
+        "requireRoleMFA": { "type": "boolean" },
         "logFormat": { "enum": ["json", "text"] },
         "logLevel": { "enum": ["debug", "info", "warn", "error"] },
         "extraEnv": { "type": "object", "additionalProperties": { "type": "string" } },
@@ -109,7 +133,7 @@
             "requireEmail": { "type": "boolean" }
           },
           "if": { "required": ["host"], "properties": { "host": { "minLength": 1 } } },
-          "then": { "required": ["from"], "properties": { "from": { "minLength": 3, "description": "The sender. Required with a mail host." } } },
+          "then": { "required": ["from"], "properties": { "from": { "minLength": 3, "pattern": "^[^<>]+$", "description": "The sender address, without a name (the name is theme.title). Required with a mail host." } } },
           "else": { "properties": { "requireEmail": { "const": false, "description": "requireEmail needs a mail host." } } }
         },
         "loginLimits": {

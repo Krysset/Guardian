@@ -1,14 +1,15 @@
 <!-- AD13 Overview: the admin area's start page. Figures only: nothing here identifies a person. -->
 <script lang="ts">
+	import { site } from '#lib/site.svelte.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const o = $derived(data.overview!);
 </script>
 
-<svelte:head><title>Overview · Guardian</title></svelte:head>
+<svelte:head><title>Overview · Admin · {site.title}</title></svelte:head>
 
-<div class="ph"><h1>Overview</h1><p>How Guardian is doing: accounts, groups, apps and the last 24 hours.</p></div>
+<div class="ph"><h1>Overview</h1><p>How {site.title} is doing: accounts, groups, apps and the last 24 hours.</p></div>
 
 {#snippet stats(items: [number | string, string][])}
 	<div class="stats">
@@ -33,7 +34,7 @@
 	<h2 class="sec-h">Groups and apps</h2>
 	{@render stats([
 		[o.groups, 'Groups'],
-		[o.apps.enabled, 'Apps enabled'],
+		[o.apps.enabled, o.apps.enabled === 1 ? 'App enabled' : 'Apps enabled'],
 		[o.apps.disabled, o.apps.disabled === 1 ? 'App disabled' : 'Apps disabled']
 	])}
 	<p class="links"><a href="/admin/groups">Open groups</a> · <a href="/admin/apps">Open apps</a></p>

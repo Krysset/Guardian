@@ -85,7 +85,7 @@ func TestE2EResetLinksAndTheLastFactor(t *testing.T) {
 	// The username as the new password is refused, as everywhere else.
 	page := newBrowser(t)
 	body := readBody(t, page.get(link))
-	if strings.Contains(body, "This link has expired") {
+	if strings.Contains(body, "This link no longer works") {
 		t.Fatal("a fresh link does not work")
 	}
 	token := strings.TrimPrefix(link, "/reset?token=")
@@ -96,7 +96,7 @@ func TestE2EResetLinksAndTheLastFactor(t *testing.T) {
 	}
 
 	br.call("DELETE", "/api/v1/me/mfa/totp", nil, http.StatusNoContent)
-	if body := readBody(t, newBrowser(t).get(link)); !strings.Contains(body, "This link has expired") {
+	if body := readBody(t, newBrowser(t).get(link)); !strings.Contains(body, "This link no longer works") {
 		t.Error("a reset link still works after the last second factor was removed")
 	}
 }

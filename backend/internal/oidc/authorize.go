@@ -61,7 +61,7 @@ func parseAuthRequest(q url.Values) (*authRequest, *authError) {
 	app, err := db.GetAppByClientID(q.Get("client_id"))
 	if err != nil || !app.Enabled {
 		return nil, &authError{"invalid_client", "Unknown application.", false,
-			"client_id does not name a registered app that is enabled: check the client id in the app's configuration, and that the app is not disabled in Guardian"}
+			"The client_id does not name a registered, enabled app. Check the client id in the app's configuration, and that the app is not disabled in Guardian."}
 	}
 	redirectURI := q.Get("redirect_uri")
 	// Exact, or for an app without a secret a loopback IP on any port.
@@ -461,6 +461,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		web.Render(w, http.StatusForbidden, "noaccess", web.Page{
 			Title: "No access to " + req.App.PrettyName, App: req.App, Username: sess.Username,
 			CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + q.Encode(), Requestable: requestable, Notice: notice,
+			Req: q.Encode(), // "Back to the app" answers it access_denied, as Deny on the consent page does
 		})
 		return
 	}
@@ -593,7 +594,7 @@ func continueAs(w http.ResponseWriter, r *http.Request, req *authRequest, sess d
 		q.Del("prompt")
 	}
 	page := web.Page{Title: "Continue as " + sess.Username + "?", App: req.App, Username: sess.Username,
-		CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + r.URL.RawQuery, ContinueTo: "/authorize?" + q.Encode()}
+		CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + r.URL.RawQuery, ContinueTo: "/authorize?" + q.Encode(), Req: r.URL.RawQuery}
 	if create {
 		page.Notice = req.App.PrettyName + " asked to create a new account."
 		page.SwitchLabel = "Sign out and create an account"

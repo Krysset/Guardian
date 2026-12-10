@@ -1,5 +1,6 @@
 <!-- The settings an app has besides its name and access: shown on AD8, and folded away on AD9. -->
 <script lang="ts" module>
+	import { site } from '#lib/site.svelte.ts';
 	export type AppSettingsValue = {
 		description: string;
 		homepage_url: string;
@@ -14,7 +15,7 @@
 		signing_alg: 'RS256' | 'ES256' | 'ML-DSA-87';
 	};
 
-	export const ttlChoices: [number, string][] = [
+	const ttlChoices: [number, string][] = [
 		[60, '1 minute'],
 		[300, '5 minutes (recommended)'],
 		[900, '15 minutes'],
@@ -51,11 +52,28 @@
 	function toggleScope(name: string, on: boolean) {
 		value.scopes = on ? [...value.scopes, name] : value.scopes.filter((s) => s !== name);
 	}
+
+	let logoutList: { commit: () => boolean } | undefined = $state();
+	let backchannelList: { commit: () => boolean } | undefined = $state();
+	/** Adds the addresses typed but not added yet; false when one of them is not valid. */
+	export function commit(): boolean {
+		return (logoutList?.commit() ?? true) && (backchannelList?.commit() ?? true);
+	}
 </script>
 
+{#if locked}<p class="note locked">Settings that are greyed out can only be changed by a Guardian administrator.</p>{/if}
+
 <div class="grid2">
-	<div><label class="lbl" for="as-desc">Description</label><input class="in" id="as-desc" maxlength="1024" bind:value={value.description} placeholder="Optional" /><p class="hint">Shown on Home.</p></div>
-	<div><label class="lbl" for="as-home">Homepage</label><input class="in" id="as-home" type="url" bind:value={value.homepage_url} placeholder="https://…" /><p class="hint">Where Home opens the app. Without one it is not on Home.</p></div>
+	<div>
+		<label class="lbl" for="as-desc">Description <span class="opt">(optional)</span></label>
+		<textarea class="in" id="as-desc" maxlength="1024" rows="3" bind:value={value.description} aria-describedby="as-desc-hint"></textarea>
+		<p class="hint" id="as-desc-hint">Shown on Home.</p>
+	</div>
+	<div>
+		<label class="lbl" for="as-home">Homepage <span class="opt">(optional)</span></label>
+		<input class="in" id="as-home" type="url" bind:value={value.homepage_url} placeholder="https://…" aria-describedby="as-home-hint" />
+		<p class="hint" id="as-home-hint">Where Home opens the app. Without one it is not on Home.</p>
+	</div>
 	<div class="wide">
 		<span class="lbl">Logo</span>
 		{#if appId}
@@ -86,7 +104,9 @@
 		</select>
 		<p class="hint">Choose ES256 or ML-DSA-87 only if {appName} supports it. A change applies to the next sign-in or refresh.</p>
 	</div>
-	<div class="wide"><UriList id="as-logout" label="Sign-out redirect URIs" bind:uris={value.post_logout_redirect_uris} readonly={locked} hint="Where {appName} may send people after signing out. Optional.{locked ? ' Only a Guardian administrator can change them.' : ''}" /></div>
+	<div class="wide">
+		<UriList bind:this={logoutList} id="as-logout" label="Sign-out redirect URIs" bind:uris={value.post_logout_redirect_uris} readonly={locked} hint="Where {appName} may send people after signing out. Optional." />
+	</div>
 	{#if publicApp}
 		<div>
 			<label class="lbl" for="as-refresh">Staying signed in</label>
@@ -99,32 +119,31 @@
 	{/if}
 	<div class="wide">
 		<UriList
+			bind:this={backchannelList}
 			id="as-bc"
-			label="Back-channel logout URIs"
+			label="Back-channel sign-out URIs"
 			bind:uris={value.backchannel_logout_uris}
 			readonly={locked}
 			max={10}
-			hint="Let Guardian sign people out of {appName} at once. Several servers sharing {appName} can each have one (up to 10).{locked ? ' Only a Guardian administrator can change them.' : ''}"
+			hint="Let {site.title} sign people out of {appName} at once. Several servers sharing {appName} can each have one (up to 10)."
 		/>
 	</div>
 </div>
 
 <div class="switches">
 	<label class="switch">
-		<span><strong>Skip the consent screen</strong><span class="hint block">{locked ? 'Only a Guardian administrator can change this.' : 'For apps you run yourself.'}</span></span>
+		<span><strong>Skip the consent page</strong><span class="hint block">For apps you run yourself.</span></span>
 		<input type="checkbox" bind:checked={value.is_first_party} disabled={locked} />
 	</label>
 	<label class="switch">
-		<span><strong>Require two-factor</strong><span class="hint block">Signing in to {appName} asks for a code, or sets two-factor up first.{locked ? ' Only a Guardian administrator can change this.' : ''}</span></span>
+		<span><strong>Require two-factor</strong><span class="hint block">Signing in to {appName} asks for a code, or sets two-factor up first.</span></span>
 		<input type="checkbox" bind:checked={value.require_mfa} disabled={locked} />
 	</label>
 	{#if !publicApp && value.require_pkce !== undefined}
 		<label class="switch">
 			<span
 				><strong>Require PKCE</strong><span class="hint block"
-					>Recommended. Turn it off only for an app whose OIDC library cannot send PKCE: its sign-ins then rely on the ID token's nonce.{locked
-						? ' Only a Guardian administrator can change this.'
-						: ''}</span
+					>Recommended. Turn it off only for an app whose OIDC library cannot send PKCE: its sign-ins then rely on the ID token's nonce.</span
 				></span
 			>
 			<input type="checkbox" bind:checked={value.require_pkce} disabled={locked} />
@@ -134,7 +153,6 @@
 
 <fieldset class="scopes">
 	<legend class="lbl">Scopes {appName} may ask for</legend>
-	{#if locked}<p class="hint">Only a Guardian administrator can change these.</p>{/if}
 	{#each scopes as s (s.name)}
 		<label class="scope">
 			<input type="checkbox" checked={value.scopes.includes(s.name)} disabled={locked || s.name === 'openid'} onchange={(e) => toggleScope(s.name, e.currentTarget.checked)} />
@@ -144,34 +162,8 @@
 </fieldset>
 
 <style>
-	.wide {
-		grid-column: 1 / -1;
-	}
-	.switches {
-		display: flex;
-		flex-direction: column;
-		gap: 14px;
-		margin-top: 20px;
-	}
-	.switch {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 18px;
-		cursor: pointer;
-	}
-	.switch strong {
-		font-weight: 600;
-	}
-	.switch input {
-		width: 20px;
-		height: 20px;
-		accent-color: var(--accent);
-		flex: none;
-	}
-	.block {
-		display: block;
-		margin: 0;
+	.locked {
+		margin: 0 0 18px;
 	}
 	.scopes {
 		border: 0;
@@ -192,9 +184,8 @@
 	}
 	.scope input {
 		margin-top: 3px;
-		accent-color: var(--accent);
 	}
 	code {
-		font: 500 14px ui-monospace, Menlo, Consolas, monospace;
+		font: 500 14px var(--mono);
 	}
 </style>

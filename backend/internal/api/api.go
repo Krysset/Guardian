@@ -162,7 +162,7 @@ func delegated(w http.ResponseWriter, r *http.Request, owner func(accountID stri
 		}
 		via = "owner:" + key
 	}
-	return via, httpx.RequireMFASession(w, r)
+	return via, httpx.RequireRoleMFASession(w, r)
 }
 
 // listDelegated answers a list of every item to a Guardian admin, and to anyone else the items mine returns
@@ -173,11 +173,11 @@ func listDelegated[T any](w http.ResponseWriter, r *http.Request, all func() ([]
 	var items []T
 	var err error
 	if httpx.IsAdmin(r) {
-		if !httpx.RequireMFASession(w, r) {
+		if !httpx.RequireRoleMFASession(w, r) {
 			return
 		}
 		items, err = all()
-	} else if items, err = mine(httpx.AccountID(r)); err == nil && len(items) > 0 && !httpx.RequireMFASession(w, r) {
+	} else if items, err = mine(httpx.AccountID(r)); err == nil && len(items) > 0 && !httpx.RequireRoleMFASession(w, r) {
 		return
 	}
 	if err != nil {

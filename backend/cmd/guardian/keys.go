@@ -1,6 +1,8 @@
 package main
 
 import (
+	"guardian/internal/theme"
+
 	"context"
 	"errors"
 	"fmt"
@@ -225,8 +227,10 @@ func resetAllTOTP(c cli, ch change, cfg config.Config) int {
 		return 0
 	}
 	if m := cfg.Mail; m.Enabled() {
+		from, look := *m.From, theme.EmailFor(cfg.Theme)
+		from.Name = look.Title
 		mail.Configure(mail.SMTP{Host: m.Host, Port: m.Port, Username: m.Username, Password: m.Password,
-			Security: m.Security, From: *m.From}, mail.Site{Name: m.From.Name, Host: backup.IssuerHost(cfg.IssuerURL)})
+			Security: m.Security, From: from}, mail.Site{Name: look.Title, Host: backup.IssuerHost(cfg.IssuerURL), Colors: look.Email})
 	}
 	n, err := db.RemoveAllTOTP()
 	if err != nil {

@@ -6,27 +6,57 @@
 })();
 
 // Adds a show button to every password field, and centres the sign-in bar's content vertically.
-// The pages work without this script.
+// The pages work without this script. The button's name stays "Show password"; aria-pressed says whether it
+// is shown, and the icon crosses out. A shown password is hidden again when its form is sent.
 (function () {
-  var eye = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"></path>' +
-    '<circle cx="12" cy="12" r="3"></circle></svg>';
+  var open = '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle>';
+  var shut = '<path d="M3 3l18 18M10.6 5.1A9.7 9.7 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"></path>';
+  function icon(paths) {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+  }
   document.querySelectorAll('.password input').forEach(function (input) {
     var button = document.createElement('button');
     button.type = 'button';
     button.className = 'reveal';
-    button.innerHTML = eye;
+    button.innerHTML = icon(open);
     button.setAttribute('aria-label', 'Show password');
     button.setAttribute('aria-pressed', 'false');
-    button.addEventListener('click', function () {
-      var show = input.type === 'password';
+    function set(show) {
       input.type = show ? 'text' : 'password';
       button.setAttribute('aria-pressed', show ? 'true' : 'false');
-      button.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      button.innerHTML = icon(show ? shut : open);
+    }
+    button.addEventListener('click', function () {
+      set(input.type === 'password');
       input.focus();
     });
+    if (input.form) input.form.addEventListener('submit', function () { set(false); });
     input.parentNode.appendChild(button);
   });
+})();
+
+// After a form came back with a mistake, the keyboard goes to the first field with one, which reads its
+// error (aria-describedby). An error about the whole form (a banner) leaves the page's own autofocus.
+(function () {
+  var bad = document.querySelector('[aria-invalid="true"]');
+  if (bad) bad.focus();
+})();
+
+// The consent page's list: a tab stop (to scroll it by keyboard) only while it has more than it shows, and
+// a fade at its end then.
+(function () {
+  var list = document.querySelector('.scroll');
+  if (!list) return;
+  function check() {
+    var more = list.scrollHeight > list.clientHeight + 1;
+    list.classList.toggle('overflows', more);
+    if (more) list.setAttribute('tabindex', '0');
+    else list.removeAttribute('tabindex');
+  }
+  check();
+  if (window.ResizeObserver) new ResizeObserver(check).observe(list);
+  else window.addEventListener('resize', check);
 })();
 
 // Centre the logo and the content in the bar, and keep the logo cut out of the glass at the logo's place.

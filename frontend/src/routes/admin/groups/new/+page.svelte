@@ -3,13 +3,19 @@
      the app. With ?copy=<id> it copies a group (A29): every field starts from the original and can be
      changed, and the members and their expiry dates come along; app links do not. -->
 <script lang="ts">
-	import { goto, refreshAll } from '$app/navigation';
+	import { site } from '#lib/site.svelte.ts';
+	import { goto } from '$app/navigation';
 	import { api, ApiError } from '#lib/api/client.ts';
-	import { messageOf } from '#lib/format.ts';
+	import { actions } from '#lib/actions.svelte.ts';
+	import Notice from '#lib/components/Notice.svelte';
+	import { focusFirstInvalid, focusId } from '#lib/forms.ts';
+	import { guardLeaving } from '#lib/unsaved.svelte.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
+	const act = actions();
 
+	// The page is made again for each group copied (+layout.svelte), so the copy's source is fixed here.
 	// svelte-ignore state_referenced_locally
 	const source = data.source;
 	let key = $state(source ? `${source.key}-copy`.slice(0, 63) : '');
@@ -18,8 +24,10 @@
 	let owner = $state(source?.owner_group_id ?? '');
 	let oneApp = $state<'' | 'yes' | 'no'>('');
 	let app = $state('');
-	let errors = $state<{ key?: string; name?: string; oneApp?: string; app?: string; form?: string }>({});
-	let busy = $state(false);
+	let errors = $state<{ key?: string; name?: string; oneApp?: string; app?: string }>({});
+	let formEl: HTMLFormElement | undefined = $state();
+	let created = false;
+	guardLeaving(() => !created && !source && Boolean(displayName.trim() || description.trim()));
 
 	// The key follows the display name ("Test group" → "test-group") until it is typed in by hand; clearing it
 	// makes it follow again.
@@ -45,6 +53,7 @@
 
 	async function create(event: SubmitEvent) {
 		event.preventDefault();
+		if (act.busy) return;
 		const e: typeof errors = {};
 		if (!keyOk) e.key = 'Use 2–63 lowercase letters, digits, dots, dashes or underscores, starting with a letter or digit.';
 		else if (taken) e.key = 'A group already has that key.';
@@ -54,29 +63,40 @@
 			else if (oneApp === 'yes' && !app) e.app = 'Choose the app.';
 		}
 		errors = e;
-		if (Object.keys(e).length) return;
-		busy = true;
-		try {
-			const fields = {
-				key,
-				display_name: displayName.trim(),
-				...(description.trim() ? { description: description.trim() } : {}),
-				...(owner ? { owner_group_id: owner } : {})
-			};
-			const g = source
-				? await api.post('/groups/{group}/copy', { path: { group: source.id }, body: fields })
-				: await api.post('/groups', { body: { ...fields, ...(oneApp === 'yes' ? { bound_app_id: app } : {}) } });
-			await refreshAll();
-			await goto(`/admin/groups/${g.id}`);
-		} catch (err) {
-			errors = err instanceof ApiError && err.status === 409 ? { key: err.message } : { form: messageOf(err) };
-		} finally {
-			busy = false;
+		if (Object.keys(e).length) return e.oneApp && !e.key && !e.name ? focusId('one-yes') : focusFirstInvalid(formEl);
+		const fields = {
+			key,
+			display_name: displayName.trim(),
+			...(description.trim() ? { description: description.trim() } : {}),
+			...(owner ? { owner_group_id: owner } : {})
+		};
+		let id = '';
+		const ok = await act.run(
+			'create',
+			async () => {
+				try {
+					const g = source
+						? await api.post('/groups/{group}/copy', { path: { group: source.id }, body: fields, reason: 'copy a group with an owner group' })
+						: await api.post('/groups', { body: { ...fields, ...(oneApp === 'yes' ? { bound_app_id: app } : {}) }, reason: 'create a group with an owner group' });
+					id = g.id;
+				} catch (err) {
+					if (err instanceof ApiError && err.status === 409) {
+						errors = { key: err.message };
+						focusFirstInvalid(formEl);
+						throw new ApiError(409, 'cancelled', err.message);
+					}
+					throw err;
+				}
+			}
+		);
+		if (ok) {
+			created = true;
+			goto(`/admin/groups/${id}`, { state: { flash: source ? `${fields.display_name} is created, with the same members.` : `${fields.display_name} is created. Add its members below.` } });
 		}
 	}
 </script>
 
-<svelte:head><title>{source ? 'Copy group' : 'New group'} · Guardian</title></svelte:head>
+<svelte:head><title>{source ? 'Copy group' : 'New group'} · Groups · Admin · {site.title}</title></svelte:head>
 
 {#if source}
 	<div class="ph">
@@ -88,13 +108,13 @@
 	<div class="ph"><p class="crumb"><a href="/admin/groups">Groups</a> / New</p><h1>New group</h1></div>
 {/if}
 
-<form class="card" onsubmit={create} novalidate>
-	<h2 class="sec-h">Group</h2>
+<form class="card" bind:this={formEl} onsubmit={create} novalidate aria-labelledby="group-h">
+	<h2 class="sec-h" id="group-h">Group</h2>
 	<div class="grid2 fields">
 		<div>
 			<label class="lbl" for="nn">Display name</label>
-			<input class="in" id="nn" maxlength="128" bind:value={displayName} oninput={nameTyped} aria-invalid={errors.name ? 'true' : undefined} />
-			{#if errors.name}<p class="err-t">{errors.name}</p>{/if}
+			<input class="in" id="nn" maxlength="128" bind:value={displayName} oninput={nameTyped} aria-invalid={errors.name ? 'true' : undefined} aria-describedby={errors.name ? 'nn-err' : undefined} />
+			{#if errors.name}<p class="err-t" id="nn-err">{errors.name}</p>{/if}
 		</div>
 		<div>
 			<label class="lbl" for="nk">Key</label>
@@ -106,11 +126,11 @@
 			<p class="hint" id="nk-hint"><strong>Never changes.</strong> Used as an identifier for apps.</p>
 		</div>
 		<div>
-			<label class="lbl" for="nd">Description</label>
-			<input class="in" id="nd" maxlength="1024" bind:value={description} placeholder="Optional" />
+			<label class="lbl" for="nd">Description <span class="opt">(optional)</span></label>
+			<textarea class="in" id="nd" maxlength="1024" rows="3" bind:value={description}></textarea>
 		</div>
 		<div>
-			<label class="lbl" for="no">Owner group <span class="optional">(optional)</span></label>
+			<label class="lbl" for="no">Owner group <span class="opt">(optional)</span></label>
 			<select class="in" id="no" bind:value={owner}>
 				<option value="">None: only administrators</option>
 				{#each data.groups as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
@@ -124,35 +144,34 @@
 	{:else}
 	<fieldset class="one-app" aria-describedby={errors.oneApp ? 'oa-err' : undefined}>
 		<legend class="lbl">Is this group for one app only?</legend>
-		<div class="grid2">
-			<label class="radio"><input type="radio" name="one" value="yes" bind:group={oneApp} /><span><strong>Yes</strong><span class="hint block">It is bound to that app for good and can't be linked to any other.</span></span></label>
+		<div class="choices">
+			<label class="radio"><input type="radio" id="one-yes" name="one" value="yes" bind:group={oneApp} /><span><strong>Yes</strong><span class="hint block">It is bound to that app for good and can't be linked to any other.</span></span></label>
 			<label class="radio"><input type="radio" name="one" value="no" bind:group={oneApp} /><span><strong>No</strong><span class="hint block">It can be linked to any number of apps.</span></span></label>
 		</div>
 		{#if errors.oneApp}<p class="err-t" id="oa-err">{errors.oneApp}</p>{/if}
 		{#if oneApp === 'yes'}
 			<div class="which">
 				<label class="lbl" for="na">Which app?</label>
-				<select class="in" id="na" bind:value={app} aria-invalid={errors.app ? 'true' : undefined}>
+				<select class="in" id="na" bind:value={app} aria-invalid={errors.app ? 'true' : undefined} aria-describedby="na-hint">
 					<option value="">Choose an app</option>
 					{#each apps as a (a.id)}<option value={a.id}>{a.pretty_name}</option>{/each}
 				</select>
-				{#if errors.app}<p class="err-t">{errors.app}</p>{:else}<p class="hint">The group is linked to it, so its members can sign in to it.</p>{/if}
+				{#if errors.app}<p class="err-t" id="na-hint">{errors.app}</p>{:else}<p class="hint" id="na-hint">The group is linked to it, so its members can sign in to it.</p>{/if}
 			</div>
 		{/if}
 	</fieldset>
 	{/if}
 
-	{#if errors.form}<p class="err-msg msg" role="alert">{errors.form}</p>{/if}
-	<div class="actions"><a class="btn alt" href={source ? `/admin/groups/${source.id}` : '/admin/groups'}>Cancel</a><button class="btn" type="submit" disabled={busy}>{source ? 'Create copy' : 'Create'}</button></div>
+	<div class="actions">
+		<Notice note={act.note} at="create" />
+		<a class="btn alt" href={source ? `/admin/groups/${source.id}` : '/admin/groups'}>Cancel</a>
+		<button class="btn" type="submit" aria-disabled={!!act.busy}>{source ? 'Create copy' : 'Create'}</button>
+	</div>
 </form>
 
 <style>
 	.fields {
 		margin-top: 14px;
-	}
-	.optional {
-		color: var(--mute);
-		font-weight: 400;
 	}
 	.rule.ok {
 		color: var(--ok);
@@ -165,43 +184,11 @@
 		padding: 0;
 		margin: 22px 0 0;
 	}
-	.radio {
-		display: flex;
-		gap: 12px;
-		align-items: flex-start;
-		padding: 14px 16px;
-		border: 1px solid var(--line);
-		border-radius: 8px;
-		cursor: pointer;
-	}
-	.radio:has(input:checked) {
-		border-color: var(--accent);
-		background: var(--sel);
-	}
-	.radio input {
-		margin-top: 4px;
-		accent-color: var(--accent);
-	}
-	.radio strong {
-		font-weight: 600;
-	}
-	.block {
-		display: block;
-	}
 	.which {
 		margin-top: 16px;
 		max-width: 420px;
 	}
-	.msg {
-		margin: 16px 0 0;
-	}
 	.copy-note {
 		margin: 20px 0 0;
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 12px;
-		margin-top: 20px;
 	}
 </style>

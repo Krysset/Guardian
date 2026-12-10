@@ -32,7 +32,7 @@ jobs:
         working-directory: backend
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_USER: guardian
           POSTGRES_PASSWORD: guardian

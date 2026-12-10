@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"errors"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/gif"
 	"image/jpeg"
@@ -81,38 +80,54 @@ func ReadUpload(r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
-// scaleDown returns src as RGBA, scaled so neither side exceeds max (box filter: each output pixel is the
-// average of the source pixels it covers, in premultiplied alpha).
+// scaleDown returns src as RGBA, scaled so neither side exceeds max.
 func scaleDown(src image.Image, max int) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= max && h <= max {
-		out := image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.Draw(out, out.Bounds(), src, b.Min, draw.Src)
-		return out
+		return ToRGBA(src)
 	}
 	nw, nh := max, h*max/w
 	if h > w {
 		nw, nh = w*max/h, max
 	}
-	nw, nh = maxInt(nw, 1), maxInt(nh, 1)
+	return Scale(ToRGBA(src), maxInt(nw, 1), maxInt(nh, 1))
+}
+
+// ToRGBA returns src as an RGBA image whose bounds start at 0,0.
+func ToRGBA(src image.Image) *image.RGBA {
+	b := src.Bounds()
+	out := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(out, out.Bounds(), src, b.Min, draw.Src)
+	return out
+}
+
+// Scale returns src scaled to nw by nh pixels, for shrinking (box filter: each output pixel is the average
+// of the source pixels it covers, in premultiplied alpha, as RGBA stores them).
+func Scale(src *image.RGBA, nw, nh int) *image.RGBA {
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	out := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	for y := 0; y < nh; y++ {
-		y0, y1 := b.Min.Y+y*h/nh, b.Min.Y+maxInt((y+1)*h/nh, y*h/nh+1)
+		y0, y1 := y*h/nh, maxInt((y+1)*h/nh, y*h/nh+1)
 		for x := 0; x < nw; x++ {
-			x0, x1 := b.Min.X+x*w/nw, b.Min.X+maxInt((x+1)*w/nw, x*w/nw+1)
+			x0, x1 := x*w/nw, maxInt((x+1)*w/nw, x*w/nw+1)
 			var r, g, bl, a, n uint64
 			for sy := y0; sy < y1; sy++ {
+				row := src.Pix[sy*src.Stride:]
 				for sx := x0; sx < x1; sx++ {
-					cr, cg, cb, ca := src.At(sx, sy).RGBA()
-					r, g, bl, a, n = r+uint64(cr), g+uint64(cg), bl+uint64(cb), a+uint64(ca), n+1
+					p := row[sx*4 : sx*4+4]
+					r, g, bl, a, n = r+uint64(p[0]), g+uint64(p[1]), bl+uint64(p[2]), a+uint64(p[3]), n+1
 				}
 			}
-			out.SetRGBA64(x, y, color.RGBA64{R: uint16(r / n), G: uint16(g / n), B: uint16(bl / n), A: uint16(a / n)})
+			o := out.Pix[y*out.Stride+x*4:]
+			o[0], o[1], o[2], o[3] = uint8(r/n), uint8(g/n), uint8(bl/n), uint8(a/n)
 		}
 	}
 	return out
 }
+
+// Opaque reports whether every pixel of img is fully opaque.
+func Opaque(img *image.RGBA) bool { return opaque(img) }
 
 func opaque(img *image.RGBA) bool {
 	for i := 3; i < len(img.Pix); i += 4 {

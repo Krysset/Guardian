@@ -5,7 +5,7 @@
           </a></li>{{end}}
         </ul>{{end}}
 {{define "content"}}
-      <h1>Welcome to Guardian</h1>
+      <h1>Welcome to {{title}}</h1>
       <p class="who">Signed in as <strong>{{.Username}}</strong></p>
       {{if .Connected}}
       <div class="section"><div class="gets"><h2>Your connected apps</h2></div>

@@ -94,11 +94,9 @@ func TestE2ESignUpWithAnEmailWaitsForItsConfirmation(t *testing.T) {
 		t.Fatal("the account was signed in before its address was confirmed")
 	}
 	inbox := readBody(t, br.get("/signup/inbox"))
-	if !strings.Contains(inbox, "Check your inbox") || !strings.Contains(inbox, "l•••@hyrule.example") {
-		t.Errorf("the check-your-inbox page does not show the masked address: %.400s", inbox)
-	}
-	if strings.Contains(inbox, "link@hyrule.example") {
-		t.Error("the check-your-inbox page shows the whole address")
+	// The whole address, so a typo can be seen: only the browser that typed it gets here.
+	if !strings.Contains(inbox, "Check your inbox") || !strings.Contains(inbox, "link@hyrule.example") {
+		t.Errorf("the check-your-inbox page does not show the address: %.400s", inbox)
 	}
 	first := linkIn(t, "link@hyrule.example", "Confirm your email address")
 	if m, _ := mailbox.WaitFor("link@hyrule.example", "Confirm"); !strings.Contains(m.Text, "finish creating the account") {
@@ -216,7 +214,7 @@ func TestE2ETheFirstAccountToConfirmAnAddressGetsIt(t *testing.T) {
 	// A taken address looks like any other here; its owner is told instead, and no link is made.
 	resp = a.postForm("/signup/inbox", url.Values{"csrf": {a.csrf()}, "action": {"change"}, "email": {"kokiri@forest.example"}})
 	wantStatus(t, resp, http.StatusOK)
-	if body := readBody(t, resp); strings.Contains(body, "in use") || !strings.Contains(body, "k•••@forest.example") {
+	if body := readBody(t, resp); strings.Contains(body, "in use") || !strings.Contains(body, "kokiri@forest.example") {
 		t.Error("changing to a taken address must look like any other change")
 	}
 	if m, ok := mailbox.WaitFor("kokiri@forest.example", "You already have an account"); !ok || strings.Contains(m.Text, "/confirm?") {
@@ -224,7 +222,7 @@ func TestE2ETheFirstAccountToConfirmAnAddressGetsIt(t *testing.T) {
 	}
 	resp = a.postForm("/signup/inbox", url.Values{"csrf": {a.csrf()}, "action": {"change"}, "email": {"saria@forest.example"}})
 	wantStatus(t, resp, http.StatusOK)
-	if body := readBody(t, resp); !strings.Contains(body, "s•••@forest.example") {
+	if body := readBody(t, resp); !strings.Contains(body, "saria@forest.example") {
 		t.Error("the page does not show the new address")
 	}
 	resp = a.confirm(linkIn(t, "saria@forest.example", "Confirm"))
@@ -310,12 +308,12 @@ func TestE2EPasswordResetByEmail(t *testing.T) {
 	}
 
 	// The link works once.
-	if body := readBody(t, br.get(link)); !strings.Contains(body, "This link has expired") {
+	if body := readBody(t, br.get(link)); !strings.Contains(body, "This link no longer works") {
 		t.Error("a used reset link still shows the form")
 	}
 	resp = post("another-password-1", "another-password-1")
 	wantStatus(t, resp, http.StatusOK)
-	if body := readBody(t, resp); !strings.Contains(body, "This link has expired") {
+	if body := readBody(t, resp); !strings.Contains(body, "This link no longer works") {
 		t.Error("a used reset link still changes the password")
 	}
 }

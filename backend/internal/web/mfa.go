@@ -58,6 +58,12 @@ type mfaFlow struct {
 	// Password is a fingerprint of the account's password hash when the flow began: a password change or
 	// reset in between ends the flow.
 	Password string `json:"w"`
+	// NewPassword: the account has a temporary password and must set two-factor up. It chooses its own
+	// password first (S3, within the flow), so the second factor is never set up on a password someone
+	// else knows. Steps is how many pages the setup takes in all (2, or 3 with the new password), for
+	// "Step 2 of 3" on each.
+	NewPassword bool `json:"n,omitempty"`
+	Steps       int  `json:"k,omitempty"`
 }
 
 // passwordFingerprint identifies the account's current password hash without revealing it.
@@ -93,7 +99,10 @@ func startMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow) {
 	}
 	httpx.SetFlowCookie(w, mfaCookie, sealed, mfaFlowLifetime)
 	target := "/mfa"
-	if f.Setup {
+	switch {
+	case f.NewPassword:
+		target = "/password"
+	case f.Setup:
 		target = "/mfa/setup"
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
@@ -136,7 +145,7 @@ func StepUp(w http.ResponseWriter, r *http.Request, accountID, returnTo, appName
 		ServerError(w, r, err)
 		return
 	}
-	startMFAFlow(w, r, mfaFlow{Account: accountID, Purpose: "stepup", Setup: !has,
+	startMFAFlow(w, r, mfaFlow{Account: accountID, Purpose: "stepup", Setup: !has, Steps: 2,
 		Reason: appName + " requires two-factor.", ReturnTo: returnTo})
 }
 
@@ -159,7 +168,11 @@ func stepUpPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, continueTo(returnTo), http.StatusFound)
 		return
 	}
-	StepUp(w, r, sess.AccountID, returnTo, "This page")
+	area := "The admin area"
+	if strings.HasPrefix(returnTo, "/account") {
+		area = "This part of your account"
+	}
+	StepUp(w, r, sess.AccountID, returnTo, area)
 }
 
 // ErrTooManyAttempts means too many wrong codes; the account must wait.
@@ -300,6 +313,26 @@ func NewTOTPSetup(acct db.Account) (TOTPSetupView, error) {
 		return TOTPSetupView{}, err
 	}
 	return TOTPSetupView{Secret: secret, OTPAuthURI: uri, SetupToken: token,
+		QRCode: "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())}, nil
+}
+
+// totpSetupFor shows the setup of the token given, while it is still valid (a page shown again after a wrong
+// password), or a new one.
+func totpSetupFor(acct db.Account, token ...string) (TOTPSetupView, error) {
+	if len(token) == 0 || token[0] == "" {
+		return NewTOTPSetup(acct)
+	}
+	s, err := openSetup(token[0], acct.ID, "scan")
+	if err != nil {
+		return NewTOTPSetup(acct)
+	}
+	uri := auth.OTPAuthURI(mail.SiteName(), acct.Username, s.Secret)
+	code, err := qr.Encode(uri, qr.M)
+	if err != nil {
+		return TOTPSetupView{}, err
+	}
+	code.Scale = 6
+	return TOTPSetupView{Secret: s.Secret, OTPAuthURI: uri, SetupToken: token[0],
 		QRCode: "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())}, nil
 }
 
@@ -473,6 +506,7 @@ func renderMFA(w http.ResponseWriter, r *http.Request, f mfaFlow, mode string, p
 		mode = mfaMode(r, st)
 	}
 	page.Title = "Two-factor"
+	page.StepUp = f.Purpose == "stepup"
 	page.Recovery, page.Key = mode == "recovery", mode == "key"
 	page.HasTOTP, page.HasKeys = st.TOTP, len(st.SecurityKeys) > 0
 	if page.Key {
@@ -633,14 +667,20 @@ func startReplacingSession(w http.ResponseWriter, r *http.Request, accountID str
 	return httpx.StartSession(w, r, accountID, amr...)
 }
 
-// mfaCancel is "Sign out" on the two-factor pages: it drops the waiting sign-in, and ends the session of
-// a step-up.
+// mfaCancel leaves the two-factor pages. A sign-in waiting for its second factor ("Cancel sign-in") is
+// dropped. A step-up ("Not now") keeps its session, which simply did not step up, and goes Home: the person
+// stays signed in to everything else.
 func mfaCancel(w http.ResponseWriter, r *http.Request) {
 	if !httpx.CSRFValid(r) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
+	f, ok := readMFAFlow(r)
 	httpx.ClearFlowCookie(w, mfaCookie)
+	if ok && f.Purpose == "stepup" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	if sess, ok := httpx.SessionFromRequest(r); ok {
 		endSession(r, sess, "two-factor")
 		httpx.ClearSessionCookie(w)
@@ -655,7 +695,7 @@ func mfaCancel(w http.ResponseWriter, r *http.Request) {
 // of an account that already has one.
 func setupAccount(r *http.Request) (mfaFlow, db.Account, bool) {
 	f, ok := readMFAFlow(r)
-	if !ok || !f.Setup {
+	if !ok || !f.Setup || f.NewPassword {
 		return mfaFlow{}, db.Account{}, false
 	}
 	if has, err := db.HasSecondFactor(f.Account); err != nil || has {
@@ -730,10 +770,21 @@ func ReauthSucceeded(accountID string) {
 	db.RateLimitReset(reauthKey(accountID), ReauthWindow)
 }
 
-// renderSetup shows S15: the authenticator app (a QR code), or a security key (?method=key).
-func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Account, key bool, page Page, status int) {
+// setupSteps says where in the setup a page is ("Step 2 of 3"), or nothing for a setup of one page.
+func setupSteps(f mfaFlow, n int) *Steps {
+	if f.Steps < 2 {
+		return nil
+	}
+	return &Steps{N: f.Steps - 2 + n, Of: f.Steps}
+}
+
+// renderSetup shows S15: the authenticator app (a QR code), or a security key (?method=key). reuse is the
+// setup token of the QR code already shown, so a wrong password leaves the code the person may have scanned.
+func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Account, key bool, page Page, status int, reuse ...string) {
 	page.Title, page.Message, page.Key = "Set up two-factor", f.Reason, key
 	page.AskPassword = f.Purpose == "stepup"
+	page.StepUp = f.Purpose == "stepup"
+	page.Steps = setupSteps(f, 1)
 	if key {
 		opts, token, err := passkey.BeginRegistration(acct.ID)
 		if err != nil {
@@ -742,7 +793,7 @@ func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Acco
 		}
 		page.KeyOptions, page.Token = string(opts), token
 	} else {
-		view, err := NewTOTPSetup(acct)
+		view, err := totpSetupFor(acct, reuse...)
 		if err != nil {
 			Fail(w, r, fault.Internal.From(err).With("failed to start a two-factor setup"))
 			return
@@ -755,6 +806,10 @@ func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Acco
 }
 
 func mfaSetupPage(w http.ResponseWriter, r *http.Request) {
+	if f, ok := readMFAFlow(r); ok && f.NewPassword {
+		http.Redirect(w, r, "/password", http.StatusFound)
+		return
+	}
 	f, acct, ok := setupAccount(r)
 	if !ok {
 		http.Redirect(w, r, "/login", http.StatusFound)
@@ -763,9 +818,9 @@ func mfaSetupPage(w http.ResponseWriter, r *http.Request) {
 	renderSetup(w, r, f, acct, r.URL.Query().Get("method") == "key", Page{}, http.StatusOK)
 }
 
-func showCodes(w http.ResponseWriter, r *http.Request, codes []string, token string, errs map[string]string, status int) {
+func showCodes(w http.ResponseWriter, r *http.Request, f mfaFlow, codes []string, token string, errs map[string]string, status int) {
 	Render(w, status, "recoverycodes", Page{Title: "Recovery codes", CSRF: httpx.CSRFToken(w, r),
-		Codes: codes, Token: token, FieldErrors: errs})
+		Codes: codes, Token: token, FieldErrors: errs, Steps: setupSteps(f, 2)})
 }
 
 func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -783,7 +838,7 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	// second factor, and with it the right to make protected changes.
 	if step := r.PostFormValue("step"); f.Purpose == "stepup" && (step == "scan" || step == "key") {
 		if msg := confirmPassword(r, acct.ID, r.PostFormValue("current_password")); msg != "" {
-			renderSetup(w, r, f, acct, step == "key", Page{FieldErrors: map[string]string{"current_password": msg}}, http.StatusBadRequest)
+			renderSetup(w, r, f, acct, step == "key", Page{FieldErrors: map[string]string{"current_password": msg}}, http.StatusBadRequest, r.PostFormValue("token"))
 			return
 		}
 	}
@@ -797,7 +852,7 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			http.Redirect(w, r, "/mfa/setup", http.StatusSeeOther)
 		default:
-			showCodes(w, r, codes, next, nil, http.StatusOK)
+			showCodes(w, r, f, codes, next, nil, http.StatusOK)
 		}
 	case "key":
 		name, valid := KeyName(r.PostFormValue("name"))
@@ -822,14 +877,14 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		case saved != nil:
 			completeMFAFlow(w, r, f, "hwk", map[string]any{"method": "security_key", "set_up": true})
 		default:
-			showCodes(w, r, codes, next, nil, http.StatusOK)
+			showCodes(w, r, f, codes, next, nil, http.StatusOK)
 		}
 	case "codes":
 		token := r.PostFormValue("token")
 		amr, err := FinishSetup(r.Context(), acct, token, r.PostFormValue("code"), httpx.ClientIP(r))
 		switch {
 		case errors.Is(err, ErrWrongCode):
-			showCodes(w, r, SetupCodes(acct.ID, token), token, map[string]string{"code": fault.NotARecoveryCode.Message}, http.StatusBadRequest)
+			showCodes(w, r, f, SetupCodes(acct.ID, token), token, map[string]string{"code": fault.NotARecoveryCode.Message}, http.StatusBadRequest)
 		case err != nil:
 			http.Redirect(w, r, "/mfa/setup", http.StatusSeeOther)
 		default:

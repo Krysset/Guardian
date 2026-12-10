@@ -4,8 +4,10 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="color-scheme" content="dark" />
-		<link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+		<link rel="icon" href="/static/favicon" />
 		%sveltekit.head%
+		<!-- Guardian's THEME_* settings: after the app's own stylesheet, whose colours it replaces. -->
+		<link rel="stylesheet" href="/static/theme-ui.css" />
 	</head>
 	<body>
 		<div class="app">%sveltekit.body%</div>

@@ -24,6 +24,7 @@ import (
 	"guardian/internal/oidc"
 	"guardian/internal/passkey"
 	db "guardian/internal/store"
+	"guardian/internal/theme"
 	"guardian/internal/web"
 )
 
@@ -53,10 +54,17 @@ func Run(ctx context.Context, cfg config.Config) error {
 	schedule.Lifetime = cfg.SigningKeyLifetime
 	auth.MaintainKeys(keys, schedule, cfg.KeyringFile) // re-encrypts and sets the metrics at once
 	auth.RunKeyMaintenance(ctx, keys, schedule, cfg.KeyringFile)
+	look, err := theme.Build(cfg.Theme)
+	if err != nil {
+		return fmt.Errorf("theme: %w", err)
+	}
 	Configure(cfg, keys)
+	ApplyTheme(look, cfg)
 	if m := cfg.Mail; m.Enabled() {
+		from := *m.From
+		from.Name = look.Title
 		mail.Configure(mail.SMTP{Host: m.Host, Port: m.Port, Username: m.Username, Password: m.Password,
-			Security: m.Security, From: *m.From}, mail.Site{Name: m.From.Name, Host: issuerHost(cfg.IssuerURL)})
+			Security: m.Security, From: from}, mail.Site{Name: look.Title, Host: issuerHost(cfg.IssuerURL), Colors: look.Email})
 	} else {
 		slog.WarnContext(ctx, "email is off (no SMTP_HOST): sign-up has no email field and only administrators can reset passwords")
 	}
@@ -145,12 +153,22 @@ var buildInfo = promauto.NewGaugeVec(prometheus.GaugeOpts{
 
 func init() { buildInfo.WithLabelValues(Version).Set(1) }
 
+// ApplyTheme makes look the look of the pages and emails, and its title the name authenticator apps show.
+func ApplyTheme(look *theme.Theme, cfg config.Config) {
+	web.SetTheme(look)
+	mail.SetSite(mail.Site{Name: look.Title, Host: issuerHost(cfg.IssuerURL), Colors: look.Email})
+}
+
 // Configure hands the validated configuration and the signing keys to the HTTP packages. It must be
 // called once before serving; tests that build the routers call it too.
 func Configure(cfg config.Config, keys *auth.Keys) {
 	httpx.Configure(cfg)
 	web.Configure(cfg)
-	if err := passkey.Configure(cfg.IssuerURL, cfg.AllowedOrigins, "Guardian"); err != nil {
+	title := cfg.Theme.Title
+	if title == "" {
+		title = theme.DefaultTitle
+	}
+	if err := passkey.Configure(cfg.IssuerURL, cfg.AllowedOrigins, title); err != nil {
 		slog.Error("security keys and passkeys are off", "error", err)
 	}
 	db.DeletionGrace = cfg.DeletionGrace

@@ -1,3 +1,4 @@
+import { site } from '#lib/site.svelte.ts';
 // Audit events in words, for recent activity (AD2, AD8) and the audit log (AD11). Unknown events show
 // their type.
 import type { Schema } from '#lib/api/client.ts';
@@ -30,10 +31,10 @@ const words: Record<string, string> = {
 	'account.admin_recovered': 'Made an administrator from the database (runbook)',
 	'password.changed': 'Password changed',
 	'password.set_by_admin': 'Temporary password set',
-	'password.reset_requested': 'Password reset asked for',
+	'password.reset_requested': 'Password reset requested',
 	'password.reset': 'Password reset',
 	'password.removed': 'Password removed (passkeys only)',
-	'email.change_requested': 'Email change asked for',
+	'email.change_requested': 'Email change requested',
 	'email.change_cancelled': 'Email change cancelled',
 	'email.confirmed': 'Email address confirmed',
 	'email.removed': 'Email address removed',
@@ -90,7 +91,7 @@ export const eventGroups: { label: string; types: string[] }[] = [
 	['Accounts', ['account.', 'password.', 'email.']],
 	['Groups', ['group.']],
 	['Apps', ['app.', 'consent.', 'token.']],
-	['Guardian', ['signing_key.', 'backup.']]
+	['Keys and backups', ['signing_key.', 'backup.']]
 ].map(([label, prefixes]) => ({
 	label: label as string,
 	types: Object.keys(words).filter((t) => (prefixes as string[]).some((p) => t === p || (p.endsWith('.') && t.startsWith(p))))
@@ -174,13 +175,13 @@ export function summary(e: Schema<'AuditEntry'>): string {
 	return parts.filter(Boolean).join(' · ');
 }
 
-// who names whoever did it: an account, an app acting by itself, Guardian on its own schedule or from the
+// who names whoever did it: an account, an app acting by itself, Guardian (by its title) on its own schedule or from the
 // command line, or someone unknown (a failed sign-in with no such account, a bot).
 export function who(e: Schema<'AuditEntry'>): string {
 	if (e.actor_username) return e.actor_username;
 	if (e.actor_account_id) return 'An erased account';
 	if (e.actor_app_id) return e.app_name || 'A deleted app';
 	const m = (e.metadata ?? {}) as Metadata;
-	if (m.by === 'schedule' || /^(signing_key|backup)\./.test(e.event_type)) return 'Guardian';
+	if (m.by === 'schedule' || /^(signing_key|backup)\./.test(e.event_type)) return site.title;
 	return 'Someone';
 }

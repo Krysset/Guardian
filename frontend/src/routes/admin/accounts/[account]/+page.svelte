@@ -1,81 +1,86 @@
 <!-- AD2 Account: profile and email (masked until shown; an address set here counts as confirmed), access
      (sign out everywhere, a temporary password, two-factor reset with a reason, disable or enable), groups
-     with expiry, recent activity, and delete or erase. -->
+     with expiry, recent activity, and delete or erase. A sign-up still waiting for its email confirmation can
+     only be looked at: it confirms itself, or goes after 48 hours. -->
 <script lang="ts">
-	import Avatar from '#lib/components/Avatar.svelte';
-	import ImageUpload from '#lib/components/ImageUpload.svelte';
-	import { goto, refreshAll } from '$app/navigation';
-	import { api, ApiError, type Schema, isCancelled } from '#lib/api/client.ts';
+	import { site } from '#lib/site.svelte.ts';
+	import { goto } from '$app/navigation';
+	import { tick } from 'svelte';
+	import { api, ApiError, type Schema } from '#lib/api/client.ts';
+	import { actions } from '#lib/actions.svelte.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
+	import ActivityTable from '#lib/components/ActivityTable.svelte';
+	import Avatar from '#lib/components/Avatar.svelte';
 	import Icon from '#lib/components/Icon.svelte';
-	import PasswordField from '#lib/components/PasswordField.svelte';
-	import { copyText, generatePassword } from '#lib/password.ts';
-	import { eventWords, resetReasons, type ResetReason } from '#lib/events.ts';
-	import { dateInput, endOfDay, formatDate, formatWhen, maskEmail, messageOf } from '#lib/format.ts';
+	import ImageUpload from '#lib/components/ImageUpload.svelte';
 	import LocaleZoneFields from '#lib/components/LocaleZoneFields.svelte';
+	import Notice from '#lib/components/Notice.svelte';
+	import PasswordField from '#lib/components/PasswordField.svelte';
+	import Scroll from '#lib/components/Scroll.svelte';
+	import { resetReasons, type ResetReason } from '#lib/events.ts';
+	import { focusFirstInvalid, focusId } from '#lib/forms.ts';
+	import { copyText, dateInput, endOfDay, formatDate, formatWhen, maskEmail, todayInput } from '#lib/format.ts';
+	import { generatePassword } from '#lib/password.ts';
 	import { changedFields, profileFields } from '#lib/profile.ts';
+	import { accountStatus } from '#lib/status.ts';
+	import { guardLeaving } from '#lib/unsaved.svelte.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const account = $derived(data.account);
 	const name = $derived(account.username);
+	const status = $derived(accountStatus(account));
+	const pending = $derived(account.status === 'pending');
+	const act = actions();
+	const path = $derived({ account: account.id });
+	const today = todayInput();
 
 	// What a two-factor reset removes, in words: "the authenticator app and 2 security keys".
 	function twoFactorMethods(mfa: { totp?: boolean; security_keys?: unknown[] }) {
 		const keys = mfa.security_keys?.length ?? 0;
-		const parts = [mfa.totp ? 'the authenticator app' : '', keys === 1 ? 'one security key' : keys ? `${keys} security keys` : ''].filter(Boolean);
-		return parts.join(' and ');
+		return [mfa.totp ? 'the authenticator app' : '', keys === 1 ? 'one security key' : keys ? `${keys} security keys` : ''].filter(Boolean).join(' and ');
 	}
-	const path = $derived({ account: account.id });
-	const today = dateInput(new Date().toISOString());
+	const methods = $derived(twoFactorMethods(account.mfa));
 
-	// Messages per section, so each shows next to what it is about.
-	let note = $state<{ section: string; ok: boolean; text: string } | null>(null);
-	const say = (section: string, ok: boolean, text: string) => (note = { section, ok, text });
-	const fail = (section: string, e: unknown) => {
-		if (!isCancelled(e)) say(section, false, messageOf(e));
-	};
-
-	// Profile
-	// An administrator also sets the address (it counts as confirmed).
+	// Profile. An administrator also sets the address (it counts as confirmed). The page is made again for each
+	// account (+layout.svelte), so the form starts from this account once.
 	const fromAccount = (a: Schema<'Account'>) => ({ ...profileFields(a), email: a.email ?? '' });
 	// svelte-ignore state_referenced_locally
 	let saved = $state(fromAccount(data.account));
 	// svelte-ignore state_referenced_locally
 	let form = $state(fromAccount(data.account));
 	let showEmail = $state(false);
+	let usernameError = $state('');
 	// The picture is uploaded on its own, at once, not with the form.
 	// svelte-ignore state_referenced_locally
 	let picture = $state(data.account.picture_url ?? '');
-	// Another account opened from this page (a link in its activity, say): start from that one.
-	// svelte-ignore state_referenced_locally
-	let shownId = data.account.id;
-	$effect(() => {
-		if (data.account.id !== shownId) {
-			shownId = data.account.id;
-			saved = fromAccount(data.account);
-			form = fromAccount(data.account);
-			picture = data.account.picture_url ?? '';
-			showEmail = false;
-			note = null;
-		}
-	});
 	const changes = $derived(changedFields(form, saved));
 	const dirty = $derived(Object.keys(changes).length > 0);
+	let leaving = false;
+	guardLeaving(() => !leaving && (dirty || tempPassword !== ''));
 
 	async function saveProfile(event: SubmitEvent) {
 		event.preventDefault();
-		note = null;
-		if (!dirty) return;
-		try {
-			const updated = await api.patch('/accounts/{account}', { path, body: changes });
-			saved = fromAccount(updated);
-			form = fromAccount(updated);
-			say('profile', true, 'Saved.');
-			await refreshAll();
-		} catch (e) {
-			fail('profile', e);
-		}
+		if (!dirty || act.busy) return;
+		usernameError = '';
+		await act.run(
+			'profile',
+			async () => {
+				try {
+					const updated = await api.patch('/accounts/{account}', { path, body: changes, reason: `change ${name}'s username` });
+					saved = fromAccount(updated);
+					form = fromAccount(updated);
+				} catch (e) {
+					if (e instanceof ApiError && e.code === 'username_taken') {
+						usernameError = e.message;
+						focusId('un');
+						throw new ApiError(409, 'cancelled', e.message);
+					}
+					throw e;
+				}
+			},
+			{ ok: 'Saved.' }
+		);
 	}
 
 	// Access
@@ -83,69 +88,55 @@
 	let tempPassword2 = $state('');
 	let showTemp = $state(false);
 	let generated = $state('');
+	let pwErrors = $state<{ one?: string; two?: string }>({});
+	let pwForm: HTMLFormElement | undefined = $state();
 
 	async function generate() {
 		tempPassword = tempPassword2 = generatePassword();
 		showTemp = true;
+		pwErrors = {};
 		generated = (await copyText(tempPassword)) ? 'Generated and copied.' : 'Generated. Copy it from the field.';
 	}
 	// Reasons are picked from a fixed list, so nothing personal is typed into the audit log or the email.
 	let reasons = $state<ResetReason[]>([]);
+	let reasonError = $state('');
 
 	async function signOutEverywhere() {
-		note = null;
 		if (!(await askConfirm({ title: `Sign ${name} out everywhere?`, message: 'Every session and app token ends. The account stays enabled.', confirm: 'Sign out everywhere' }))) return;
-		try {
-			await api.delete('/accounts/{account}/sessions', { path });
-			say('access', true, `${name} is signed out everywhere.`);
-			await refreshAll();
-		} catch (e) {
-			fail('access', e);
-		}
+		act.run('signout', () => api.delete('/accounts/{account}/sessions', { path }), { ok: `${name} is signed out everywhere.` });
 	}
 
 	async function setPassword(event: SubmitEvent) {
 		event.preventDefault();
-		note = null;
-		if (tempPassword.length < 10) return say('access', false, 'Use at least 10 characters.');
-		if (tempPassword !== tempPassword2) return say('access', false, 'The passwords do not match.');
-		try {
-			await api.put('/accounts/{account}/password', { path, body: { new_password: tempPassword } });
+		if (act.busy) return;
+		pwErrors = tempPassword.length < 10 ? { one: 'Use at least 10 characters.' } : tempPassword !== tempPassword2 ? { two: "The passwords don't match." } : {};
+		if (pwErrors.one || pwErrors.two) return focusFirstInvalid(pwForm);
+		if (!(await askConfirm({ title: `Set a temporary password for ${name}?`, message: `${name} is signed out everywhere, and must choose a new password at the next sign-in.`, confirm: 'Set password' }))) return;
+		const ok = await act.run('password', () => api.put('/accounts/{account}/password', { path, body: { new_password: tempPassword } }), {
+			ok: `The temporary password is set. Give it to ${name}; they choose a new one at the next sign-in.`
+		});
+		if (ok) {
 			tempPassword = tempPassword2 = generated = '';
 			showTemp = false;
-			say('access', true, `The temporary password is set. ${name} is signed out everywhere and must choose a new one at the next sign-in.`);
-			await refreshAll();
-		} catch (e) {
-			fail('access', e);
 		}
 	}
 
 	async function resetTwoFactor(event: SubmitEvent) {
 		event.preventDefault();
-		note = null;
-		if (!reasons.length) return say('access', false, 'Pick a reason; the user is told it.');
-		if (!(await askConfirm({ title: `Reset ${name}'s two-factor?`, message: `${twoFactorMethods(account.mfa)[0].toUpperCase()}${twoFactorMethods(account.mfa).slice(1)} and the recovery codes are removed, and the user is emailed the reason.`, confirm: 'Reset two-factor', danger: true }))) return;
-		try {
-			await api.post('/accounts/{account}/mfa/reset', { path, body: { reasons } });
+		if (act.busy) return;
+		reasonError = reasons.length ? '' : 'Choose at least one reason.';
+		if (reasonError) return focusId('reason-0');
+		const told = account.email ? `, and ${name} gets an email with the reason` : '';
+		if (!(await askConfirm({ title: `Reset ${name}'s two-factor?`, message: `${methods[0].toUpperCase()}${methods.slice(1)} and the recovery codes are removed${told}.`, confirm: 'Reset two-factor', danger: true })))
+			return;
+		if (await act.run('mfa', () => api.post('/accounts/{account}/mfa/reset', { path, body: { reasons } }), { ok: `Two-factor is reset. ${name} sets it up again at the next sign-in if it is required.` }))
 			reasons = [];
-			say('access', true, `Two-factor is reset. ${name} sets it up again at the next sign-in if it is required.`);
-			await refreshAll();
-		} catch (e) {
-			fail('access', e);
-		}
 	}
 
-	async function setStatus(status: 'active' | 'disabled') {
-		note = null;
-		if (status === 'disabled' && !(await askConfirm({ title: `Disable ${name}?`, message: `${name} is signed out everywhere and cannot sign in until enabled again.`, confirm: 'Disable', danger: true }))) return;
-		try {
-			await api.patch('/accounts/{account}', { path, body: { status } });
-			say('access', true, status === 'disabled' ? `${name} is disabled.` : `${name} is enabled.`);
-			await refreshAll();
-		} catch (e) {
-			if (e instanceof ApiError && e.code === 'last_admin') say('access', false, 'This is the last administrator whose membership does not expire. Make someone else an administrator first.');
-			else fail('access', e);
-		}
+	async function setStatus(next: 'active' | 'disabled') {
+		if (next === 'disabled' && !(await askConfirm({ title: `Disable ${name}?`, message: `${name} is signed out everywhere and cannot sign in until enabled again.`, confirm: 'Disable', danger: true }))) return;
+		if (await act.run('status', () => api.patch('/accounts/{account}', { path, body: { status: next } }), { ok: next === 'disabled' ? `${name} is disabled.` : `${name} is enabled.` }))
+			focusId(next === 'disabled' ? 'acct-enable' : 'acct-disable');
 	}
 
 	// Groups
@@ -156,112 +147,121 @@
 	const memberOf = $derived(new Set(account.groups.map((g) => g.group_id)));
 	const addable = $derived(data.groups.filter((g) => !memberOf.has(g.id)));
 	const groupBound = (id: string) => data.groups.find((g) => g.id === id)?.single_app;
+	const groupName = (id: string) => data.groups.find((g) => g.id === id)?.display_name ?? 'the group';
 
 	async function addToGroup(event: SubmitEvent) {
 		event.preventDefault();
-		note = null;
-		if (!addGroup) return say('groups', false, 'Choose a group.');
-		try {
-			await api.put('/groups/{group}/members/{account}', { path: { group: addGroup, account: account.id }, body: addExpires ? { expires_at: endOfDay(addExpires) } : {} });
-			addGroup = addExpires = '';
-			await refreshAll();
-		} catch (e) {
-			fail('groups', e);
+		if (!addGroup) {
+			act.say('groups', false, 'Choose a group.');
+			return focusId('ag');
 		}
+		const added = groupName(addGroup);
+		if (
+			await act.run('groups', () => api.put('/groups/{group}/members/{account}', { path: { group: addGroup, account: account.id }, body: addExpires ? { expires_at: endOfDay(addExpires) } : {} }), {
+				ok: `${name} is added to ${added}.`
+			})
+		)
+			addGroup = addExpires = '';
 	}
 
-	async function saveExpiry(group: string) {
-		note = null;
-		try {
-			await api.put('/groups/{group}/members/{account}', { path: { group, account: account.id }, body: editDate ? { expires_at: endOfDay(editDate) } : {} });
-			editing = null;
-			await refreshAll();
-		} catch (e) {
-			fail('groups', e);
-		}
+	function openEditor(g: { group_id: string; expires_at?: string | null }) {
+		editing = g.group_id;
+		editDate = dateInput(g.expires_at);
+		focusId('exp-' + g.group_id);
+	}
+
+	async function closeEditor(group: string) {
+		editing = null;
+		await tick();
+		document.getElementById('change-' + group)?.focus();
+	}
+
+	async function saveExpiry(event: SubmitEvent, group: string) {
+		event.preventDefault();
+		if (
+			await act.run('groups', () => api.put('/groups/{group}/members/{account}', { path: { group, account: account.id }, body: editDate ? { expires_at: endOfDay(editDate) } : {} }), {
+				ok: editDate ? `The membership ends ${formatDate(endOfDay(editDate))}.` : 'The membership no longer expires.'
+			})
+		)
+			closeEditor(group);
 	}
 
 	async function removeFromGroup(group: string, groupName: string) {
-		note = null;
-		if (!(await askConfirm({ title: `Remove ${name} from ${groupName}?`, confirm: 'Remove', danger: true }))) return;
-		try {
-			await api.delete('/groups/{group}/members/{account}', { path: { group, account: account.id } });
-			await refreshAll();
-		} catch (e) {
-			if (e instanceof ApiError && e.code === 'last_admin') say('groups', false, 'This is the last administrator whose membership does not expire.');
-			else fail('groups', e);
-		}
+		if (!(await askConfirm({ title: `Remove ${name} from ${groupName}?`, message: 'They lose what this group gives them in its apps at once.', confirm: 'Remove', danger: true }))) return;
+		if (await act.run('groups', () => api.delete('/groups/{group}/members/{account}', { path: { group, account: account.id } }), { ok: `${name} is removed from ${groupName}.` })) focusId('groups-h');
 	}
 
 	// Delete and erase
 	async function remove() {
-		note = null;
 		if (!(await askConfirm({ title: `Delete ${name}?`, message: 'The account is signed out everywhere and erased after 30 days. You can restore it until then.', confirm: 'Delete', danger: true, typeToConfirm: name }))) return;
-		try {
-			await api.delete('/accounts/{account}', { path });
-			await refreshAll();
-			await goto('/admin/deleted');
-		} catch (e) {
-			if (e instanceof ApiError && e.code === 'last_admin') say('delete', false, 'This is the last administrator. Make someone else an administrator first.');
-			else fail('delete', e);
+		if (await act.run('delete', () => api.delete('/accounts/{account}', { path }), { refresh: false })) {
+			leaving = true;
+			goto('/admin/deleted', { state: { flash: `${name} is deleted. You can restore the account here for 30 days.` } });
 		}
 	}
 
 	async function erase() {
-		note = null;
-		if (!(await askConfirm({ title: `Erase ${name} now?`, message: 'The account and what it owns are deleted at once, without the 30 days. This cannot be undone.', confirm: 'Erase now', danger: true, typeToConfirm: name }))) return;
-		try {
-			await api.post('/accounts/{account}/erase', { path, body: { username: name } });
-			await refreshAll();
-			await goto('/admin/accounts');
-		} catch (e) {
-			if (e instanceof ApiError && e.code === 'last_admin') say('delete', false, 'This is the last administrator. Make someone else an administrator first.');
-			else fail('delete', e);
+		if (
+			!(await askConfirm({
+				title: `Erase ${name} now?`,
+				message: `${name} and everything the account owns are erased now. It skips the rest of the 30 days. This cannot be undone.`,
+				confirm: 'Erase now',
+				danger: true,
+				typeToConfirm: name
+			}))
+		)
+			return;
+		if (await act.run('delete', () => api.post('/accounts/{account}/erase', { path, body: { username: name } }), { refresh: false })) {
+			leaving = true;
+			goto('/admin/accounts', { state: { flash: `${name} is erased.` } });
 		}
 	}
 </script>
 
-<svelte:head><title>{name} · Guardian</title></svelte:head>
-
-{#snippet message(section: string)}
-	{#if note?.section === section}<p class={note.ok ? 'ok-msg msg' : 'err-msg msg'} role={note.ok ? 'status' : 'alert'}>{note.text}</p>{/if}
-{/snippet}
+<svelte:head><title>{name} · Accounts · Admin · {site.title}</title></svelte:head>
 
 <div class="ph">
 	<p class="crumb"><a href="/admin/accounts">Accounts</a> / {name}</p>
-	<div class="title">
+	<div class="ph-title">
 		<Avatar name={saved.display_name || name} {picture} size={52} />
 		<div>
 			<h1>{name}</h1>
 			<div class="badges">
-				{#if account.status === 'active'}<span class="badge ok">Active</span>{:else}<span class="badge mute">Disabled</span>{/if}
-				{#if account.must_change_password}<span class="badge hl">Must choose a new password</span>{/if}
+				<span class="badge {status.cls}">{status.text}</span>
 				{#if account.has_password === false}<span class="badge">Passkeys only</span>{/if}
 				{#if account.is_admin}<span class="badge">Administrator</span>{/if}
 			</div>
 		</div>
 	</div>
-	<p class="meta">Created {formatDate(account.created_at)} · last sign-in {account.last_login_at ? formatWhen(account.last_login_at).toLowerCase() : 'never'}</p>
+	<p class="meta">Created {formatDate(account.created_at)} · last sign-in {account.last_login_at ? formatWhen(account.last_login_at, undefined, true) : 'never'}</p>
 </div>
 
-<form class="card" onsubmit={saveProfile} novalidate>
-	<h2 class="sec-h">Profile</h2>
+{#if pending}
+	<p class="note warn">{name} signed up but has not confirmed their email address yet. Unconfirmed sign-ups are removed after 48 hours.</p>
+{/if}
+
+<form class="card" onsubmit={saveProfile} oninput={() => act.note?.at === 'profile' && act.note.ok && act.clear()} novalidate aria-labelledby="profile-h">
+	<h2 class="sec-h" id="profile-h">Profile</h2>
 	<div class="grid2 fields">
 		<div><label class="lbl" for="dn">Display name</label><input class="in" id="dn" maxlength="128" bind:value={form.display_name} /></div>
-		<div><label class="lbl" for="un">Username</label><input class="in" id="un" bind:value={form.username} autocapitalize="none" spellcheck="false" /></div>
-		<div><label class="lbl" for="gn">Given name</label><input class="in" id="gn" maxlength="128" bind:value={form.given_name} /></div>
-		<div><label class="lbl" for="fn">Family name</label><input class="in" id="fn" maxlength="128" bind:value={form.family_name} placeholder="Optional" /></div>
 		<div>
-			<label class="lbl" for="em">Email</label>
+			<label class="lbl" for="un">Username</label>
+			<input class="in" id="un" bind:value={form.username} autocapitalize="none" spellcheck="false" aria-invalid={usernameError ? 'true' : undefined} aria-describedby={usernameError ? 'un-err' : undefined} />
+			{#if usernameError}<p class="err-t" id="un-err">{usernameError}</p>{/if}
+		</div>
+		<div><label class="lbl" for="gn">Given name</label><input class="in" id="gn" maxlength="128" bind:value={form.given_name} /></div>
+		<div><label class="lbl" for="fn">Family name</label><input class="in" id="fn" maxlength="128" bind:value={form.family_name} /></div>
+		<div>
+			<label class="lbl" for="em" id="em-l">Email</label>
 			{#if showEmail || !saved.email}
-				<input class="in" id="em" type="email" bind:value={form.email} placeholder="name@example.com" />
+				<input class="in" id="em" type="email" bind:value={form.email} placeholder="name@example.com" aria-describedby="em-hint" />
 			{:else}
-				<div class="mask">
+				<div class="boxed" role="group" aria-labelledby="em-l">
 					<span>{maskEmail(saved.email)}</span>
-					<button class="btn alt sm" type="button" aria-label="Show email address" onclick={() => (showEmail = true)}><Icon name="eye" />Show</button>
+					<button class="btn alt sm" type="button" onclick={() => ((showEmail = true), focusId('em'))}><Icon name="eye" />Show<span class="visually-hidden"> and change the email address</span></button>
 				</div>
 			{/if}
-			<p class="hint">An email set here counts as confirmed. Empty removes it.</p>
+			<p class="hint" id="em-hint">An email set here counts as confirmed. Empty removes it.</p>
 		</div>
 		<div class="wide">
 			<span class="lbl">Picture</span>
@@ -276,100 +276,111 @@
 		</div>
 		<LocaleZoneFields bind:locale={form.locale} bind:zoneinfo={form.zoneinfo} savedLocale={saved.locale} savedZone={saved.zoneinfo} />
 	</div>
-	{@render message('profile')}
 	<div class="actions">
-		<button class="btn alt" type="button" disabled={!dirty} onclick={() => (form = { ...saved })}>Discard changes</button>
-		<button class="btn" type="submit" disabled={!dirty}>Save profile</button>
+		<Notice note={act.note} at="profile" />
+		<button class="btn alt" type="button" aria-disabled={!dirty} onclick={() => dirty && ((form = { ...saved }), (usernameError = ''))}>Discard changes</button>
+		<button class="btn" type="submit" aria-disabled={!dirty || !!act.busy}>Save profile</button>
 	</div>
 </form>
 
-<section class="card">
-	<h2 class="sec-h">Access</h2>
-	{@render message('access')}
+<section class="card" aria-labelledby="access-h">
+	<h2 class="sec-h" id="access-h">Access</h2>
 	<div class="rows">
 		<div class="row">
 			<span><strong>Sign out everywhere</strong><span class="hint block">Ends all of {name}'s sessions and app tokens.</span></span>
-			<button class="btn alt" type="button" onclick={signOutEverywhere}>Sign out everywhere</button>
+			<button class="btn alt" type="button" aria-disabled={!!act.busy} onclick={signOutEverywhere}>Sign out everywhere</button>
+			<Notice note={act.note} at="signout" class="wide" />
 		</div>
-		<form class="row stack" onsubmit={setPassword} novalidate>
-			<span><strong>Set a temporary password</strong><span class="hint block">{name} must choose a new one at the next sign-in. At least 10 characters.</span></span>
+		<form class="row stacked" bind:this={pwForm} onsubmit={setPassword} novalidate>
+			<span><strong>Set a temporary password</strong><span class="hint block">{name} is signed out everywhere and must choose a new one at the next sign-in.</span></span>
 			<div class="grid2 wide">
-				<PasswordField id="tp" label="Temporary password" bind:value={tempPassword} bind:show={showTemp} />
-				<PasswordField id="tp2" label="Temporary password again" bind:value={tempPassword2} />
+				<PasswordField id="tp" label="Temporary password" bind:value={tempPassword} bind:show={showTemp} error={pwErrors.one} hint="At least 10 characters." />
+				<PasswordField id="tp2" label="Temporary password again" bind:value={tempPassword2} error={pwErrors.two} />
 			</div>
-			<div class="end wide gen">
-				{#if generated}<span class="hint" role="status">{generated}</span>{/if}
+			<div class="gen wide">
 				<button class="btn alt" type="button" onclick={generate}>Generate</button>
-				<button class="btn" type="submit">Set password</button>
+				<span class="hint" role="status">{generated}</span>
+				<button class="btn" type="submit" aria-disabled={!!act.busy}>Set password</button>
 			</div>
+			<Notice note={act.note} at="password" class="wide" />
 		</form>
 		{#if account.mfa.totp || (account.mfa.security_keys ?? []).length}
-			<form class="row bottom" onsubmit={resetTwoFactor} novalidate>
-				<span class="grow">
+			<form class="row stacked" onsubmit={resetTwoFactor} novalidate>
+				<span class="wide">
 					<strong>Reset two-factor</strong>
 					{#if account.has_password === false}
 						<span class="hint block">{name} signs in with passkeys only, so their passkeys stay until they have a password. Set a temporary password above first.</span>
 					{:else}
-						<span class="hint block">Removes {twoFactorMethods(account.mfa)} and the recovery codes. {name} is emailed. Pick one or more reasons.</span>
+						<span class="hint block"
+							>Removes {methods} and the recovery codes. {account.email ? `${name} gets an email with the reason.` : `${name} has no email address, so tell them yourself.`} Choose one or more reasons.</span
+						>
 					{/if}
-					<fieldset class="reason">
-						<legend class="visually-hidden">Reason</legend>
-						{#each Object.entries(resetReasons) as [code, label] (code)}
-							<label class="check"><input type="checkbox" value={code} bind:group={reasons} disabled={account.has_password === false} />{label}</label>
-						{/each}
-					</fieldset>
 				</span>
-				<button class="btn alt" type="submit" disabled={account.has_password === false}>Reset two-factor</button>
+				<fieldset class="reason" aria-describedby={reasonError ? 'reason-err' : undefined}>
+					<legend class="visually-hidden">Reason</legend>
+					{#each Object.entries(resetReasons) as [code, label], i (code)}
+						<label class="check"><input type="checkbox" id="reason-{i}" value={code} bind:group={reasons} disabled={account.has_password === false} />{label}</label>
+					{/each}
+				</fieldset>
+				<button class="btn alt" type="submit" aria-disabled={account.has_password === false || !!act.busy}>Reset two-factor</button>
+				{#if reasonError}<p class="err-t wide" id="reason-err" role="alert">{reasonError}</p>{/if}
+				<Notice note={act.note} at="mfa" class="wide" />
 			</form>
 		{/if}
 		<div class="row">
-			{#if account.status === 'active'}
+			{#if pending}
+				<span><strong>Waiting for email confirmation</strong><span class="hint block">Nothing to enable yet: the account starts working once {name} opens the link we emailed.</span></span>
+			{:else if account.status === 'active'}
 				<span><strong>Disable the account</strong><span class="hint block">Disabling signs {name} out everywhere. You can enable it again.</span></span>
-				<button class="btn danger" type="button" onclick={() => setStatus('disabled')}>Disable</button>
+				<button class="btn danger" type="button" id="acct-disable" aria-disabled={!!act.busy} onclick={() => setStatus('disabled')}>Disable<span class="visually-hidden"> {name}</span></button>
 			{:else}
 				<span><strong>Enable the account</strong><span class="hint block">{name} can sign in again.</span></span>
-				<button class="btn" type="button" onclick={() => setStatus('active')}>Enable</button>
+				<button class="btn alt" type="button" id="acct-enable" aria-disabled={!!act.busy} onclick={() => setStatus('active')}>Enable<span class="visually-hidden"> {name}</span></button>
 			{/if}
+			<Notice note={act.note} at="status" class="wide" />
 		</div>
 	</div>
 </section>
 
-<section class="card">
-	<h2 class="sec-h">Groups</h2>
-	{@render message('groups')}
+<section class="card" aria-labelledby="groups-h">
+	<h2 class="sec-h" id="groups-h" tabindex="-1">Groups</h2>
+	<Notice note={act.note} at="groups" class="top" />
 	{#if account.groups.length}
-		<div class="scroll list">
-			<table class="tbl">
+		<Scroll class="list" labelledby="groups-h">
+			<table class="tbl cards">
 				<thead><tr><th>Group</th><th>Expires</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
 				<tbody>
 					{#each account.groups as g (g.group_id)}
 						<tr>
-							<td><a href="/admin/groups/{g.group_id}">{g.display_name}</a>{#if groupBound(g.group_id)}<span class="badge hl small">single-app</span>{/if}</td>
-							<td>
+							<th scope="row"><a href="/admin/groups/{g.group_id}">{g.display_name}</a>{#if groupBound(g.group_id)}<span class="badge hl sm single">Single-app</span>{/if}</th>
+							<td data-label={editing === g.group_id ? undefined : 'Expires'}>
 								{#if editing === g.group_id}
-									<span class="edit">
-										<label class="visually-hidden" for="exp-{g.group_id}">Expires</label>
-										<input class="in small" id="exp-{g.group_id}" type="date" min={today} bind:value={editDate} />
-										<button class="btn sm" type="button" onclick={() => saveExpiry(g.group_id)}>Save</button>
-										<button class="btn alt sm" type="button" onclick={() => (editing = null)}>Cancel</button>
-									</span>
+									<form class="edit" onsubmit={(e) => saveExpiry(e, g.group_id)}>
+										<label class="visually-hidden" for="exp-{g.group_id}">Expires in {g.display_name}</label>
+										<input class="in small" id="exp-{g.group_id}" type="date" min={today} bind:value={editDate} aria-describedby="exp-hint-{g.group_id}" />
+										<button class="btn sm" type="submit" aria-disabled={!!act.busy}>Save</button>
+										<button class="btn alt sm" type="button" onclick={() => closeEditor(g.group_id)}>Cancel</button>
+									</form>
+									<span class="hint block" id="exp-hint-{g.group_id}">Leave empty for no expiry.</span>
 								{:else}
-									{g.expires_at ? formatDate(g.expires_at) : 'Never'}
+									<span class="nowrap">{g.expires_at ? formatDate(g.expires_at) : 'Never'}</span>
 								{/if}
 							</td>
-							<td class="end-cell">
+							<td class="end">
 								{#if editing !== g.group_id}
-									<button class="btn alt sm" type="button" onclick={() => ((editing = g.group_id), (editDate = dateInput(g.expires_at)))}>Change expiry</button>
-									<button class="btn alt sm" type="button" onclick={() => removeFromGroup(g.group_id, g.display_name)}>Remove</button>
+									<button class="btn alt sm" type="button" id="change-{g.group_id}" onclick={() => openEditor(g)}>Change expiry<span class="visually-hidden"> in {g.display_name}</span></button>
+									<button class="btn alt sm" type="button" aria-disabled={!!act.busy} onclick={() => removeFromGroup(g.group_id, g.display_name)}
+										>Remove<span class="visually-hidden"> from {g.display_name}</span></button
+									>
 								{/if}
 							</td>
 						</tr>
 					{/each}
 				</tbody>
 			</table>
-		</div>
+		</Scroll>
 	{:else}
-		<p class="hint none">In no groups.</p>
+		<p class="hint">Not in any groups.</p>
 	{/if}
 	<form class="filters add" onsubmit={addToGroup} novalidate>
 		<div class="grow2">
@@ -379,47 +390,51 @@
 				{#each addable as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
 			</select>
 		</div>
-		<div class="grow1"><label class="lbl" for="ae">Expires</label><input class="in" id="ae" type="date" min={today} bind:value={addExpires} /></div>
-		<button class="btn alt" type="submit">Add</button>
+		<div class="grow1"><label class="lbl" for="ae">Expires <span class="opt">(optional)</span></label><input class="in" id="ae" type="date" min={today} bind:value={addExpires} /></div>
+		<button class="btn alt" type="submit" aria-disabled={!!act.busy}><Icon name="plus" />Add</button>
 	</form>
 </section>
 
-<section class="card">
-	<h2 class="sec-h">Recent activity</h2>
-	{#if data.activity.length}
-		<div class="scroll list">
-			<table class="tbl">
-				<thead><tr><th>When</th><th>Event</th><th>Who</th></tr></thead>
-				<tbody>
-					{#each data.activity as e (e.id)}
-						<tr><td>{formatWhen(e.occurred_at)}</td><td>{eventWords(e.event_type, e.metadata)}</td><td>{e.actor_username || (e.actor_account_id ? 'An erased account' : 'Guardian')}</td></tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
-	{:else}
-		<p class="hint none">Nothing yet.</p>
-	{/if}
-	<p class="more"><a href="/admin/audit?about={account.id}">Open in the audit log</a></p>
-</section>
+<ActivityTable entries={data.activity} auditHref="/admin/audit?username={encodeURIComponent(name)}" />
 
-<section class="card danger-card">
-	<h2 class="sec-h">Delete</h2>
-	{@render message('delete')}
+<section class="card danger-card" aria-labelledby="danger-h">
+	<h2 class="sec-h" id="danger-h">Delete or erase</h2>
+	<Notice note={act.note} at="delete" class="top" />
 	<div class="rows">
 		<div class="row">
-			<span><strong>Delete {name}</strong><span class="hint block">Signs them out everywhere. Erased after 30 days; you can restore it until then.</span></span>
-			<button class="btn danger" type="button" onclick={remove}>Delete</button>
+			<span><strong>Delete {name}</strong><span class="hint block">Signs them out everywhere. The account is erased after 30 days; you can restore it until then.</span></span>
+			<button class="btn danger" type="button" aria-disabled={!!act.busy} onclick={remove}>Delete<span class="visually-hidden"> {name}</span></button>
 		</div>
 		<div class="row">
 			<span><strong>Erase now</strong><span class="hint block">Skips the 30 days. This cannot be undone.</span></span>
-			<button class="btn danger" type="button" onclick={erase}>Erase now</button>
+			<button class="btn danger" type="button" aria-disabled={!!act.busy} onclick={erase}>Erase now<span class="visually-hidden"> {name}</span></button>
 		</div>
 	</div>
 </section>
 
 <style>
+	.meta {
+		font-size: 14px;
+	}
+	.fields,
+	.rows {
+		margin-top: 14px;
+	}
+	.note.warn {
+		margin: 0;
+	}
+	.row > :global(.wide),
+	.row > .wide {
+		flex: 1 1 100%;
+	}
+	.row.stacked {
+		align-items: flex-start;
+	}
+	.row.stacked > span:first-child {
+		flex: 1 1 100%;
+	}
 	.gen {
+		display: flex;
 		gap: 12px;
 		align-items: center;
 		flex-wrap: wrap;
@@ -427,87 +442,14 @@
 	.gen .hint {
 		margin: 0 auto 0 0;
 	}
-	.title {
-		display: flex;
-		align-items: center;
-		gap: 16px;
-		flex-wrap: wrap;
-	}
-	.badges {
-		display: flex;
-		gap: 8px;
-		margin-top: 6px;
-		flex-wrap: wrap;
-	}
-	.badge.ok {
-		color: var(--ok);
-	}
-	.badge.hl {
-		color: var(--hl);
-	}
-	.badge.mute {
-		color: var(--mute);
-	}
-	.badge.small {
-		font-size: 12px;
-		padding: 0 8px;
-		margin-left: 8px;
-	}
-	.meta {
-		font-size: 14px;
-	}
-	.fields,
-	.rows,
-	.list {
-		margin-top: 14px;
-	}
-	.mask {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		height: 42px;
-		padding: 0 6px 0 12px;
-		border: 1px solid var(--line);
-		border-radius: 6px;
-		background: var(--field);
-		box-sizing: border-box;
-	}
-	.mask span {
-		flex: 1;
-	}
-	.msg {
-		margin: 14px 0 0;
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 12px;
-		margin-top: 20px;
-	}
-	.block {
-		display: block;
-		margin: 0;
-	}
-	.row.stack {
-		align-items: flex-start;
-	}
-	.row.stack > span,
-	.wide {
-		flex: 1 1 100%;
-	}
-	.row.bottom {
-		align-items: flex-end;
-	}
-	.grow {
-		flex: 1 1 320px;
-	}
 	.reason {
-		margin: 10px 0 0;
+		margin: 0;
 		padding: 0;
 		border: 0;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 8px 20px;
+		flex: 1 1 320px;
 	}
 	.check {
 		display: inline-flex;
@@ -515,32 +457,14 @@
 		gap: 8px;
 		font-size: 14px;
 	}
-	.end {
-		display: flex;
-		justify-content: flex-end;
-	}
-	.end-cell {
-		text-align: right;
-		white-space: nowrap;
-	}
 	.edit {
 		display: flex;
 		gap: 6px;
 		align-items: center;
 		flex-wrap: wrap;
 	}
-	.in.small {
-		height: 30px;
-		width: auto;
-	}
-	.none {
-		margin: 14px 0 0;
-	}
-	.filters {
-		display: flex;
-		gap: 12px;
-		flex-wrap: wrap;
-		align-items: flex-end;
+	.single {
+		margin-left: 8px;
 	}
 	.add {
 		margin-top: 16px;
@@ -551,10 +475,7 @@
 	.grow1 {
 		flex: 1 1 150px;
 	}
-	.more {
-		margin: 14px 0 0;
-	}
-	.danger-card {
-		border-color: var(--danger);
+	h2:focus {
+		outline: none;
 	}
 </style>

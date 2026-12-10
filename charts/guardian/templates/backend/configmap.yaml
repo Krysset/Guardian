@@ -1,6 +1,6 @@
 {{- $bundled := eq .Values.database.mode "bundled" -}}
-{{- if and $bundled (eq .Values.config.tlsPostQuantum "require") }}
-{{- fail "config.tlsPostQuantum require needs a post-quantum key exchange with the database, which the bundled Postgres (postgres:16, OpenSSL 3.0) does not offer: use database.mode external with a Postgres on OpenSSL 3.5 or newer, or prefer" }}
+{{- if and $bundled (eq .Values.config.tlsPostQuantum "require") (lt (regexFind "^[0-9]+" (toString .Values.database.bundled.image.tag) | atoi) 18) }}
+{{- fail "config.tlsPostQuantum require needs a post-quantum key exchange with the database, which the bundled Postgres offers from version 18: set database.bundled.image.tag to 18 or newer, or use prefer" }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -19,6 +19,36 @@ data:
   {{- end }}
   LOG_FORMAT: {{ .Values.config.logFormat | quote }}
   TLS_POST_QUANTUM: {{ .Values.config.tlsPostQuantum | quote }}
+  REQUIRE_ROLE_MFA: {{ .Values.config.requireRoleMFA | quote }}
+  {{- with .Values.theme }}
+  {{- if or .background.image .logo .favicon }}
+  {{- if not .volume }}
+  {{- fail "theme.background.image, theme.logo and theme.favicon are files under /theme: set theme.volume to the volume that holds them" }}
+  {{- end }}
+  {{- end }}
+  {{- with .title }}
+  THEME_TITLE: {{ . | quote }}
+  {{- end }}
+  {{- with .colors }}
+  {{- $pairs := list }}
+  {{- range $name, $value := . }}
+  {{- $pairs = append $pairs (printf "%s=%s" $name $value) }}
+  {{- end }}
+  THEME_COLORS: {{ join "," $pairs | quote }}
+  {{- end }}
+  {{- with .background.color }}
+  THEME_BACKGROUND_COLOR: {{ . | quote }}
+  {{- end }}
+  {{- with .background.image }}
+  THEME_BACKGROUND_IMAGE: {{ . | quote }}
+  {{- end }}
+  {{- with .logo }}
+  THEME_LOGO: {{ . | quote }}
+  {{- end }}
+  {{- with .favicon }}
+  THEME_FAVICON: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   LOG_LEVEL: {{ .Values.config.logLevel | quote }}
   {{- with .Values.config.sessionIdleTimeout }}
   SESSION_IDLE_TIMEOUT: {{ . | quote }}

@@ -578,7 +578,7 @@ func TestE2EConsentFlowForThirdPartyApps(t *testing.T) {
 	resp := b.get(query("openid email", nil))
 	wantStatus(t, resp, 200)
 	page := readBody(t, resp)
-	for _, want := range []string{"App thirdparty", "Your email address", "Who you are: your account id"} {
+	for _, want := range []string{"App thirdparty", "Your email address", "Who you are (an id that never changes, not your name)"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("consent page lacks %q", want)
 		}

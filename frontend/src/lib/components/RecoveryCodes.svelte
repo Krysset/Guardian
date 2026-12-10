@@ -1,7 +1,8 @@
 <!-- The 10 recovery codes, shown once (as on S16): copy or download them, then type one back to prove they
      were saved. `finish` sends that code; it rejects with the API's error when the code is not one of them. -->
 <script lang="ts">
-	import { messageOf } from '#lib/format.ts';
+	import { onMount } from 'svelte';
+	import { copyText, messageOf } from '#lib/format.ts';
 
 	let {
 		codes,
@@ -17,19 +18,20 @@
 	const text = $derived(codes.join('\n') + '\n');
 	const download = $derived('data:text/plain;charset=utf-8,' + encodeURIComponent(text));
 
+	let input: HTMLInputElement | undefined = $state();
+	// The codes just appeared where the previous step's button was: the keyboard goes to the answer.
+	onMount(() => input?.focus({ preventScroll: true }));
+
 	async function copy() {
-		try {
-			await navigator.clipboard.writeText(text);
-			copied = true;
-		} catch {
-			copied = false;
-		}
+		copied = await copyText(text);
 	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
+		if (busy) return;
 		if (!answer.trim()) {
 			error = 'Type one of the codes above.';
+			input?.focus();
 			return;
 		}
 		busy = true;
@@ -38,6 +40,7 @@
 			await finish(answer.trim());
 		} catch (e) {
 			error = messageOf(e);
+			input?.focus();
 		} finally {
 			busy = false;
 		}
@@ -45,7 +48,7 @@
 </script>
 
 <div class="recovery">
-	<p>If you lose your phone, each code gets you in once. <strong>This is the only time they're shown.</strong></p>
+	<p>If you lose your phone or security key, each code gets you in once. <strong>This is the only time they're shown.</strong></p>
 	<ul class="codes" aria-label="Recovery codes">
 		{#each codes as code (code)}<li><code>{code}</code></li>{/each}
 	</ul>
@@ -58,6 +61,7 @@
 		<div class="answer">
 			<input
 				class="in"
+				bind:this={input}
 				id="rc-answer"
 				bind:value={answer}
 				autocomplete="off"
@@ -67,7 +71,7 @@
 				aria-invalid={error ? 'true' : undefined}
 				aria-describedby={error ? 'rc-err' : undefined}
 			/>
-			<button class="btn" type="submit" disabled={busy}>Finish</button>
+			<button class="btn" type="submit" aria-disabled={busy}>Finish</button>
 			<button class="btn alt" type="button" onclick={cancel}>Cancel</button>
 		</div>
 		{#if error}<p class="err-t" id="rc-err" role="alert">{error}</p>{/if}
@@ -92,10 +96,10 @@
 		gap: 8px 16px;
 		border-radius: 8px;
 		background: var(--field);
-		border: 1px solid var(--line);
+		border: 1px solid var(--field-line);
 	}
 	code {
-		font: 500 15px ui-monospace, Menlo, Consolas, monospace;
+		font: 500 15px var(--mono);
 		letter-spacing: 0.02em;
 	}
 	.tools,

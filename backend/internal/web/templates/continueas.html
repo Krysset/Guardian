@@ -4,5 +4,6 @@
       <div class="buttons-top">
         <a class="button" href="{{.ContinueTo}}">Continue as {{.Username}}</a>
         {{template "signout-to-switch" .}}<button class="button alt" type="submit">{{.SwitchLabel}}</button></form>
+        {{template "back-to-app" .}}
       </div>
 {{end}}

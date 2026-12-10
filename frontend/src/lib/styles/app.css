@@ -23,6 +23,11 @@
 }
 
 :root {
+	/* The page behind everything, and the dialog backdrop. /static/theme-ui.css (Guardian's THEME_*
+	   settings, loaded after this file) replaces any of these tokens. */
+	--page-bg: #2c4a3a;
+	--page-image: url(/static/background.jpg);
+	--backdrop: rgba(6, 18, 22, 0.45);
 	--bg: rgba(15, 29, 33, 0.7);
 	--glass: rgba(12, 22, 26, 0.58);
 	--card: rgba(17, 29, 36, 0.86);
@@ -31,7 +36,13 @@
 	--surface: #15252a;
 	--ink: #e8f1f2;
 	--mute: #a9c0c4;
+	/* Muted text straight on the background photo (page intros, breadcrumbs): lighter, for 4.5:1. */
+	--mute-bg: #cddde0;
+	/* Dividers between rows. */
 	--line: #2c434a;
+	/* The edge of a field: at least 3:1 against the card, so an empty field can be seen. */
+	--field-line: #6a8c92;
+	--placeholder: #8ea5aa;
 	--field: #0f1d21;
 	--accent: #4fd1e0;
 	--accent-h: #7fe0ec;
@@ -45,18 +56,24 @@
 	--tile: #1d3238;
 	--sel: rgba(79, 209, 224, 0.16);
 	--blur: blur(16px) saturate(1.2);
+	--mono: ui-monospace, Menlo, Consolas, monospace;
 	color-scheme: dark;
+	accent-color: var(--accent);
 }
 
 html,
 body {
 	margin: 0;
 }
+/* Keyboard focus never hides under the sticky top bar. */
+html {
+	scroll-padding-top: 80px;
+}
 body {
 	min-height: 100vh;
 	font: 16px/1.5 Figtree, system-ui, -apple-system, 'Segoe UI', sans-serif;
 	color: var(--ink);
-	background: #2c4a3a url(/static/background.jpg) center / cover fixed no-repeat;
+	background: var(--page-bg) var(--page-image) center / cover fixed no-repeat;
 }
 body::before {
 	content: '';
@@ -95,20 +112,62 @@ h2,
 h3 {
 	font-family: inherit;
 }
+code,
+.mono {
+	font-family: var(--mono);
+}
+.block {
+	display: block;
+	margin: 0;
+}
+.nowrap {
+	white-space: nowrap;
+}
+.grow {
+	flex: 1 1 260px;
+	min-width: 0;
+}
 
-/* Page heading */
+/* Page heading: title (with a picture and badges on detail pages) and the page's main action. */
 .ph h1 {
 	font: 600 28px/1.2 Figtree, system-ui, sans-serif;
 	margin: 0;
+	overflow-wrap: anywhere;
 }
 .ph p {
 	margin: 6px 0 0;
-	color: var(--mute);
+	color: var(--mute-bg);
 }
 .crumb {
 	margin: 0 0 8px;
 	font-size: 14px;
-	color: var(--mute);
+	color: var(--mute-bg);
+}
+.page-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: flex-end;
+	gap: 16px;
+	flex-wrap: wrap;
+}
+.ph-title {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+}
+.ph-title > div {
+	flex: 1;
+	min-width: 0;
+}
+.badges {
+	display: flex;
+	gap: 8px;
+	margin-top: 8px;
+	flex-wrap: wrap;
+}
+/* Badges on the photo get a solid backing, so their text stays readable. */
+.ph .badge {
+	background: var(--surface);
 }
 
 /* Cards and sections */
@@ -135,6 +194,31 @@ h3 {
 	margin: 0 10px 2px 0;
 	vertical-align: middle;
 }
+/* A section heading with a link at its end ("Open in the audit log"). */
+.sec-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.sec-head > a {
+	font-size: 14px;
+}
+.danger-card {
+	border-color: color-mix(in srgb, var(--danger) 60%, transparent);
+}
+.danger-card .sec-h::before {
+	background: var(--danger);
+}
+.intro {
+	margin: 0 0 18px;
+}
+/* Rows in a card, divided by a line: settings, requests, keys. */
+.rows {
+	display: flex;
+	flex-direction: column;
+}
 .row {
 	display: flex;
 	justify-content: space-between;
@@ -142,20 +226,57 @@ h3 {
 	align-items: center;
 	flex-wrap: wrap;
 	padding: 14px 0;
-	border-top: 1px solid var(--line);
 }
-.row:first-of-type {
-	border-top: 0;
+.row + .row {
+	border-top: 1px solid var(--line);
 }
 .grid2 {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 18px;
 }
-@media (max-width: 760px) {
-	.grid2 {
-		grid-template-columns: minmax(0, 1fr);
-	}
+.wide {
+	grid-column: 1 / -1;
+}
+.empty {
+	margin: 14px 0 0;
+	padding: 24px;
+	text-align: center;
+	border: 1px dashed var(--line);
+	border-radius: 8px;
+	color: var(--mute);
+}
+.empty:first-child {
+	margin-top: 0;
+}
+/* The buttons that finish a form, at its end. */
+.actions {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 12px;
+	margin-top: 20px;
+	flex-wrap: wrap;
+}
+.buttons {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.filters {
+	display: flex;
+	gap: 12px;
+	flex-wrap: wrap;
+	align-items: flex-end;
+}
+.pager {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 12px;
+	margin-top: 16px;
+	font-size: 14px;
+	color: var(--mute);
 }
 
 /* Forms */
@@ -165,6 +286,10 @@ h3 {
 	font-size: 14px;
 	margin: 0 0 6px;
 }
+.lbl .opt {
+	color: var(--mute);
+	font-weight: 400;
+}
 .in {
 	width: 100%;
 	height: 42px;
@@ -172,28 +297,168 @@ h3 {
 	font: inherit;
 	color: var(--ink);
 	background: var(--field);
-	border: 1px solid var(--line);
+	border: 1px solid var(--field-line);
 	border-radius: 6px;
 	box-sizing: border-box;
 }
+textarea.in {
+	height: auto;
+	min-height: 84px;
+	padding: 10px 12px;
+	resize: vertical;
+}
+.in::placeholder {
+	color: var(--placeholder);
+	opacity: 1;
+}
 .in:focus {
-	outline: none;
+	/* Transparent, so forced-colours mode still draws a focus outline. */
+	outline: 2px solid transparent;
 	border-color: var(--accent);
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .in[aria-invalid='true'] {
 	border-color: var(--danger);
 }
+.in.small {
+	height: 30px;
+	width: auto;
+}
 .hint {
 	font-size: 13px;
 	color: var(--mute);
 	margin: 6px 0 0;
+}
+/* A card's opening line, under its heading. */
+.hint.intro {
+	margin: 0 0 18px;
 }
 .err-t {
 	font-size: 13px;
 	color: var(--danger);
 	margin: 6px 0 0;
 	font-weight: 500;
+}
+/* A value shown in a field's box that is not typed into: a partly hidden email, a secret, a URI. */
+.boxed {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 42px;
+	padding: 0 6px 0 12px;
+	border: 1px solid var(--field-line);
+	border-radius: 6px;
+	background: var(--field);
+	box-sizing: border-box;
+}
+.boxed > span,
+.boxed > code {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.boxed > code {
+	font: 500 14px var(--mono);
+}
+/* A choice drawn as a card: a radio or checkbox with a title and a line under it. */
+.choices {
+	border: 0;
+	padding: 0;
+	margin: 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+	gap: 18px;
+}
+.radio {
+	display: flex;
+	gap: 12px;
+	align-items: flex-start;
+	padding: 14px 16px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	cursor: pointer;
+}
+.radio:has(input:checked) {
+	border-color: var(--accent);
+	background: var(--sel);
+}
+.radio input {
+	margin-top: 4px;
+}
+.radio strong {
+	font-weight: 600;
+}
+/* An on/off setting: its text on the left, the checkbox on the right. */
+.switches {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	margin-top: 20px;
+}
+.switch {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 18px;
+	cursor: pointer;
+}
+.switch strong {
+	font-weight: 600;
+}
+.switch input {
+	width: 20px;
+	height: 20px;
+	flex: none;
+}
+.switch.off {
+	cursor: not-allowed;
+}
+.switch.off strong,
+.switch.off .hint {
+	opacity: 0.5;
+}
+.switch input:disabled {
+	cursor: not-allowed;
+	opacity: 0.35;
+}
+.chips {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+	align-items: center;
+}
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 12px;
+	border: 1px solid var(--line);
+	border-radius: 99px;
+	background: var(--bg);
+	font-size: 14px;
+}
+.chip:has(button) {
+	padding-right: 8px;
+}
+.chip button {
+	border: 0;
+	background: none;
+	color: var(--mute);
+	cursor: pointer;
+	padding: 0 4px;
+	font: inherit;
+}
+.chip button:hover {
+	color: var(--danger);
+}
+details > summary {
+	cursor: pointer;
+	list-style: none;
+}
+details > summary::-webkit-details-marker {
+	display: none;
 }
 
 /* Buttons */
@@ -202,7 +467,8 @@ h3 {
 	align-items: center;
 	justify-content: center;
 	gap: 8px;
-	height: 40px;
+	height: 42px;
+	box-sizing: border-box;
 	padding: 0 16px;
 	border: 0;
 	border-radius: 6px;
@@ -213,7 +479,7 @@ h3 {
 	text-decoration: none;
 	white-space: nowrap;
 }
-.btn:hover {
+.btn:not([disabled], [aria-disabled='true']):hover {
 	background: var(--accent-h);
 	color: var(--on-accent);
 }
@@ -222,8 +488,10 @@ h3 {
 	color: var(--ink);
 	border: 1px solid var(--line);
 }
-.btn.alt:hover {
-	background: var(--bg);
+.btn.alt:not([disabled], [aria-disabled='true']):hover {
+	background: var(--tile);
+	color: var(--ink);
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .btn.sm {
 	height: 30px;
@@ -235,12 +503,22 @@ h3 {
 	color: var(--danger);
 	border: 1px solid var(--danger);
 }
+.btn.danger:not([disabled], [aria-disabled='true']):hover {
+	background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+	color: var(--danger);
+}
 .btn.danger.solid {
 	background: var(--danger);
 	color: var(--surface);
 	border: 0;
 }
-.btn[disabled] {
+.btn.danger.solid:not([disabled], [aria-disabled='true']):hover {
+	background: color-mix(in srgb, var(--danger) 85%, white);
+	color: var(--surface);
+}
+/* Busy buttons use aria-disabled: they keep keyboard focus while the request runs. */
+.btn[disabled],
+.btn[aria-disabled='true'] {
 	opacity: 0.5;
 	cursor: not-allowed;
 }
@@ -267,6 +545,20 @@ h3 {
 	padding: 2px 10px;
 	border-radius: 99px;
 	border: 1px solid currentColor;
+	white-space: nowrap;
+}
+.badge.ok {
+	color: var(--ok);
+}
+.badge.hl {
+	color: var(--hl);
+}
+.badge.mute {
+	color: var(--mute);
+}
+.badge.sm {
+	font-size: 12px;
+	padding: 0 8px;
 }
 .ok-msg,
 .err-msg {
@@ -288,11 +580,18 @@ h3 {
 	color: var(--danger);
 	border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
 }
+.msg {
+	margin: 14px 0 0;
+}
 .note {
 	padding: 12px 14px;
 	border-radius: 8px;
 	background: var(--tile);
 	font-size: 14px;
+}
+.note.warn {
+	color: var(--warn);
+	background: var(--warnbg);
 }
 .stat {
 	display: flex;
@@ -324,22 +623,127 @@ h3 {
 	color: var(--mute);
 	padding: 8px 10px;
 	border-bottom: 1px solid var(--line);
+	white-space: nowrap;
 }
-.tbl td {
+.tbl td,
+.tbl tbody th {
 	padding: 10px;
 	border-bottom: 1px solid var(--line);
-	vertical-align: top;
+	vertical-align: middle;
+}
+.tbl tbody th {
+	color: inherit;
+	font-weight: inherit;
+	white-space: normal;
 }
 .tbl .num {
 	text-align: right;
 	font-variant-numeric: tabular-nums;
 }
+.tbl .end {
+	text-align: right;
+	white-space: nowrap;
+}
+.tbl .btn.sm {
+	margin: -4px 0;
+}
 .tbl a {
 	font-weight: 600;
 	text-decoration: none;
 }
-/* A wide table scrolls inside its card. Positioned, so visually hidden parts stay inside it too. */
+.tbl strong {
+	font-weight: 600;
+}
+/* A wide table scrolls inside its card (Scroll.svelte: a named region with a tab stop, so the keyboard can
+   scroll it). Positioned, so visually hidden parts stay inside it too. On a phone most tables become cards
+   (.tbl.cards) instead of scrolling. */
 .scroll {
 	position: relative;
 	overflow-x: auto;
+}
+.list {
+	margin-top: 14px;
+}
+/* A table that becomes a list of small cards on a phone: the first cell (the name) on top, the others below
+   it, the last cell's buttons at the end. The header row is still read by screen readers. */
+@media (max-width: 760px) {
+	.tbl.cards,
+	.tbl.cards tbody {
+		display: block;
+	}
+	.tbl.cards thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	.tbl.cards tr {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 12px;
+		padding: 12px 0;
+		border-bottom: 1px solid var(--line);
+	}
+	.tbl.cards td,
+	.tbl.cards tbody th {
+		display: block;
+		padding: 0;
+		border: 0;
+	}
+	.tbl.cards tr > :first-child {
+		flex: 1 1 100%;
+	}
+	.tbl.cards td[data-label]::before {
+		content: attr(data-label) ': ';
+		color: var(--mute);
+	}
+	.tbl.cards td.end {
+		margin-left: auto;
+	}
+	.tbl.cards td:empty {
+		display: none;
+	}
+}
+
+/* Dialogs (confirm, "Confirm it's you", secret): they fit a short screen and scroll inside. */
+.dlg {
+	width: min(var(--dlg-w, 460px), calc(100% - 32px));
+	box-sizing: border-box;
+	margin: clamp(16px, 15vh, 150px) auto auto;
+	max-height: calc(100dvh - 32px);
+	overflow: auto;
+	background: var(--surface);
+	color: var(--ink);
+	border-radius: 12px;
+	border: 1px solid var(--line);
+	box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.55);
+	padding: 26px 28px;
+}
+.dlg::backdrop {
+	background: var(--backdrop);
+}
+.dlg h2 {
+	font: 600 20px/1.3 Figtree, system-ui, sans-serif;
+	margin: 0 0 6px;
+}
+.dlg .actions {
+	margin-top: 22px;
+}
+
+@media (max-width: 760px) {
+	html {
+		scroll-padding-top: 72px;
+	}
+	.grid2 {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.card {
+		padding: 18px 16px;
+		border-radius: 8px;
+	}
+	.dlg {
+		padding: 22px 18px;
+	}
 }

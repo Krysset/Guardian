@@ -1,38 +1,39 @@
 <!-- AC1 Profile: picture (uploaded to Guardian), names, username, language and time zone, and the email address (masked until
      shown). The username and the email address are protected changes (AC8). -->
 <script lang="ts">
-	import Avatar from '#lib/components/Avatar.svelte';
-	import ImageUpload from '#lib/components/ImageUpload.svelte';
-	import { refreshAll } from '$app/navigation';
-	import { api, ApiError, isCancelled } from '#lib/api/client.ts';
-	import Icon from '#lib/components/Icon.svelte';
-	import { maskEmail, messageOf, formatWhen } from '#lib/format.ts';
+	import { site } from '#lib/site.svelte.ts';
+	import { api, ApiError } from '#lib/api/client.ts';
+	import { actions } from '#lib/actions.svelte.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
+	import Avatar from '#lib/components/Avatar.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import ImageUpload from '#lib/components/ImageUpload.svelte';
 	import LocaleZoneFields from '#lib/components/LocaleZoneFields.svelte';
+	import Notice from '#lib/components/Notice.svelte';
+	import { focusFirstInvalid, focusId } from '#lib/forms.ts';
+	import { formatWhen, maskEmail } from '#lib/format.ts';
 	import { changedFields, profileFields, type ProfileFields } from '#lib/profile.ts';
+	import { guardLeaving } from '#lib/unsaved.svelte.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const me = $derived(data.me);
-
-	type Fields = ProfileFields;
-	const fromAccount = profileFields;
+	const act = actions();
 
 	// The form starts from the account and stays as edited until saved or discarded.
 	// svelte-ignore state_referenced_locally
-	let saved = $state(fromAccount(data.me));
+	let saved = $state(profileFields(data.me));
 	// svelte-ignore state_referenced_locally
-	let form = $state(fromAccount(data.me));
-	let error = $state('');
-	let fieldError = $state<Partial<Record<keyof Fields, string>>>({});
-	let done = $state(false);
-	let busy = $state(false);
+	let form = $state(profileFields(data.me));
+	let fieldError = $state<Partial<Record<keyof ProfileFields, string>>>({});
 	// The picture is uploaded on its own, at once, not with the form.
 	// svelte-ignore state_referenced_locally
 	let picture = $state(data.me.picture_url ?? '');
+	let formEl: HTMLFormElement | undefined = $state();
 
 	const changes = $derived(changedFields(form, saved));
 	const dirty = $derived(Object.keys(changes).length > 0);
+	guardLeaving(() => dirty);
 
 	function validate(): boolean {
 		const f: typeof fieldError = {};
@@ -43,104 +44,83 @@
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
-		done = false;
-		error = '';
-		if (!dirty || busy || !validate()) return;
-		busy = true;
-		try {
-			const account = await api.patch('/me', { body: changes, reason: 'change your username' });
-			saved = fromAccount(account);
-			form = fromAccount(account);
-			done = true;
-			await refreshAll();
-		} catch (e) {
-			if (isCancelled(e)) return;
-			if (e instanceof ApiError && e.status === 409) fieldError = { username: 'That username is taken.' };
-			else error = messageOf(e);
-		} finally {
-			busy = false;
-		}
+		if (!dirty || act.busy) return;
+		if (!validate()) return focusFirstInvalid(formEl);
+		await act.run(
+			'profile',
+			async () => {
+				try {
+					const account = await api.patch('/me', { body: changes, reason: 'change your username' });
+					saved = profileFields(account);
+					form = profileFields(account);
+				} catch (e) {
+					// A taken username is said at the field, not again at the buttons.
+					if (e instanceof ApiError && e.status === 409) {
+						fieldError = { username: e.message };
+						focusFirstInvalid(formEl);
+						throw new ApiError(409, 'cancelled', e.message);
+					}
+					throw e;
+				}
+			},
+			{ ok: 'Saved.' }
+		);
 	}
 
 	function discard() {
+		if (!dirty) return;
 		form = { ...saved };
 		fieldError = {};
-		error = '';
-		done = false;
+		act.clear();
 	}
 
 	// The email address: masked until shown; add or change it (a link to confirm), remove it, or cancel a change.
+	const mail = actions();
 	let showEmail = $state(false);
 	let editingEmail = $state(false);
 	let newEmail = $state('');
 	let emailError = $state('');
-	let emailNote = $state('');
-	let emailBusy = $state(false);
 	const settings = $derived(me.email_settings);
 
-	async function sendLink(event?: SubmitEvent, address = newEmail.trim()) {
-		event?.preventDefault();
+	function openEmail() {
+		editingEmail = !editingEmail;
 		emailError = '';
-		emailNote = '';
-		if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
-			emailError = 'Enter an address such as name@example.com.';
-			return;
-		}
-		emailBusy = true;
-		try {
-			await api.put('/me/email', { body: { email: address }, reason: 'change your email address' });
-			editingEmail = false;
-			newEmail = '';
-			emailNote = `We sent a link to ${address}. Open it to confirm the address.`;
-			await refreshAll();
-		} catch (e) {
-			if (!isCancelled(e)) emailError = messageOf(e);
-		} finally {
-			emailBusy = false;
-		}
+		if (editingEmail) focusId('new-email');
 	}
 
-	async function cancelPending() {
+	async function sendLink(address = newEmail.trim()) {
 		emailError = '';
-		emailNote = '';
-		try {
-			await api.delete('/me/email/pending');
-			await refreshAll();
-		} catch (e) {
-			emailError = messageOf(e);
+		if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+			emailError = 'Enter an email address such as name@example.com.';
+			return focusId('new-email');
+		}
+		const ok = await mail.run('email', () => api.put('/me/email', { body: { email: address }, reason: 'change your email address' }), {
+			ok: `We sent a link to ${address}. Open it to confirm the address.`
+		});
+		if (ok) {
+			editingEmail = false;
+			newEmail = '';
 		}
 	}
 
 	async function removeEmail() {
-		emailError = '';
-		emailNote = '';
 		const ok = await askConfirm({
 			title: 'Remove your email address?',
 			message: "Without one you can't reset a forgotten password yourself, and apps can't email you.",
 			confirm: 'Remove',
 			danger: true
 		});
-		if (!ok) return;
-		try {
-			await api.delete('/me/email', { reason: 'remove your email address' });
-			showEmail = false;
-			await refreshAll();
-		} catch (e) {
-			if (!isCancelled(e)) emailError = messageOf(e);
-		}
+		if (ok && (await mail.run('email', () => api.delete('/me/email', { reason: 'remove your email address' }), { ok: 'Your email address is removed.' }))) showEmail = false;
 	}
 </script>
 
-<svelte:head><title>Profile · Guardian</title></svelte:head>
+<svelte:head><title>Profile · {site.title}</title></svelte:head>
 
 <div class="ph"><h1>Profile</h1><p>Apps you allow to see your profile get these details.</p></div>
 
-<form class="stack" onsubmit={save} novalidate>
-	{#if done}<p class="ok-msg" role="status">Saved.</p>{/if}
-	{#if error}<p class="err-msg" role="alert">{error}</p>{/if}
-
-	<section class="card">
-		<h2 class="sec-h">About you</h2>
+<form class="stack" bind:this={formEl} onsubmit={save} oninput={() => act.note?.ok && act.clear()} novalidate>
+	<section class="card" aria-labelledby="about-h">
+		<h2 class="sec-h" id="about-h">About you</h2>
 		<div class="about">
 			<Avatar name={form.display_name || form.username} {picture} size={88} />
 			<div class="fields">
@@ -165,14 +145,14 @@
 				</div>
 				<div>
 					<label class="lbl" for="fn">Family name</label>
-					<input class="in" id="fn" maxlength="128" bind:value={form.family_name} autocomplete="family-name" placeholder="Optional" />
+					<input class="in" id="fn" maxlength="128" bind:value={form.family_name} autocomplete="family-name" />
 				</div>
 			</div>
 		</div>
 	</section>
 
-	<section class="card">
-		<h2 class="sec-h">Username and email</h2>
+	<section class="card" aria-labelledby="ue-h">
+		<h2 class="sec-h" id="ue-h">Username and email</h2>
 		<p class="hint intro">Changing either asks you to confirm it's you first.</p>
 		<div class="grid2">
 			<div>
@@ -184,31 +164,33 @@
 			<div>
 				<span class="lbl" id="email-l">Email</span>
 				{#if me.email}
-					<div class="mask" aria-labelledby="email-l">
+					<div class="boxed" role="group" aria-labelledby="email-l">
 						<span>{showEmail ? me.email : maskEmail(me.email)}</span>
-						<button class="btn alt sm" type="button" aria-label={showEmail ? 'Hide email address' : 'Show email address'} aria-pressed={showEmail} onclick={() => (showEmail = !showEmail)}
-							><Icon name="eye" />{showEmail ? 'Hide' : 'Show'}</button
+						<button class="btn alt sm" type="button" aria-label="Show email address" aria-pressed={showEmail} onclick={() => (showEmail = !showEmail)}
+							><Icon name={showEmail ? 'eye-off' : 'eye'} />{showEmail ? 'Hide' : 'Show'}</button
 						>
 					</div>
 					<div class="email-actions">
 						<span class="badge ok">Confirmed</span>
-						{#if settings.enabled}<button class="link-btn" type="button" onclick={() => ((editingEmail = !editingEmail), (emailError = ''))}>Change</button>{/if}
+						{#if settings.enabled}<button class="link-btn" type="button" aria-expanded={editingEmail} onclick={openEmail}>Change</button>{/if}
 						{#if !settings.required}<button class="link-btn" type="button" onclick={removeEmail}>Remove</button>{/if}
 					</div>
 				{:else}
-					<div class="mask"><span class="none">No email address</span></div>
+					<div class="boxed"><span class="none">No email address</span></div>
 					{#if settings.enabled}
-						<div class="email-actions"><button class="link-btn" type="button" onclick={() => ((editingEmail = !editingEmail), (emailError = ''))}>Add one</button></div>
+						<div class="email-actions"><button class="link-btn" type="button" aria-expanded={editingEmail} onclick={openEmail}>Add one</button></div>
 					{:else}
-						<p class="hint">This Guardian sends no email, so an address can't be confirmed. An administrator can set one.</p>
+						<p class="hint">Email is off here, so an address can't be confirmed. An administrator can set one.</p>
 					{/if}
 				{/if}
 				{#if settings.pending}
-					<div class="note pending" role="status">
-						<strong>{settings.pending}</strong> is waiting for confirmation{settings.pending_until ? ` until ${formatWhen(settings.pending_until)}` : ''}.
+					<div class="note pending">
+						<strong>{settings.pending}</strong> is waiting for confirmation{settings.pending_until ? ` until ${formatWhen(settings.pending_until, undefined, true)}` : ''}.
 						<span class="email-actions">
-							<button class="link-btn" type="button" onclick={() => sendLink(undefined, settings.pending ?? '')}>Send the link again</button>
-							<button class="link-btn" type="button" onclick={cancelPending}>Cancel the change</button>
+							<button class="link-btn" type="button" onclick={() => sendLink(settings.pending ?? '')}>Send the link again</button>
+							<button class="link-btn" type="button" onclick={() => mail.run('email', () => api.delete('/me/email/pending'), { ok: 'The change is cancelled.' })}
+								>Cancel the change</button
+							>
 						</span>
 					</div>
 				{/if}
@@ -234,19 +216,18 @@
 						{#if emailError}<p class="err-t" id="new-email-hint" role="alert">{emailError}</p>
 						{:else}<p class="hint" id="new-email-hint">We send a link to it.{me.email ? ' It replaces the current address only when you open it.' : ''}</p>{/if}
 						<div class="email-actions">
-							<button class="btn sm" type="button" disabled={emailBusy} onclick={() => sendLink()}>Send link</button>
+							<button class="btn sm" type="button" aria-disabled={mail.busy === 'email'} onclick={() => sendLink()}>Send link</button>
 							<button class="btn alt sm" type="button" onclick={() => ((editingEmail = false), (emailError = ''))}>Cancel</button>
 						</div>
 					</div>
 				{/if}
-				{#if emailNote && !settings.pending}<p class="hint" role="status">{emailNote}</p>{/if}
-				{#if emailError && !editingEmail}<p class="err-t" role="alert">{emailError}</p>{/if}
+				<Notice note={mail.note} at="email" />
 			</div>
 		</div>
 	</section>
 
-	<section class="card">
-		<h2 class="sec-h">Language and time</h2>
+	<section class="card" aria-labelledby="lt-h">
+		<h2 class="sec-h" id="lt-h">Language and time</h2>
 		<p class="hint intro">Apps use these to show dates and text the way you expect.</p>
 		<div class="grid2">
 			<LocaleZoneFields bind:locale={form.locale} bind:zoneinfo={form.zoneinfo} savedLocale={saved.locale} savedZone={saved.zoneinfo} offerDeviceZone />
@@ -254,11 +235,11 @@
 	</section>
 
 	<div class="actions">
-		<button class="btn alt" type="button" onclick={discard} disabled={!dirty || busy}>Discard changes</button>
-		<button class="btn" type="submit" disabled={!dirty || busy}>Save</button>
+		<Notice note={act.note} at="profile" />
+		<button class="btn alt" type="button" onclick={discard} aria-disabled={!dirty || !!act.busy}>Discard changes</button>
+		<button class="btn" type="submit" aria-disabled={!dirty || !!act.busy}>{act.busy === 'profile' ? 'Saving…' : 'Save'}</button>
 	</div>
 </form>
-
 
 <style>
 	.stack {
@@ -266,8 +247,8 @@
 		flex-direction: column;
 		gap: 20px;
 	}
-	.stack > p {
-		margin: 0;
+	.stack > .actions {
+		margin-top: 0;
 	}
 	.about {
 		display: flex;
@@ -282,31 +263,7 @@
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 18px;
 	}
-	.wide {
-		grid-column: 1 / -1;
-	}
-	.intro {
-		margin: 0 0 18px;
-	}
-	.mask {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		height: 42px;
-		padding: 0 6px 0 12px;
-		border: 1px solid var(--line);
-		border-radius: 6px;
-		background: var(--field);
-		box-sizing: border-box;
-	}
-	.mask span {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.mask .none {
+	.boxed .none {
 		color: var(--mute);
 	}
 	.email-actions {
@@ -317,19 +274,11 @@
 		flex-wrap: wrap;
 		font-size: 14px;
 	}
-	.badge.ok {
-		color: var(--ok);
-	}
 	.pending {
 		margin-top: 12px;
 	}
 	.pending .email-actions {
 		margin-top: 6px;
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 12px;
 	}
 	.email-edit {
 		margin-top: 14px;

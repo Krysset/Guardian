@@ -8,6 +8,7 @@
 	import { reauth } from '#lib/reauth.svelte.ts';
 	import { keyError, keysSupported, useKey } from '#lib/webauthn.ts';
 	import Icon from './Icon.svelte';
+	import PasswordField from './PasswordField.svelte';
 
 	let { hasTotp, hasKeys, hasPassword = true }: { hasTotp: boolean; hasKeys: boolean; hasPassword?: boolean } = $props();
 	// Without a password (U22) the dialog starts with a passkey, or the authenticator app.
@@ -95,11 +96,11 @@
 </script>
 
 <!-- Escape fires "cancel"; the change is then not made. -->
-<dialog bind:this={dialog} aria-labelledby="reauth-h" oncancel={cancel}>
+<dialog bind:this={dialog} class="dlg" style="--dlg-w: 480px" aria-labelledby="reauth-h" aria-describedby="reauth-what" oncancel={cancel}>
 	{#if pending}
 		<form onsubmit={confirm} novalidate>
 			<h2 id="reauth-h">Confirm it's you</h2>
-			<p class="what">Confirm it's you to {pending.reason}.</p>
+			<p class="what" id="reauth-what">You're about to {pending.reason}.</p>
 			{#if method === 'key'}
 				<p class="key"><Icon name="key" />When your browser asks, touch your key or unlock your passkey.</p>
 			{:else if useCode}
@@ -116,28 +117,9 @@
 					aria-describedby={error ? 'reauth-err' : undefined}
 				/>
 			{:else}
-				<label class="lbl" for="reauth-pw">Password</label>
-				<div class="pw">
-					<input
-						bind:this={input}
-						bind:value
-						class="in"
-						id="reauth-pw"
-						type={show ? 'text' : 'password'}
-						autocomplete="current-password"
-						aria-invalid={error ? 'true' : undefined}
-						aria-describedby={error ? 'reauth-err' : undefined}
-					/>
-					<button
-						class="btn alt sm"
-						type="button"
-						aria-label={show ? 'Hide password' : 'Show password'}
-						aria-pressed={show}
-						onclick={() => (show = !show)}><Icon name="eye" /></button
-					>
-				</div>
+				<PasswordField id="reauth-pw" label="Password" bind:value bind:show bind:input autocomplete="current-password" {error} />
 			{/if}
-			{#if error}<p class="err-t" id="reauth-err" role="alert">{error}</p>{/if}
+			{#if error && method !== 'password'}<p class="err-t" id="reauth-err" role="alert">{error}</p>{/if}
 			{#if others.length}
 				<p class="hint others">
 					{#each others as [m, label] (m)}<button class="link-btn" type="button" onclick={() => switchTo(m)}>{label}</button>{/each}
@@ -145,7 +127,7 @@
 			{/if}
 			<div class="actions">
 				<button class="btn alt" type="button" onclick={cancel}>Cancel</button>
-				<button class="btn" type="submit" disabled={busy}>{method === 'key' ? 'Use security key' : 'Confirm'}</button>
+				<button class="btn" type="submit" aria-disabled={busy}>{method === 'key' ? 'Use security key' : 'Confirm'}</button>
 			</div>
 			<p class="hint">You won't be asked again for 5 minutes.</p>
 		</form>
@@ -153,50 +135,12 @@
 </dialog>
 
 <style>
-	dialog {
-		width: min(480px, calc(100% - 32px));
-		box-sizing: border-box;
-		margin: 150px auto auto;
-		background: var(--surface);
-		color: var(--ink);
-		border-radius: 12px;
-		border: 1px solid var(--line);
-		box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.55);
-		padding: 26px 28px;
-	}
-	dialog::backdrop {
-		background: rgba(6, 18, 22, 0.45);
-	}
-	h2 {
-		font: 600 20px/1.3 Figtree, system-ui, sans-serif;
-		margin: 0 0 6px;
-	}
 	.what {
 		margin: 0 0 18px;
 		color: var(--mute);
 	}
-	.pw {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		height: 42px;
-		padding-right: 6px;
-		border: 1px solid var(--line);
-		border-radius: 6px;
-		background: var(--field);
-	}
-	.pw:focus-within {
-		border-color: var(--accent);
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
-	}
-	.pw .in {
-		border: 0;
-		height: 40px;
-		background: transparent;
-		box-shadow: none;
-	}
 	.code {
-		font: 500 18px ui-monospace, Menlo, Consolas, monospace;
+		font: 500 18px var(--mono);
 		letter-spacing: 0.2em;
 		max-width: 12em;
 	}
@@ -213,16 +157,5 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px 18px;
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 12px;
-		margin-top: 22px;
-	}
-	@media (max-width: 760px) {
-		dialog {
-			margin-top: 60px;
-		}
 	}
 </style>

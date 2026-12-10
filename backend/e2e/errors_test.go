@@ -35,7 +35,7 @@ func TestE2EErrorsCarryTheRequestsTraceID(t *testing.T) {
 	ref = resp.Header.Get(httpx.TraceHeader)
 	page := html.UnescapeString(readBody(t, resp))
 	for _, want := range []string{"The sign-in link is broken", "Details for the app's developers",
-		`The redirect_uri the app sent is not registered for the app "notes"`, "Reference: <code>" + ref + "</code>"} {
+		`The redirect_uri the app sent is not registered for the app "notes"`, "Reference for an administrator: <code>" + ref + "</code>"} {
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(page, want) {
 			t.Errorf("broken link page lacks %q (status %d)", want, resp.StatusCode)
 		}
@@ -44,11 +44,10 @@ func TestE2EErrorsCarryTheRequestsTraceID(t *testing.T) {
 		t.Error("the broken link page shows what the link sent")
 	}
 
-	// Every error page has the reference; only the broken link has developer details.
+	// A wrong address has no reference (nothing to look up) and no developer details; it leads Home.
 	resp = b.get("/no/such/page")
 	page = readBody(t, resp)
-	if resp.StatusCode != 404 || !strings.Contains(page, "Reference: <code>"+resp.Header.Get(httpx.TraceHeader)+"</code>") ||
-		strings.Contains(page, "Details for") {
+	if resp.StatusCode != 404 || strings.Contains(page, "Reference") || strings.Contains(page, "Details for") || !strings.Contains(page, `href="/">Go to Home`) {
 		t.Errorf("not found page: %d", resp.StatusCode)
 	}
 

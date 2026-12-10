@@ -7,6 +7,8 @@
 package mail
 
 import (
+	"guardian/internal/theme"
+
 	"context"
 	"log/slog"
 	"regexp"
@@ -68,13 +70,14 @@ var (
 	mu     sync.RWMutex
 	sender Sender
 	queue  chan queued
-	site   = Site{Name: "Guardian"}
+	site   = Site{Name: theme.DefaultTitle, Colors: theme.DefaultEmail}
 )
 
-// Site is what the emails say about who sends them.
+// Site is what the emails say about who sends them, and how they look.
 type Site struct {
-	Name string // shown in the email header and the footer, e.g. "Hyrule Guardian"
-	Host string // the issuer's host, e.g. auth.example.com
+	Name   string            // THEME_TITLE: the sender's name, the email header and the footer, e.g. "Hyrule"
+	Host   string            // the issuer's host, e.g. auth.example.com
+	Colors theme.EmailColors // from THEME_COLORS; the built-in colours when empty
 }
 
 // Configure sets the sender and starts the background queue. A nil sender turns email off: Enabled reports
@@ -82,10 +85,8 @@ type Site struct {
 func Configure(s Sender, info Site) {
 	mu.Lock()
 	defer mu.Unlock()
-	sender, site = s, info
-	if site.Name == "" {
-		site.Name = "Guardian"
-	}
+	sender = s
+	setSite(info)
 	if s != nil && queue == nil {
 		queue = make(chan queued, queueSize)
 		for i := 0; i < workers; i++ {
@@ -104,6 +105,24 @@ func Enabled() bool {
 
 // SiteName is what this Guardian is called in emails and authenticator apps.
 func SiteName() string { return currentSite().Name }
+
+// SetSite sets the name, host and colours of the emails (and the name authenticator apps show), whether or
+// not email is on.
+func SetSite(info Site) {
+	mu.Lock()
+	defer mu.Unlock()
+	setSite(info)
+}
+
+func setSite(info Site) {
+	site = info
+	if site.Name == "" {
+		site.Name = theme.DefaultTitle
+	}
+	if site.Colors == (theme.EmailColors{}) {
+		site.Colors = theme.DefaultEmail
+	}
+}
 
 func currentSite() Site {
 	mu.RLock()

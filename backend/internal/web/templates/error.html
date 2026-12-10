@@ -1,8 +1,8 @@
 {{define "content"}}
-      <div class="badge-icon warn"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"></path></svg></div>
+      <div class="badge-icon warn">{{template "icon-warn"}}</div>
       <h1>{{.Heading}}</h1>
       <p class="sub">{{.Message}}</p>
       {{with .Detail}}<details class="details"><summary>Details for the app's developers</summary><p>{{.}}</p></details>{{end}}
-      {{with .Reference}}<p class="reference">Reference: <code>{{.}}</code></p>{{end}}
       {{with .Link}}<div class="buttons-top"><a class="button" href="{{.Href}}">{{.Label}}</a></div>{{end}}
+      {{with .Reference}}<p class="reference">Reference for an administrator: <code>{{.}}</code></p>{{end}}
 {{end}}

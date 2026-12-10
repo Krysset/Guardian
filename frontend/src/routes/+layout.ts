@@ -1,3 +1,4 @@
+import { site } from '#lib/site.svelte.ts';
 import { api } from '#lib/api/client.ts';
 import type { LayoutLoad } from './$types';
 
@@ -14,5 +15,6 @@ export const load: LayoutLoad = async ({ fetch, url }) => {
 		location.assign('/password?return_to=' + encodeURIComponent(url.pathname + url.search));
 		await new Promise(() => {});
 	}
+	site.title = me.site_title;
 	return { me };
 };

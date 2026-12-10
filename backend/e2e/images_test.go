@@ -113,7 +113,7 @@ func TestE2EProfilePicturesAreHostedByGuardian(t *testing.T) {
 	resp = b.upload("/api/v1/me/picture", pngImage(t, 64, 64, false), "image/png")
 	wantStatus(t, resp, http.StatusOK)
 	drain(resp)
-	testutil.Exec(t, `UPDATE account SET deleted_at = now() WHERE id = $1`, alice.ID)
+	testutil.Exec(t, `UPDATE account SET deleted_at = now(), erase_after = now() + interval '30 days' WHERE id = $1`, alice.ID)
 	if err := db.EraseAccount(alice.ID); err != nil {
 		t.Fatal(err)
 	}

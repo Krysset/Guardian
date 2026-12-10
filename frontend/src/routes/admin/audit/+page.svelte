@@ -1,35 +1,35 @@
 <!-- AD11 Audit log: every entry, newest first, filtered by event and by account (an exact username: what it
      did and what was done to it), or by app from an app's page. A row opens to show all its details. -->
 <script lang="ts">
+	import { site } from '#lib/site.svelte.ts';
 	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
+	import { navigating, page } from '$app/state';
 	import type { Schema } from '#lib/api/client.ts';
+	import Pager from '#lib/components/Pager.svelte';
+	import Scroll from '#lib/components/Scroll.svelte';
 	import { eventGroups, eventWords, summary, who } from '#lib/events.ts';
 	import { formatDays, formatWhen } from '#lib/format.ts';
+	import { listUrl, pages } from '#lib/paging.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
-	// svelte-ignore state_referenced_locally
-	let username = $state(data.username);
+	// The box follows the address; Show changes the address.
+	let username = $state('');
+	$effect.pre(() => {
+		username = data.username;
+	});
 	let open = $state<number | null>(null);
-	// The cursors of the pages before this one, for Previous. Kept while the filters stay the same.
-	let previous = $state<string[]>([]);
 
 	const entries = $derived(data.page.items);
 	const filtered = $derived(Boolean(data.event || data.username || data.app));
+	const nav = $derived(pages(new URL(page.url.href), data.page.next_cursor));
+	const loading = $derived(navigating.to?.route.id === page.route.id);
 
-	async function go(params: Record<string, string>, after?: () => void) {
-		const url = new URL(page.url.href);
-		for (const [k, v] of Object.entries(params)) {
-			if (v) url.searchParams.set(k, v);
-			else url.searchParams.delete(k);
-		}
+	function refilter(params: Record<string, string>) {
 		open = null;
-		await goto(url, { replace: true, reset: false });
-		after?.();
+		goto(listUrl(new URL(page.url.href), params), { reset: false });
 	}
-	const refilter = (params: Record<string, string>) => go({ ...params, cursor: '' }, () => (previous = []));
 
 	function byUser(event: SubmitEvent) {
 		event.preventDefault();
@@ -37,18 +37,7 @@
 	}
 
 	function clear() {
-		username = '';
 		refilter({ event: '', username: '', app: '' });
-	}
-
-	function next() {
-		if (!data.page.next_cursor) return;
-		const here = data.cursor;
-		go({ cursor: data.page.next_cursor }, () => (previous = [...previous, here]));
-	}
-
-	function back() {
-		go({ cursor: previous.at(-1) ?? '' }, () => (previous = previous.slice(0, -1)));
 	}
 
 	const idOf = (v: unknown) => (typeof v === 'string' && /^[0-9a-f-]{36}$/.test(v) ? v : '');
@@ -67,9 +56,9 @@
 	}
 </script>
 
-<svelte:head><title>Audit log · Guardian</title></svelte:head>
+<svelte:head><title>Audit log · Admin · {site.title}</title></svelte:head>
 
-<div class="ph"><h1>Audit log</h1><p>Everything that happened in Guardian, newest first. Entries are kept for {formatDays(data.overview!.audit_retention_days)}.</p></div>
+<div class="ph"><h1>Audit log</h1><p>Everything that happened in {site.title}, newest first. Entries are kept for {formatDays(data.overview!.audit_retention_days)}.</p></div>
 
 <section class="card">
 	<div class="filters">
@@ -86,7 +75,7 @@
 		</div>
 		<form class="user" onsubmit={byUser}>
 			<label class="lbl" for="un">Account</label>
-			<div class="row">
+			<div class="field-btn">
 				<input class="in" id="un" type="search" bind:value={username} placeholder="Exact username" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="un-hint" />
 				<button class="btn alt" type="submit">Show</button>
 			</div>
@@ -98,15 +87,16 @@
 			{#if data.app}<span class="badge">App: {data.appName}</span>{/if}
 			{#if data.username}<span class="badge">Account: {data.username}</span>{/if}
 			{#if data.event}<span class="badge">Event: {eventWords(data.event)}</span>{/if}
-			<button class="link" type="button" onclick={clear}>Clear filters</button>
+			<button class="link-btn" type="button" onclick={clear}>Clear filters</button>
 		</div>
 	{/if}
 
 	{#if data.unknownUser}
 		<p class="empty" role="alert">No account has the username “{data.username}”.</p>
 	{:else if entries.length}
-		<div class="scroll list">
-			<table class="tbl">
+		<Scroll class="list" {loading} label="Audit log entries">
+			<table class="tbl audit">
+				<caption class="visually-hidden">Audit log entries</caption>
 				<thead><tr><th>When</th><th>Event</th><th>Who</th><th class="ip">IP address</th><th>About</th><th><span class="visually-hidden">Details</span></th></tr></thead>
 				<tbody>
 					{#each entries as e (e.id)}
@@ -118,7 +108,7 @@
 							<td class="about">{summary(e)}</td>
 							<td class="end">
 								<button class="btn alt sm" type="button" aria-expanded={open === e.id} aria-controls="d{e.id}" onclick={() => (open = open === e.id ? null : e.id)}>
-									{open === e.id ? 'Hide' : 'Details'}
+									Details<span class="visually-hidden">: {eventWords(e.event_type, e.metadata)}, {formatWhen(e.occurred_at)}</span>
 								</button>
 							</td>
 						</tr>
@@ -143,14 +133,8 @@
 					{/each}
 				</tbody>
 			</table>
-		</div>
-		<div class="pager">
-			<span>{previous.length ? `Page ${previous.length + 1}` : 'Newest'}</span>
-			<span class="buttons">
-				<button class="btn alt sm" type="button" disabled={!previous.length} onclick={back}>Previous</button>
-				<button class="btn alt sm" type="button" disabled={!data.page.next_cursor} onclick={next}>Next</button>
-			</span>
-		</div>
+		</Scroll>
+		<Pager label={data.cursor ? (nav.before ? `Page ${nav.before + 1}` : 'Older entries') : 'Newest'} previous={nav.previous} next={nav.next} />
 	{:else}
 		<p class="empty">{filtered ? 'No entries match.' : 'Nothing has happened yet.'}</p>
 	{/if}
@@ -172,11 +156,11 @@
 	.user {
 		flex: 2 1 300px;
 	}
-	.row {
+	.field-btn {
 		display: flex;
 		gap: 8px;
 	}
-	.row .in {
+	.field-btn .in {
 		flex: 1;
 		min-width: 0;
 	}
@@ -184,40 +168,16 @@
 		margin: 8px 0 0;
 	}
 	.chips {
-		display: flex;
-		gap: 8px;
-		flex-wrap: wrap;
-		align-items: center;
 		margin-top: 14px;
 	}
-	.link {
-		background: none;
-		border: 0;
-		padding: 0 4px;
-		color: var(--accent);
-		font: inherit;
-		text-decoration: underline;
-		cursor: pointer;
-	}
-	.list {
-		margin-top: 18px;
-	}
-	.nowrap {
-		white-space: nowrap;
-	}
-	.mono,
-	code,
 	pre {
-		font-family: ui-monospace, Menlo, Consolas, monospace;
+		font-family: var(--mono);
 	}
 	.mono {
 		font-size: 13px;
 	}
 	.about {
 		color: var(--mute);
-	}
-	.end {
-		text-align: right;
 	}
 	tr.open td {
 		border-bottom-color: transparent;
@@ -250,25 +210,9 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
-	.pager {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 12px;
-		margin-top: 16px;
-		color: var(--mute);
-	}
-	.buttons {
-		display: flex;
-		gap: 8px;
-	}
-	.empty {
-		margin: 22px 0 4px;
-		color: var(--mute);
-	}
 	/* On a phone each entry is a small card: when and what on top, who and about below, details under it. */
-	@media (max-width: 720px) {
-		.list {
+	@media (max-width: 760px) {
+		:global(.scroll:has(> .audit)) {
 			overflow: visible;
 		}
 		.tbl,

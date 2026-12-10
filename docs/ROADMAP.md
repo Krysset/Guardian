@@ -624,6 +624,97 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 3. **Later (1.x):** the composite `ML-DSA-87-ES384` once it is an RFC; ML-DSA-87 the default for new apps
    once app libraries support it. A strict CNSA-only mode is not planned (owner: CNSA 2.0-ready).
 
+**Other guidelines (2026-12-09).** The owner asked how Guardian covers the guidelines besides CNSA 2.0: NIST IR
+8547 (final 2026-10), the EU roadmap and its certification rules (ECCG), BSI, ANSSI, Sweden's NCSC, the UK's
+NCSC and Australia's ASD. `docs/CRYPTOGRAPHY.md` now compares Guardian with each. They differ mostly on
+pairing: the EU, BSI and ANSSI want ML-KEM and ML-DSA paired with a classical algorithm; CNSA 2.0 and ASD aim
+for post-quantum alone. Decided (owner, 2026-12-09):
+- Paired token signatures (`ML-DSA-87-ES384`): keep waiting for the RFC.
+- The bundled Postgres moves to 18 with `ssl_groups`, so the database connection is post-quantum too
+  (**done 2026-12-09**; Postgres 16 cannot be configured for it).
+- ML-KEM-1024 alone as a third `TLS_POST_QUANTUM` value: left until someone needs it.
+- `docs/CRYPTOGRAPHY.md` covers every guideline (**done 2026-12-09**).
+- Signed releases: planned (below), put off until closer to the 2030 deadline (owner, 2026-12-09).
+
+### Optional two-factor for the roles, in 1.0 (owner, 2026-12-10)
+- `REQUIRE_ROLE_MFA` (chart `config.requireRoleMFA`, default on): one install-time setting for administrators,
+  group owners and app admins together. Off, those without a second factor are not sent to set one up and
+  use their rights with a password alone; those with one are still asked for it at sign-in, and changing
+  one's own factors still needs a session that passed one. Not a setting in the admin area, so a taken-over
+  administrator account cannot turn it off. No warning when off (owner: a conscious choice); the metric
+  `guardian_admins_without_second_factor` stays. An app's own "Require two-factor" is unaffected. **Done
+  2026-12-10** (P10).
+
+### The look, in 1.0 (owner, 2026-12-10)
+Reverses "theming beyond the built-in design" in the not-planned list. Decided in discussion:
+- **Run time, not build time** (owner: build time means a new image for every change): chart `theme` values
+  and `THEME_*`, read at startup; the published images serve every look. All of the look is set the same way.
+- **Nine colours** (`text`, `muted`, `accent`, `surface`, `line`, `highlight`, `danger`, `warning`,
+  `success`) and an optional `link` (follows the accent). Every other colour is worked out from them
+  (`internal/theme`): about 25 tokens across both stylesheets, and the emails. Unset colours keep their
+  built-in values exactly. Text on accent buttons is picked by contrast (owner: change it if it proves a
+  problem). Fixed on purpose: shadows, masks, the QR code's white, print styles. Light-mode colours come
+  with light mode, not before (owner).
+- **Background**: an image (any size; made 640/1280/1920/2560 wide as far as it reaches, picked by media
+  queries on window size and pixel density) or a colour. **Logo**: SVG, or PNG with transparency ≥512 px,
+  kept as the cut-out of the sign-in panel (owner: a full-colour option can be added if needed).
+  **Favicon**: SVG, or square PNG ≥512 px (64 and 180 px made).
+- **Title** replaces "Guardian" where the name identifies the site (pages, management UI, emails, sender
+  name, authenticator apps, passkey prompts); `MAIL_FROM` is only the address now (owner: one name
+  everywhere). "Powered by Guardian" and the role "Guardian administrator" stay.
+- **Emails** stay light (mail apps show white) and take their colours from the nine, darkened to read on
+  white (owner: readable is enough until the first deployment).
+- Files come from a volume (`theme.volume`) mounted at `/theme` (owner: a path to a mounted image is enough).
+- **Done 2026-12-10** (P11).
+
+### Signed releases: plan (2026-12-09, on hold)
+**On hold (owner, 2026-12-09):** the repository is public, so GitHub's attestations would be free, but they
+wait until closer to the 2030 deadline for software signing; by then phase 2's post-quantum signatures may be
+available, so phase 1 may be skipped. Base-image digests and the admission example wait with it.
+**Why.** Every guideline wants software to be signed, and CNSA 2.0 wants software signing post-quantum by
+2030. Today a release tag publishes the two images (with BuildKit's provenance and SBOM, which are not
+signed) and the chart to ghcr.io, and nothing lets an installer check that what they pull came from this
+repository's release workflow, unchanged.
+
+**The tools today.** Keyless signing with Sigstore is the common way: the release workflow proves its
+identity with GitHub's OIDC token, gets a certificate for minutes, signs the image's digest, and the
+signature is recorded in a public transparency log; nobody keeps a key. GitHub's artifact attestations are
+the same thing built into GitHub (`actions/attest-build-provenance`, verified with
+`gh attestation verify`). Both sign with ECDSA P-256 today. Sigstore's post-quantum work (algorithm choice
+in Cosign, Rekor and Fulcio; ML-DSA and LMS in Go) exists, but the public service does not offer it yet. A
+post-quantum signature now needs a long-lived ML-DSA key of our own (for example in a cloud KMS), which is a
+key to guard and pay for, and a public key every installer has to get from somewhere trusted.
+
+**Phase 1, classical, small (about half a day):**
+1. `release.yml`, image job: keep the build's digest (`steps.build.outputs.digest`), then sign the image
+   index by digest (both architectures at once): a build-provenance attestation and an SBOM attestation
+   (`actions/attest-build-provenance`, `actions/attest-sbom`, with `push-to-registry: true` so the
+   signatures sit next to the image). Permissions `id-token: write` and `attestations: write`, on that job
+   only.
+2. Chart job: `helm push` prints the chart's digest; attest `oci://ghcr.io/<owner>/charts/guardian` by that
+   digest the same way.
+3. A last release job verifies what was just published, as an installer would (`gh attestation verify
+   oci://… -R <owner>/Guardian` for both images and the chart), and fails the release if any does not
+   verify. The GitHub release notes get the same commands.
+4. `docs/INSTALL.md`: "Check a release" (the commands, and pinning the image by digest in the values), and an
+   optional admission policy that refuses unsigned images in the namespace (Sigstore's policy-controller or
+   Kyverno), as an example, not part of the chart.
+5. Base images pinned by digest (`golang`, `distroless`, `node`, `nginx-unprivileged`), with Dependabot
+   proposing updates, so a signed release also says exactly what it was built from.
+6. Test with a prerelease tag (`v…-rc.N`), which publishes without moving `latest`.
+
+Visibility matters: GitHub's attestations work on any plan for a public repository; a private one needs
+GitHub Enterprise Cloud, and then Cosign with keyless signing is the alternative (same idea, verified with
+`cosign verify`). Keyless signatures in the public log name the repository and workflow, which is fine for a
+public project but publishes the name of a private one.
+
+**Phase 2, post-quantum (1.x, before 2030):** switch the same steps to ML-DSA (or LMS, which CNSA 2.0 names
+for software) once Sigstore's public service or GitHub's attestations offer it: no change for installers
+beyond a new tool version. If that is late, the fallback is an ML-DSA-87 key in a KMS and Cosign signing with
+it, with the public key published in the repository and the release notes.
+
+**Not planned:** a signing tool of Guardian's own, or a long-lived classical signing key.
+
 ## 6. After 1.0 (1.x candidates)
 
 - **A metric for group memberships about to expire** (owner held it back from the 1.0 metrics, 2026-11-21).
@@ -649,7 +740,7 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
   holds), pushed authorization requests (PAR, RFC 9126), and device
   authorization (RFC 8628) for command-line tools. FAPI 2.0 is not a goal (owner, 2026-12-05): not planned
   as a profile, though hardening may meet parts of it.
-- **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, theming beyond the built-in design, translations (strings are kept in one place so these can be added later).
+- **Not planned:** federated login, LDAP, SCIM, phone/SMS, `private_key_jwt`, dynamic client registration, multi-tenancy, third-party CAPTCHAs, KMS integration, translations (strings are kept in one place so these can be added later).
 
 ## Change log
 - 2026-11-13: first plan, then a full review settled 15 topics: groups and JWT, signing keys, the encryption keyring, migrations and backups, bundled Postgres, console hosting, delegation, email, recovery and MFA, access for new accounts, the scope boundary, GDPR, abuse protection, routing, and the release plan. This document was then consolidated.
@@ -684,6 +775,9 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 - 2026-12-03: post-quantum plan (CNSA 2.0) added after the NSA, CISA and ONCD guidance of the same day; waiting for the owner's decisions.
 - 2026-12-03: post-quantum decided: CNSA 2.0-ready, ML-DSA-87 tokens in 1.0; phase 1 built (`TLS_POST_QUANTUM`, post-quantum backup keys, docs/CRYPTOGRAPHY.md).
 - 2026-12-03: ML-DSA-87 tokens built (phase 2); Guardian now needs Go 1.27.
+- 2026-12-09: post-quantum guidelines besides CNSA 2.0 compared (docs/CRYPTOGRAPHY.md); the bundled Postgres moves to 18 for post-quantum key exchange; a plan for signed releases, on hold until closer to 2030.
+- 2026-12-10: two-factor for the roles can be turned off at install time (`REQUIRE_ROLE_MFA`, default on). Next: build-time customization of Guardian's look, to be discussed first.
+- 2026-12-10: the look can be set at run time (chart `theme`, `THEME_*`): title, nine colours, background, logo, favicon; theming leaves the not-planned list.
 - 2026-12-03: hosted logos and profile pictures and passkey-only accounts moved into 1.0 (owner); hosted images built.
 - 2026-12-03: passkey-only accounts built (U22).
 - 2026-12-03: hardening from the 1.x list built (new-sign-in emails, the administrator metric, `login_after` bound to its request, sliding rate limits, signed backups, TLS to the bundled Postgres, reset reasons from a list); `/metrics` within the namespace accepted.

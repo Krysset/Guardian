@@ -6,3 +6,5 @@ backend/guardian
 backend/guardian.exe
 # Tools kept next to the repository for offline work, such as a Linux Go toolchain for the agent.
 .tools/
+# A local theme for docker compose (docs/INSTALL.md, "Look"): your own images stay out of the repository.
+/theme.local/

@@ -191,6 +191,12 @@ func RequireMFASession(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// RequireRoleMFASession is RequireMFASession for an administrator's, group owner's or app admin's rights:
+// with REQUIRE_ROLE_MFA off, any session may use them.
+func RequireRoleMFASession(w http.ResponseWriter, r *http.Request) bool {
+	return !db.RoleMFA() || RequireMFASession(w, r)
+}
+
 // IsAdmin reports whether the request's account is a member of the built-in guardian-admins group, as read
 // with its session in this request (Authenticate).
 func IsAdmin(r *http.Request) bool {
@@ -205,7 +211,7 @@ func AdminOnly(next http.Handler) http.Handler {
 			Fail(w, r, fault.Forbidden.With("only Guardian administrators may use this route"))
 			return
 		}
-		if !RequireMFASession(w, r) {
+		if !RequireRoleMFASession(w, r) {
 			return
 		}
 		next.ServeHTTP(w, r)

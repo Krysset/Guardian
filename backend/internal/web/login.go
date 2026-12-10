@@ -142,6 +142,9 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 	}
 	// The app's login_hint fills in the username; the page is the same whether or not it names an account.
 	page := Page{ReturnTo: returnTo, Login: loginHint(r)}
+	if r.URL.Query().Get("reason") == "expired" {
+		page.Notice = "Your session ended. Sign in again to continue."
+	}
 	switch r.URL.Query().Get("reset") {
 	case "done":
 		page.Notice = "Your password was changed, and every session was signed out. Sign in with the new one."
@@ -149,6 +152,21 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 		page.Notice = "Your passkey was added, and every session was signed out. Sign in with it."
 	}
 	renderLogin(w, r, page, http.StatusOK)
+}
+
+// appSigningIn names the app a sign-in continues to (return_to is its /authorize request), so the sign-in
+// and sign-up pages can say "to continue to Mastro": people check it against the app they came from. An
+// unknown or disabled app is never named.
+func appSigningIn(returnTo string) string {
+	u, err := url.Parse(returnTo)
+	if err != nil || u.Path != "/authorize" {
+		return ""
+	}
+	app, err := db.GetAppByClientID(u.Query().Get("client_id"))
+	if err != nil || !app.Enabled {
+		return ""
+	}
+	return app.PrettyName
 }
 
 // loginHint is the username an app expects (hint, from login_hint), only with a return_to and when short
@@ -168,6 +186,7 @@ const passkeyCookie = "guardian_passkey"
 // browser's passkey suggestions in the username field; without JavaScript they are simply not offered.
 func renderLogin(w http.ResponseWriter, r *http.Request, page Page, status int) {
 	page.Title, page.CSRF = "Sign in", httpx.CSRFToken(w, r)
+	page.AppName = appSigningIn(page.ReturnTo)
 	if page.PoW == nil && loginNeedsPoW(r) {
 		if p, err := NewPoW(); err != nil {
 			slog.ErrorContext(r.Context(), "failed to make a proof-of-work puzzle", "error", err)
@@ -376,7 +395,15 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	if next != "" {
 		// The password was right; the session starts once the second factor is passed (or set up).
 		db.Audit("login.password_ok", acct.ID, "", ip, map[string]any{"next": next})
-		startMFAFlow(w, r, mfaFlow{Account: acct.ID, Purpose: "signin", Setup: next == "setup", Reason: reason, ReturnTo: returnTo})
+		f := mfaFlow{Account: acct.ID, Purpose: "signin", Setup: next == "setup", Reason: reason, ReturnTo: returnTo}
+		if f.Setup {
+			// A temporary password is replaced before two-factor is set up on it.
+			f.NewPassword, f.Steps = acct.MustChangePassword, 2
+			if f.NewPassword {
+				f.Steps = 3
+			}
+		}
+		startMFAFlow(w, r, f)
 		return
 	}
 	finishSignIn(w, r, acct, "password", nil, returnTo, "pwd")

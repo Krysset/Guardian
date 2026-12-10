@@ -46,8 +46,16 @@ func TestEveryEmailRendersBothPartsAndEscapes(t *testing.T) {
 		if !strings.Contains(m.HTML, "Hyrule &lt;Guardian&gt;") || !strings.Contains(m.Text, "Hyrule <Guardian>") {
 			t.Errorf("%s: the site name is missing", name)
 		}
-		if !strings.Contains(m.Text, "Wasn't you?") || !strings.Contains(m.Text, "You can't turn off security emails.") {
+		notMe := "Wasn't you?"
+		if name == "mfa reset" { // an administrator did it, not someone pretending to be the person
+			notMe = "Didn't expect this?"
+		}
+		if !strings.Contains(m.Text, notMe) || !strings.Contains(m.Text, "You can't turn off security emails.") {
 			t.Errorf("%s: the text part lacks its notes:\n%s", name, m.Text)
+		}
+		// A sign-up's address belongs to no account yet: the footer does not claim it does.
+		if belongs := strings.Contains(m.Text, "belongs to a Hyrule <Guardian> account"); belongs == (name == "signup") {
+			t.Errorf("%s: footer %v", name, belongs)
 		}
 		if name == "confirm" || name == "signup" || name == "reset" {
 			if !strings.Contains(m.Text, link) || !strings.Contains(m.HTML, `href="https://auth.test/confirm?token=abc&amp;x=%3cy%3e"`) {
@@ -247,7 +255,7 @@ func TestResetReasonsComeFromTheList(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	if m := TwoFactorReset("a@b.test", []string{"locked_out", "lost_security_key"}, time.Now(), ""); !strings.Contains(m.Text, "Locked out, Lost security key") {
+	if m := TwoFactorReset("a@b.test", []string{"locked_out", "lost_security_key"}, time.Now(), ""); !strings.Contains(m.Text, "You were locked out, you lost a security key") || !strings.Contains(m.Text, "Didn't expect this?") {
 		t.Errorf("the email names the reasons: %q", m.Text)
 	}
 }

@@ -4,6 +4,7 @@
 	import AppLogo from '#lib/components/AppLogo.svelte';
 	import Frame, { adminHref } from '#lib/components/Frame.svelte';
 	import Icon from '#lib/components/Icon.svelte';
+	import { page } from '$app/state';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -40,6 +41,8 @@
 
 <Frame area="home" username={me.username} admin={adminHref(me)}>
 	<div class="ph"><h1>Welcome to {home.site_name}</h1><p>Your apps, and where to manage your account.</p></div>
+	<!-- Arriving from the sign-up's confirmation link. -->
+	{#if page.url.searchParams.has('welcome')}<p class="ok-msg" role="status">Your account is ready. Welcome, {me.username}.</p>{/if}
 
 	{#if needsTwoFactor || pendingEmail}
 		<section class="card">
@@ -54,7 +57,7 @@
 				{#if pendingEmail}
 					<div class="row">
 						<span><strong>Confirm your new email address</strong><span class="hint block">Open the link we sent to it.</span></span>
-						<a class="btn alt" href="/account">Details</a>
+						<a class="btn alt" href="/account">Open profile</a>
 					</div>
 				{/if}
 			</div>
@@ -68,7 +71,6 @@
 		</section>
 	{/if}
 
-
 	{#if home.connected.length}
 		<section class="card">
 			<h2 class="sec-h">Your connected apps</h2>
@@ -81,9 +83,9 @@
 	{#if home.available.length}
 		<section class="card">
 			<h2 class="sec-h">Available apps</h2>
-			<p class="hint intro">Apps you have access to.</p>
+			<p class="hint intro">Apps you can use but haven't signed in to yet.</p>
 			{@render tiles(home.available)}
-			<p class="hint more">You may sign in to these but haven't yet. Ask an administrator if an app is missing.</p>
+			<p class="hint more">Missing an app? Ask an administrator.</p>
 		</section>
 	{/if}
 
@@ -112,21 +114,6 @@
 <style>
 	.rows {
 		margin-top: 14px;
-	}
-	.block {
-		display: block;
-		margin: 0;
-	}
-	.intro {
-		margin: 0 0 18px;
-	}
-	.empty {
-		margin: 14px 0 0;
-		padding: 24px;
-		text-align: center;
-		border: 1px dashed var(--line);
-		border-radius: 8px;
-		color: var(--mute);
 	}
 	.tiles {
 		display: grid;
@@ -168,6 +155,14 @@
 		display: block;
 		font-size: 14px;
 		color: var(--mute);
+	}
+	/* Descriptions of different lengths would make the tiles uneven: two lines at most. */
+	.text span:not(.host) {
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
 	}
 	.text .host {
 		font-size: 13px;

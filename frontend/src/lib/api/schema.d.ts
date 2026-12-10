@@ -105,7 +105,7 @@ export interface paths {
         post: operations["startTOTPSetup"];
         /**
          * Remove the authenticator app
-         * @description A protected change. The recovery codes go too when it was the last two-factor method. An account that must use two-factor (administrators and group owners) keeps at least one method. The account is told by email.
+         * @description A protected change. The recovery codes go too when it was the last two-factor method. An account that must use two-factor (administrators and group owners) keeps at least one method (409 last_factor). The account is told by email.
          */
         delete: operations["removeTOTP"];
         options?: never;
@@ -983,7 +983,7 @@ export interface paths {
         put?: never;
         /**
          * Add a member by exact username or email
-         * @description For administrators and the group's owners, who never search accounts: the answer is the member added, or 404 "No user found". An existing member gets the new expiry. For guardian-admins and groups that own groups or apps, a protected change (403 reauth_required).
+         * @description For administrators and the group's owners, who never search accounts: the answer is the member added, or 404 no_such_login. An existing member gets the new expiry. For guardian-admins and groups that own groups or apps, a protected change (403 reauth_required).
          */
         post: operations["addGroupMemberByLogin"];
         delete?: never;
@@ -1315,18 +1315,18 @@ export interface components {
         AccessRule: "groups" | "anyone";
         DeletedAccount: {
             /** Format: uuid */
-            id?: string;
-            username?: string;
+            id: string;
+            username: string;
             /** Format: date-time */
-            deleted_at?: string;
+            deleted_at: string;
             /** Format: date-time */
-            erase_after?: string;
+            erase_after: string;
             /**
              * Format: uuid
              * @description The account that deleted it.
              */
             deleted_by?: string;
-            deleted_by_itself?: boolean;
+            deleted_by_itself: boolean;
             /** @description Who deleted it */
             deleted_by_username?: string;
         };
@@ -1347,8 +1347,11 @@ export interface components {
             /** @description Always verified when present. */
             email?: string;
             email_verified: boolean;
-            /** @enum {string} */
-            status: "pending" | "active" | "disabled" | "locked";
+            /**
+             * @description pending: a sign-up whose email address is not confirmed yet (removed after 48 hours).
+             * @enum {string}
+             */
+            status: "pending" | "active" | "disabled";
             must_change_password: boolean;
             /** @description False: the account signs in with passkeys only. */
             has_password?: boolean;
@@ -1360,8 +1363,8 @@ export interface components {
             last_login_at?: string;
         };
         RecoveryCodes: {
-            recovery_codes?: string[];
-            setup_token?: string;
+            recovery_codes: string[];
+            setup_token: string;
         };
         RecoveryCodeAnswer: {
             setup_token: string;
@@ -1369,6 +1372,8 @@ export interface components {
             recovery_code: string;
         };
         Me: components["schemas"]["Account"] & {
+            /** @description The name this Guardian goes by (THEME_TITLE, "Guardian" by default), for page titles and headings. */
+            site_title: string;
             is_admin: boolean;
             /** @description An admin of at least one app; the admin area then shows those apps. */
             app_admin: boolean;
@@ -2039,11 +2044,11 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @description Base32 */
-                        secret?: string;
-                        otpauth_uri?: string;
+                        secret: string;
+                        otpauth_uri: string;
                         /** @description A data: URI of a PNG image of otpauth_uri. */
-                        qr_code?: string;
-                        setup_token?: string;
+                        qr_code: string;
+                        setup_token: string;
                     };
                 };
             };
@@ -2069,7 +2074,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
-            /** @description It is the last method of an account that must use two-factor (error mfa_required), or there is no app (error no_totp). */
+            /** @description It is the last method of an account that must use two-factor (error last_factor), or there is no app (error no_totp). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2105,7 +2110,7 @@ export interface operations {
                     "application/json": components["schemas"]["RecoveryCodes"];
                 };
             };
-            /** @description The code is wrong (error wrong_code), or the setup expired (error setup_expired). */
+            /** @description The code is wrong (error wrong_setup_code), or the setup expired (error setup_expired). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2138,7 +2143,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description That is not one of the codes (error wrong_code), or the setup expired (error setup_expired). */
+            /** @description That is not one of the codes (error wrong_setup_code), or the setup expired (error setup_expired). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2214,7 +2219,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description The answer could not be checked (error key_not_recognised), the setup expired (error setup_expired), or the name is too long. */
+            /** @description The answer could not be checked (error key_not_checked), the setup expired (error setup_expired), or the name is too long. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2257,7 +2262,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             404: components["responses"]["NotFound"];
-            /** @description It is the last method of an account that must use two-factor (error mfa_required), or the last security key of an account without a password (error last_passkey). */
+            /** @description It is the last method of an account that must use two-factor (error last_factor), or the last security key of an account without a password (error last_passkey). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2350,7 +2355,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description That is not one of the codes (error wrong_code), or the setup expired (error setup_expired). */
+            /** @description That is not one of the codes (error wrong_setup_code), or the setup expired (error setup_expired). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2455,7 +2460,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The ceremony expired (setup_expired) or the passkey is not one of this account's (key_not_recognised). */
+            /** @description The ceremony expired (setup_expired) or the passkey is not one of this account's (key_registered_elsewhere). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2939,7 +2944,7 @@ export interface operations {
                 /** @description Text to find in the username, display name or email, ignoring case. */
                 q?: string;
                 /** @description must_change_password is active accounts with a temporary password. */
-                status?: "active" | "disabled" | "must_change_password";
+                status?: "active" | "disabled" | "pending" | "must_change_password";
                 /** @description next_cursor from the previous page. */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];

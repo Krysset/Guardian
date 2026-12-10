@@ -21,7 +21,7 @@ func TestE2EAResetFormWithoutALiveLinkHashesNothing(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		resp := br.postForm("/reset", url.Values{"csrf": {br.csrf()}, "token": {"made-up"},
 			"password": {"a-long-and-uncommon-one"}, "password2": {"a-long-and-uncommon-one"}})
-		if body := readBody(t, resp); !strings.Contains(body, "This link has expired") {
+		if body := readBody(t, resp); !strings.Contains(body, "This link no longer works") {
 			t.Fatalf("attempt %d: %d", i, resp.StatusCode)
 		}
 	}
@@ -53,7 +53,7 @@ func TestE2EResetLinksEndWhenTheAccountChanges(t *testing.T) {
 	works := func(l string) bool {
 		t.Helper()
 		body := readBody(t, newBrowser(t).get(strings.TrimPrefix(l, "http://guardian.test")))
-		return !strings.Contains(body, "This link has expired")
+		return !strings.Contains(body, "This link no longer works")
 	}
 
 	l := link()
@@ -182,7 +182,7 @@ func TestE2EUserTextInEmailsIsPlain(t *testing.T) {
 			t.Error("a direction override reached the email")
 		}
 	}
-	if !strings.Contains(m.Text, "“Line one Your password expired”") || !strings.Contains(m.Text, "their words, not Guardian's") {
+	if !strings.Contains(m.Text, "“Line one Your password expired”") || !strings.Contains(m.Text, "their words, not ours") {
 		t.Errorf("the message is not quoted as theirs: %s", m.Text)
 	}
 }

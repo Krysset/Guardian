@@ -1,56 +1,55 @@
 <!-- Open requests to join a group (A33), for its owners (AC6) and administrators (AD5): approve, optionally
-     until a date, or deny. The requester gets an email either way. -->
+     until a date, or deny (asked first). Whoever asked gets an email either way. -->
 <script lang="ts">
-	import { refreshAll } from '$app/navigation';
 	import { api, type Schema } from '#lib/api/client.ts';
-	import { endOfDay, formatWhen, messageOf } from '#lib/format.ts';
+	import { actions } from '#lib/actions.svelte.ts';
+	import { askConfirm } from '#lib/confirm.svelte.ts';
+	import { endOfDay, formatWhen, todayInput } from '#lib/format.ts';
+	import Notice from './Notice.svelte';
 
 	let { groupId, groupName, requests }: { groupId: string; groupName: string; requests: Schema<'GroupRequest'>[] } = $props();
 
+	const act = actions();
 	let until = $state<Record<string, string>>({});
-	let busy = $state('');
-	let note = $state<{ ok: boolean; text: string } | null>(null);
-	const today = new Date().toISOString().slice(0, 10);
+	const today = todayInput();
 
 	async function decide(q: Schema<'GroupRequest'>, approve: boolean) {
-		busy = q.id;
-		note = null;
-		try {
-			const date = until[q.id];
-			await api.post('/groups/{group}/requests/{request}', {
-				path: { group: groupId, request: q.id },
-				body: { approve, ...(approve && date ? { expires_at: endOfDay(date) } : {}) }
-			});
-			const who = q.display_name || q.username;
-			note = { ok: true, text: approve ? `${who} was added to ${groupName}.` : `${who}'s request was denied.` };
-			await refreshAll();
-		} catch (e) {
-			note = { ok: false, text: messageOf(e) };
-		} finally {
-			busy = '';
-		}
+		const who = q.display_name || q.username;
+		if (!approve && !(await askConfirm({ title: `Deny ${who}'s request?`, message: `${who} is told by email that they were not added to ${groupName}.`, confirm: 'Deny' }))) return;
+		const date = until[q.id];
+		await act.run(
+			'requests',
+			() =>
+				api.post('/groups/{group}/requests/{request}', {
+					path: { group: groupId, request: q.id },
+					body: { approve, ...(approve && date ? { expires_at: endOfDay(date) } : {}) }
+				}),
+			{ ok: approve ? `${who} was added to ${groupName}.` : `${who}'s request was denied.` }
+		);
 	}
 </script>
 
-{#if requests.length || note}
-	<section class="card">
-		<h2 class="sec-h">Requests to join</h2>
-		<p class="hint intro">They are emailed when you decide.</p>
-		{#if note}<p class={note.ok ? 'ok-msg msg' : 'err-msg msg'} role={note.ok ? 'status' : 'alert'}>{note.text}</p>{/if}
+{#if requests.length || act.note}
+	<section class="card" aria-labelledby="req-h">
+		<h2 class="sec-h" id="req-h">Requests to join</h2>
+		<p class="hint intro">Whoever asked is told by email when you decide.</p>
+		<Notice note={act.note} at="requests" class="top" />
 		<div class="rows">
 			{#each requests as q (q.id)}
+				{@const who = q.display_name || q.username}
 				<div class="row">
 					<span class="grow">
-						<strong>{q.display_name || q.username}</strong>{#if q.display_name}<span class="hint"> {q.username}</span>{/if}
-						<span class="hint block">Asked {formatWhen(q.created_at)}</span>
+						<strong>{who}</strong>
+						{#if q.display_name}<span class="hint block">{q.username}</span>{/if}
+						<span class="hint block">Asked {formatWhen(q.created_at, undefined, true)}</span>
 						{#if q.message}<span class="message">“{q.message}”</span>{/if}
 					</span>
 					<span class="decide">
-						<label class="lbl small" for="until-{q.id}">Until (optional)</label>
+						<label class="lbl small" for="until-{q.id}">Until <span class="opt">(optional)</span><span class="visually-hidden"> for {who}</span></label>
 						<input class="in" id="until-{q.id}" type="date" min={today} bind:value={until[q.id]} />
 						<span class="buttons">
-							<button class="btn alt" type="button" disabled={busy === q.id} onclick={() => decide(q, false)}>Deny</button>
-							<button class="btn" type="button" disabled={busy === q.id} onclick={() => decide(q, true)}>Approve</button>
+							<button class="btn alt" type="button" aria-disabled={!!act.busy} onclick={() => decide(q, false)}>Deny<span class="visually-hidden"> {who}</span></button>
+							<button class="btn" type="button" aria-disabled={!!act.busy} onclick={() => decide(q, true)}>Approve<span class="visually-hidden"> {who}</span></button>
 						</span>
 					</span>
 				</div>
@@ -60,28 +59,9 @@
 {/if}
 
 <style>
-	.rows {
-		display: flex;
-		flex-direction: column;
-	}
 	.row {
-		display: flex;
+		align-items: center;
 		gap: 18px;
-		align-items: flex-end;
-		justify-content: space-between;
-		padding: 14px 0;
-		border-top: 1px solid var(--line);
-		flex-wrap: wrap;
-	}
-	.row:first-child {
-		border-top: 0;
-	}
-	.grow {
-		flex: 1 1 260px;
-		min-width: 0;
-	}
-	.block {
-		display: block;
 	}
 	.message {
 		display: block;
@@ -97,11 +77,6 @@
 		font-size: 13px;
 	}
 	.buttons {
-		display: flex;
-		gap: 10px;
 		margin-top: 4px;
-	}
-	.msg {
-		margin: 0 0 12px;
 	}
 </style>

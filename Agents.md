@@ -34,7 +34,7 @@ current: they are the hand-off between sessions.
 - Owner works on Windows; repo at `D:\Projekt\Guardian`, branch `dev` (`main`, `implement-m1` and
   `oidc-refactor` are older).
 - **Where things can run:**
-  - **Cloud workspace:** PostgreSQL 16 (start it as the `postgres` user with `initdb` and `pg_ctl`; it is killed
+  - **Cloud workspace:** PostgreSQL 16 (the chart and compose use 18; start it as the `postgres` user with `initdb` and `pg_ctl`; it is killed
     between turns, so restart it in each command that needs it), gofmt, Chromium with Playwright for
     screenshots. Node 22 and npm. No network except package registries (since 2026-11-20): npm reaches
     registry.npmjs.org only through the agent proxy, so clear the proxy bypass first:
@@ -366,6 +366,32 @@ current: they are the hand-off between sessions.
   machine (compose sets disable), `BACKUP_S3_CA_FILE`, admin-initial-password key required, nginx access log
   off, Dependabot gomod/npm. Not done: base images pinned by digest (no registry access here; owner pins with
   `docker buildx imagetools inspect`), INFRA-4. Next: frontend polish review.
+- **Frontend polish review (2026-12-09, 6 agent reports in scratchpad `ui5/review/`, not in the repo).**
+  Owner's answers: ask "Leave without saving?"; new password before two-factor setup, as few steps as
+  possible, two-factor stays optional for users; "owners" everywhere; the sign-in page names the app; the
+  inbox page shows the full address; all in one batch. **Phone navigation: option A (one bar + account menu
+  + a chip row) is built and chosen for now (2026-12-09). The owner wants to try C (a section picker) later:
+  mockups in scratch `ui5/phone/`; build it as an alternative to compare, not a silent swap.** Patterns in the UI now:
+  - `lib/actions.svelte.ts` `actions()`: one action at a time, `run(at, fn, {ok, refresh, errors})`, results
+    shown by `Notice.svelte` filtered by `at` (role status/alert, visually hidden when empty, so layout does
+    not move). Use it for every button that calls the API.
+  - `lib/unsaved.svelte.ts` `guardLeaving(() => dirty)`; `lib/forms.ts` `focusFirstInvalid`, `focusId`.
+  - Paged lists keep the page in the URL: `lib/paging.ts` (`listUrl`, `pages`, `prev` params with `_` for
+    the first page) + `Pager.svelte`. Filters change the URL, never local state.
+  - `api/client.ts`: `signal` for cancellation (`ApiError(0,'cancelled')`, silent), unreadable 2xx is
+    `bad_response`, 401 on GET → `/login?reason=expired`, on a change → a dialog "You were signed out".
+  - Detail pages are wrapped in `{#key}` layouts so moving between two accounts/groups/apps resets state.
+  - Error pages per area (`+error.svelte` with `ErrorCard`), `hooks.client.ts` for unknown errors.
+  - `.tbl.cards` turns tables into cards on phones (cells need `data-label`).
+  Backend: `mfaFlow.NewPassword`/`Steps` (`web/mfa.go`), `/password` works inside the flow without a session,
+  step-up "Not now" keeps the session (`mfaCancel`), `renderSetup(..., reuse)` keeps the secret after a wrong
+  password, `?reason=expired` on `/login`, `appSigningIn` names the app, `status=pending` filter, CHECK
+  `account_erase_after_set`, emails' `NotMeLabel`/`Why`. Sign-in CSS tokens renamed `--glass-field`,
+  `--glass-tile`. Tests: `e2e/polish_test.go`. Review stack: `ui5/up.sh` (Postgres, SMTP sink, backend :3001,
+  Vite :3000), `seed.js`, `shots.js`, `signin-shots.js`.
+  Two flakes fixed on the way: cmd/guardian tests with their own keyring clear signing keys first
+  (`resetForOwnKeyring`: keys survive `testutil.Reset`, other packages leave some under another "k1"); the
+  e2e log check exempts "back-channel logout failed after retries" (the app's URI, not a person's address).
 - **S3 backups + login_hint/prompt=create (2026-12-05):** `internal/s3` (own SigV4 client: sign.go with
   VerifySignature; s3.go Put/Head/Get/List/Delete; ConfigFromEnv BACKUP_S3_*), `internal/s3/s3test` fake store
   checking signatures/MD5/sha256. Signer verified vs AWS GET example (f0e8bd…) and minio-go signer (harness
@@ -379,6 +405,34 @@ current: they are the hand-off between sessions.
   `continueas.html` (S8b) when signed in.
   - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
     forever on a WaitForFirstConsumer claim: the CI upgrade step timed out).
+- **The look (2026-12-10, P11):** run time, chart `theme` → `THEME_TITLE`, `THEME_COLORS` (`name=#hex,…`),
+  `THEME_BACKGROUND_COLOR`/`_IMAGE`, `THEME_LOGO`, `THEME_FAVICON` (files under `/theme`, `theme.volume`).
+  `internal/theme`: `Build` (server start; bad files stop it), `deriveColors` (nine colours + optional link →
+  ~25 tokens of both stylesheets and `EmailColors`; a group is written only if a colour it comes from is set,
+  so defaults stay exact), background widths + `coverQuery` media queries, logo (mask) and favicon checks,
+  `EmailFor` (colours/title without files, for the CLI). Served by `web.SetTheme`: `/static/theme.css`
+  (sign-in, linked versioned after guardian.css), `/static/theme-ui.css` and `/static/favicon` (management
+  UI links them unversioned → `no-cache`), theme SVGs with a sandbox CSP. Stylesheets use `--page-bg`,
+  `--page-image`, `--logo`, `--backdrop` tokens. Title: `web.Title()`, `{{title}}` in templates,
+  `site_title` in `/me` → `site.title` (`lib/site.svelte.ts`) in the UI, `mail.SetSite` (name + colours,
+  also the TOTP issuer). `MAIL_FROM` is address only. Tests `internal/theme/theme_test.go` (defaults equal the
+  stylesheets; every colour token is reached), `e2e/theme_test.go`. Compose: `.env` + `theme.local/`
+  (git-ignored). **Owner's background picture (BotW screenshot, Nintendo's) lives in their `theme.local/`, not
+  in the repo; never commit it.**
+- **Role two-factor optional (2026-12-10):** `REQUIRE_ROLE_MFA` / chart `config.requireRoleMFA` (default true,
+  owner: one setting for admins, owners and app admins; install time only; silent when off). `store.SetRoleMFA`
+  (set by `httpx.Configure`) makes `requirementReason` return ""; role routes use `httpx.RequireRoleMFASession`
+  (AdminOnly, `delegated` and `listDelegated` in `api/api.go`). `factorGuard` keeps
+  `RequireMFASession` on purpose. Tests: `e2e/rolemfa_test.go`, `TestRoleMFAIsOnUnlessTurnedOff`. The dev compose sets
+  `REQUIRE_ROLE_MFA: "false"` (owner, 2026-12-10). **Next:
+  build-time customization of Guardian's look; the owner wants to discuss it before anything is built.**
+- **Post-quantum guidelines (2026-12-09):** compared with NIST IR 8547, EU/ECCG, BSI, ANSSI, Sweden, UK and ASD
+  in `docs/CRYPTOGRAPHY.md`. Owner: paired tokens wait for the RFC; bundled Postgres 18 with `ssl_groups` (done:
+  chart sets it only for tag >= 18 via `regexFind`/`atoi`, `require` refused below 18, chart CI step "Post-quantum
+  key exchange with the bundled Postgres" proves it on kind; compose mounts `/var/lib/postgresql`); pure
+  ML-KEM-1024 TLS left until needed; signed releases: plan in ROADMAP "Signed releases", **on hold** (owner: the
+  repo is public, but no attestations until closer to the 2030 deadline). Postgres 18 itself was
+  not run here (cloud Postgres is 16/OpenSSL 3.0); CI verifies it.
 - **Post-quantum (CNSA 2.0):** owner: CNSA 2.0-ready (no strict mode), phases 1+2 in 1.0, ML-DSA-87 only.
   Phase 1 done: `internal/tlspolicy` (TLS_POST_QUANTUM prefer|require; applied in store.openPool via
   pgx.ParseConfig, mail/smtp.go, logout client; main `loadConfig` calls Configure), chart
@@ -522,7 +576,7 @@ current: they are the hand-off between sessions.
     password (5 failures per 15 minutes per account) and moves `auth_time` (`db.Reauthenticate`). Protected
     today: username (`PATCH /me` only when `username` is in the body), email, password. **Every new protected
     change (two-factor, recovery codes, sessions, connected apps, deletion) must call `RequireReauth`.**
-- Tests: 338 (2026-12-08), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
+- Tests: 375 (2026-12-10), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
 
 ## Repository map
 - `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
@@ -570,7 +624,7 @@ current: they are the hand-off between sessions.
 - `frontend/` — the management UI (0.4): SvelteKit 3 (config lives in `vite.config.ts`; there is no
   `svelte.config.js`), Svelte 5 runes, Vite 8, TypeScript 6, `adapter-static` with the fallback `200.html`.
   See "Management UI" below.
-- `docker-compose.yml` — backend, Postgres 16, Mailpit, the sample app (registered by `sampleapp-register`),
+- `docker-compose.yml` — backend, Postgres 18, Mailpit, the sample app (registered by `sampleapp-register`),
   and Grafana and SonarQube behind profiles.
 - `.github/workflows/backend.yml` — format check, vet, tests against Postgres, image build;
   `chart.yml` — helm lint, helm template and kubeconform for every `charts/guardian/ci/*.yaml`.

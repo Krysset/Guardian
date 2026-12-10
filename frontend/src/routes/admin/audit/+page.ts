@@ -3,8 +3,9 @@ import type { PageLoad } from './$types';
 
 export const _pageSize = 50;
 
-// The filters and the page (a cursor) live in the address, so a view of the log can be shared and the back
-// button works. ?app= comes from an app's page (AD8).
+// The filters and the page (a cursor, and the earlier pages' cursors) live in the address, so a view of the
+// log can be shared, reloaded, and stepped back through (paging.ts). ?app= comes from an app's page (AD8),
+// ?username= from an account's (AD2).
 export const load: PageLoad = async ({ fetch, url }) => {
 	const event = url.searchParams.get('event') ?? '';
 	const username = url.searchParams.get('username') ?? '';

@@ -65,7 +65,7 @@ const sampleRegistration = `{
 
 // Covers: P8
 func TestAppsCreateRegistersTheAppWithItsGroups(t *testing.T) {
-	testutil.Reset(t)
+	resetForOwnKeyring(t)
 	dbCfg, err := config.LoadDatabase()
 	if err != nil {
 		t.Fatal(err)
@@ -189,4 +189,14 @@ func TestCommandsCheckTheKeyringFirst(t *testing.T) {
 	if n := testutil.Count(t, `SELECT count(*) FROM app`); n != 0 {
 		t.Errorf("%d apps were made with a wrong keyring", n)
 	}
+}
+
+// resetForOwnKeyring empties the database for a test whose commands bring their own keyring. Signing keys
+// survive testutil.Reset, and another package's tests may have left some encrypted with a different "k1":
+// the commands would then refuse to start. They are removed before and after.
+func resetForOwnKeyring(t *testing.T) {
+	t.Helper()
+	testutil.Reset(t)
+	testutil.DeleteSigningKeys()
+	t.Cleanup(testutil.DeleteSigningKeys)
 }

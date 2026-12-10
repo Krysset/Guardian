@@ -26,7 +26,7 @@ func signupPage(w http.ResponseWriter, r *http.Request) {
 		signedInPage(w, r, sess)
 		return
 	}
-	Render(w, http.StatusOK, "signup", Page{Title: "Create an account", CSRF: httpx.CSRFToken(w, r), ReturnTo: returnTo})
+	Render(w, http.StatusOK, "signup", Page{Title: "Create an account", CSRF: httpx.CSRFToken(w, r), ReturnTo: returnTo, AppName: appSigningIn(returnTo)})
 }
 
 func signupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +47,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	show := func(status int) {
 		page.CSRF = httpx.CSRFToken(w, r)
+		page.AppName = appSigningIn(page.ReturnTo)
 		Render(w, status, "signup", page)
 	}
 	if !httpx.CSRFValid(r) {

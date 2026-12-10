@@ -4,7 +4,7 @@
       {{template "error-banner" .}}
       <p class="sub">Your account signs in with passkeys only. Add one on this device to sign in again.</p>
       <form method="post" action="/reset" data-webauthn="create" data-options="{{.KeyOptions}}">
-        <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}">
+        {{template "csrf" .}}<input type="hidden" name="token" value="{{.Token}}">
         <input type="hidden" name="method" value="passkey"><input type="hidden" name="key_token" value="{{.KeyToken}}">
         <input type="hidden" name="credential">
         {{if .AskCode}}
@@ -20,7 +20,7 @@
       <h1>Choose a new password</h1>
       {{template "error-banner" .}}
       <form method="post" action="/reset">
-        <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}">
+        {{template "csrf" .}}<input type="hidden" name="token" value="{{.Token}}">
         <label for="password">New password</label>
         {{template "password" (field "password" "new-password" (index .FieldErrors "password") "At least 10 characters. Use one you use nowhere else.")}}
         <label for="password2">New password again</label>

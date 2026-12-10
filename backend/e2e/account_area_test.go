@@ -41,7 +41,7 @@ func TestE2EHomeAndConnectedApps(t *testing.T) {
 	if len(apps) != 1 || apps[0]["name"] != "notes" || apps[0]["first_used_at"] == nil {
 		t.Fatalf("connected apps: %v", apps)
 	}
-	if sees := apps[0]["sees"].([]any); len(sees) != 3 || str(sees[0]) != "Who you are: your account id" {
+	if sees := apps[0]["sees"].([]any); len(sees) != 3 || str(sees[0]) != "Who you are (an id that never changes, not your name)" {
 		t.Errorf("what the app sees: %v", sees)
 	}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { site } from '#lib/site.svelte.ts';
 	import Frame, { adminHref, type NavItem } from '#lib/components/Frame.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import type { LayoutProps } from './$types';
@@ -25,10 +26,10 @@
 
 {#snippet warning()}
 	{#if alone}
-		<div class="warning" role="status">
+		<div class="warning" role="region" aria-label="Warning">
 			<Icon name="warning" />
-			<span><strong>Guardian has only one administrator.</strong> Add a second so the admin area can't be lost with one account.</span>
-			<a href="/admin/groups">Add an administrator</a>
+			<span><strong>{site.title} has only one administrator.</strong> Add a second so the admin area can't be lost with one account.</span>
+			<a href="/admin/groups?q=guardian-admins">Add an administrator</a>
 		</div>
 	{/if}
 {/snippet}

@@ -121,7 +121,7 @@ Everything a user has, plus, for each group they own:
 | O1 | List the groups they own. | 0.1 / 0.4 | done |
 | O2 | See each group's active members and when their memberships expire. | 0.1 / 0.4 | done |
 | O3 | Add a member by typing their exact username or email, optionally with an expiry, and remove members. There are no suggestions or partial matches, so nothing leaks: the answer is only "No user found" or "User added". | 0.1 / 0.4 | done |
-| O4 | Two-factor is required for them. | 0.3 | done |
+| O4 | Two-factor is required for them, unless the operator turns that off (P10). | 0.3 | done |
 | O5 | See which apps their groups are linked to (names only; linking is for Guardian admins, and for the app's admins with groups they own, A18). | 0.1 / 0.4 | done |
 
 ## App admin
@@ -138,7 +138,7 @@ which Guardian admins choose (A32). Guardian admins can do all of these for ever
 | A20 | Disable and re-enable the app. | 0.1 / 0.4 | done |
 | A21 | Copy what is needed to configure the app: discovery URL, client id, redirect URIs. | 0.4 | done |
 | A22 | Read the audit log: Guardian admins all of it, app admins the entries about their app (without IP addresses). | 0.1 / 0.4 | done |
-| A24 | Two-factor is required for them. | 0.3 | done |
+| A24 | Two-factor is required for them, unless the operator turns that off (P10). | 0.3 | done |
 
 ## Guardian admin
 
@@ -205,6 +205,8 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | P7 | Recover a locked-out sole admin with the documented SQL in the runbook. | 0.2 | done |
 | P8 | Register an app from a file (`guardian apps create`), with the checks of the API and its single-app groups, for scripted setups such as the local stack; a dry run without `--execute`, audited. | 1.0 | done |
 | P9 | Find what went wrong from the reference a person or an app reports: every answer carries its request's trace id (X-Trace-Id, API errors, error pages, OAuth errors), every log line of the request has it, a server error is logged with its cause and stack, and emails and back-channel logouts carry the trace of the request that caused them. Errors come from one catalogue of reasons, so a situation reads the same everywhere. | 1.0 | done |
+| P10 | Turn off the two-factor requirement for administrators, group owners and app admins (`REQUIRE_ROLE_MFA=false`, chart `config.requireRoleMFA`; on by default). Those without a second factor then use their rights with a password; those with one are still asked for it at every sign-in. | 1.0 | done |
+| P11 | Set the look at install time (chart `theme`, `THEME_*`): a title used instead of "Guardian" on the pages, in emails and in authenticator apps; nine colours (and links), from which every other colour of the sign-in pages, the management UI and the emails is worked out; a background image (made in several widths) or colour; a logo and a favicon. Anything not set keeps the built-in look. | 1.0 | done |
 
 ## App (machine)
 
@@ -226,6 +228,8 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 
 ## Change log
 
+- 2026-12-10: P11, the look is set at install time (owner: chart values and mounted files, all at run time; nine colours with the rest worked out; links optional; the title also names the emails).
+- 2026-12-10: P10, the operator may turn off required two-factor for the roles (owner: one setting for all three, at install time, on by default, no warning when off).
 - 2026-11-21: M3 to M7, what the Mastro music app needs from Guardian (`D:/Projekt/Mastro/docs/oidc-integration.md`,
   G1, G2, G4, G5, G9).
 - 2026-11-15: first version, from `docs/ROADMAP.md` and the owner's answers: the admin area stays on the web

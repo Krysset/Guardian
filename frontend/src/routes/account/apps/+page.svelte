@@ -1,48 +1,39 @@
 <!-- AC4 Connected apps: the apps the user has signed in to, what each can see, and Remove access (a
      protected change, AC8). -->
 <script lang="ts">
-	import { refreshAll } from '$app/navigation';
-	import { api, isCancelled } from '#lib/api/client.ts';
+	import { site } from '#lib/site.svelte.ts';
+	import { api } from '#lib/api/client.ts';
+	import { actions } from '#lib/actions.svelte.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import AppLogo from '#lib/components/AppLogo.svelte';
-	import { formatDate, formatWhen, messageOf } from '#lib/format.ts';
+	import Notice from '#lib/components/Notice.svelte';
+	import { formatDate, formatWhen } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const apps = $derived(data.apps);
-
-	let error = $state('');
-	let done = $state('');
+	const act = actions();
 
 	async function remove(id: string, name: string) {
-		error = done = '';
 		const ok = await askConfirm({
 			title: `Remove access for ${name}?`,
 			message: `You are signed out of ${name}, and it asks for your permission again the next time you sign in to it.`,
 			confirm: 'Remove access',
 			danger: true
 		});
-		if (!ok) return;
-		try {
-			await api.delete('/me/apps/{app}', { path: { app: id }, reason: `remove access for ${name}` });
-			done = `${name} no longer has access.`;
-			await refreshAll();
-		} catch (e) {
-			if (!isCancelled(e)) error = messageOf(e);
-		}
+		if (ok) act.run('apps', () => api.delete('/me/apps/{app}', { path: { app: id }, reason: `remove access for ${name}` }), { ok: `${name} no longer has access.` });
 	}
 </script>
 
-<svelte:head><title>Connected apps · Guardian</title></svelte:head>
+<svelte:head><title>Connected apps · {site.title}</title></svelte:head>
 
 <div class="ph"><h1>Connected apps</h1><p>Apps you have signed in to, and what each can see.</p></div>
 
-<section class="card">
-	<h2 class="sec-h">Apps</h2>
-	{#if done}<p class="ok-msg msg" role="status">{done}</p>{/if}
-	{#if error}<p class="err-msg msg" role="alert">{error}</p>{/if}
+<section class="card" aria-labelledby="apps-h">
+	<h2 class="sec-h" id="apps-h">Apps</h2>
+	<Notice note={act.note} at="apps" />
 	{#if apps.length}
-		<div class="list">
+		<div class="rows list">
 			{#each apps as app (app.id)}
 				<div class="row">
 					<span class="app">
@@ -55,7 +46,7 @@
 							</ul>
 						</span>
 					</span>
-					<button class="btn alt" type="button" onclick={() => remove(app.id, app.display_name)}>Remove access</button>
+					<button class="btn alt" type="button" aria-disabled={!!act.busy} onclick={() => remove(app.id, app.display_name)}>Remove access<span class="visually-hidden"> for {app.display_name}</span></button>
 				</div>
 			{/each}
 		</div>
@@ -66,9 +57,6 @@
 </section>
 
 <style>
-	.msg {
-		margin: 14px 0 0;
-	}
 	.list {
 		margin-top: 6px;
 	}
@@ -88,8 +76,7 @@
 	.body strong {
 		font-weight: 600;
 	}
-	.block {
-		display: block;
+	.body .block {
 		margin: 2px 0 8px;
 	}
 	.sees {
@@ -113,13 +100,5 @@
 		transform: rotate(45deg);
 		background: var(--accent);
 		flex: none;
-	}
-	.empty {
-		margin: 14px 0 0;
-		padding: 24px;
-		text-align: center;
-		border: 1px dashed var(--line);
-		border-radius: 8px;
-		color: var(--mute);
 	}
 </style>

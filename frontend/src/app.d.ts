@@ -9,7 +9,10 @@ declare global {
 		}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** A one-time confirmation shown under the page's title after a create, delete or restore. */
+			flash?: string;
+		}
 		// interface Platform {}
 	}
 }

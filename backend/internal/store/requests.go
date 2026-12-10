@@ -71,8 +71,8 @@ func queryRequests(query string, args ...any) ([]GroupRequest, error) {
 	return out, rows.Err()
 }
 
-// RequestableGroups lists the groups the account may ask to join: requestable, and not already its own. With
-// appID, only the groups linked to that app.
+// RequestableGroups lists the groups the account may ask to join: requestable, not already its own, and not
+// one it owns (an owner adds themselves). With appID, only the groups linked to that app.
 func RequestableGroups(accountID, appID string) ([]RequestableGroup, error) {
 	rows, err := GetDatabaseConnection().Query(
 		`SELECT g.id, g.display_name, g.description,
@@ -80,6 +80,7 @@ func RequestableGroups(accountID, appID string) ([]RequestableGroup, error) {
 		 FROM user_group g
 		 WHERE g.requestable
 		   AND NOT EXISTS (SELECT 1 FROM group_member m WHERE m.group_id = g.id AND m.account_id = $1 AND `+activeMember+`)
+		   AND NOT EXISTS (SELECT 1 FROM group_member m WHERE m.group_id = g.owner_group_id AND m.account_id = $1 AND `+activeMember+`)
 		   AND ($2 = '' OR EXISTS (SELECT 1 FROM app_group ag WHERE ag.group_id = g.id AND ag.app_id::text = $2))
 		 ORDER BY lower(g.display_name), g.key`, accountID, appID)
 	if err != nil {

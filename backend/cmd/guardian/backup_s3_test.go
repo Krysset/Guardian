@@ -23,7 +23,7 @@ import (
 // Covers: P2
 func TestBackupToAnS3Store(t *testing.T) {
 	testutil.RequireTestDB(t)
-	testutil.Reset(t)
+	resetForOwnKeyring(t)
 	srv := s3test.New("backups", "AKID", "secret", "garage")
 	defer srv.Close()
 	for k, v := range map[string]string{"BACKUP_S3_ENDPOINT": srv.URL, "BACKUP_S3_REGION": "garage", "BACKUP_S3_BUCKET": "backups",

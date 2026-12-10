@@ -31,7 +31,7 @@ func TestCountsForMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	erin := testutil.CreateAccount(t, "erin")
-	testutil.Exec(t, `UPDATE account SET deleted_at = now() WHERE id = $1`, erin.ID)
+	testutil.Exec(t, `UPDATE account SET deleted_at = now(), erase_after = now() + interval '30 days' WHERE id = $1`, erin.ID)
 
 	one, _ := testutil.CreateApp(t, "one", testutil.AppOptions{})
 	two, _ := testutil.CreateApp(t, "two", testutil.AppOptions{})

@@ -26,7 +26,8 @@ func setValid(t *testing.T) {
 		"LOGIN_FAILURE_WINDOW": "", "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP": "", "LOGIN_MAX_FAILURES_PER_IP": "",
 		"LOG_FORMAT": "", "LOG_LEVEL": "",
 		"SMTP_HOST": "", "SMTP_PORT": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": "", "SMTP_SECURITY": "",
-		"MAIL_FROM": "", "REQUIRE_EMAIL": "", "TLS_POST_QUANTUM": "",
+		"MAIL_FROM": "", "REQUIRE_EMAIL": "", "TLS_POST_QUANTUM": "", "REQUIRE_ROLE_MFA": "",
+		"THEME_TITLE": "", "THEME_COLORS": "", "THEME_BACKGROUND_COLOR": "", "THEME_BACKGROUND_IMAGE": "", "THEME_LOGO": "", "THEME_FAVICON": "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -235,13 +236,17 @@ func TestMailIsOffWithoutAHostAndCheckedWithOne(t *testing.T) {
 	}
 
 	t.Setenv("SMTP_HOST", "smtp.example.com")
-	t.Setenv("MAIL_FROM", "Hyrule Guardian <no-reply@auth.example.com>")
+	t.Setenv("MAIL_FROM", "Hyrule <no-reply@auth.example.com>")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MAIL_FROM is only the address") {
+		t.Errorf("MAIL_FROM with a name: %v", err) // the name is THEME_TITLE
+	}
+	t.Setenv("MAIL_FROM", "no-reply@auth.example.com")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := cfg.Mail
-	if !m.Enabled() || !m.RequireEmail || m.Port != 587 || m.Security != "starttls" || m.From.Name != "Hyrule Guardian" ||
+	if !m.Enabled() || !m.RequireEmail || m.Port != 587 || m.Security != "starttls" || m.From.Name != "" ||
 		m.From.Address != "no-reply@auth.example.com" {
 		t.Errorf("mail = %+v", m)
 	}
@@ -255,6 +260,55 @@ func TestMailIsOffWithoutAHostAndCheckedWithOne(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("no complaint about %s: %v", want, err)
 		}
+	}
+}
+
+// Covers: P11
+// The look is read from THEME_*; the files only need to exist here (the theme checks their contents).
+func TestThemeSettings(t *testing.T) {
+	setValid(t)
+	image := filepath.Join(t.TempDir(), "background.jpg")
+	os.WriteFile(image, []byte("x"), 0o600)
+	t.Setenv("THEME_TITLE", " Hyrule Accounts ")
+	t.Setenv("THEME_COLORS", "accent=#e0a84f, text=#fff")
+	t.Setenv("THEME_BACKGROUND_COLOR", "#203040")
+	t.Setenv("THEME_BACKGROUND_IMAGE", image)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th := cfg.Theme; th.Title != "Hyrule Accounts" || th.Colors["accent"] != "#e0a84f" || th.Colors["text"] != "#fff" ||
+		th.BackgroundColor != "#203040" || th.BackgroundImage != image || th.Logo != "" {
+		t.Errorf("theme = %+v", th)
+	}
+	t.Setenv("THEME_TITLE", "Two\nlines")
+	t.Setenv("THEME_COLORS", "accent=orange")
+	t.Setenv("THEME_BACKGROUND_COLOR", "blue")
+	t.Setenv("THEME_LOGO", "theme/logo.svg")
+	_, err = Load()
+	for _, want := range []string{"THEME_TITLE", "THEME_COLORS", "THEME_BACKGROUND_COLOR", "THEME_LOGO must be the absolute path of a mounted file"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("no complaint about %s: %v", want, err)
+		}
+	}
+}
+
+// Covers: P10
+// Administrators, group owners and app admins must use two-factor unless REQUIRE_ROLE_MFA turns it off.
+func TestRoleMFAIsOnUnlessTurnedOff(t *testing.T) {
+	setValid(t)
+	if cfg, err := Load(); err != nil || !cfg.RequireRoleMFA {
+		t.Errorf("default: %v, %v", cfg.RequireRoleMFA, err)
+	}
+	for v, want := range map[string]bool{"false": false, "0": false, "no": false, "true": true, "yes": true} {
+		t.Setenv("REQUIRE_ROLE_MFA", v)
+		if cfg, err := Load(); err != nil || cfg.RequireRoleMFA != want {
+			t.Errorf("REQUIRE_ROLE_MFA=%s: %v, %v", v, cfg.RequireRoleMFA, err)
+		}
+	}
+	t.Setenv("REQUIRE_ROLE_MFA", "off")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "REQUIRE_ROLE_MFA must be true or false") {
+		t.Errorf("REQUIRE_ROLE_MFA=off: %v", err)
 	}
 }
 

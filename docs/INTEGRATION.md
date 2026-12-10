@@ -92,6 +92,12 @@ An app with a server keeps tokens on its server, never in the browser. Give the 
 (`billing.example.com`), never Guardian's host on another port or path: browsers share cookies between ports
 of one host, so Guardian's session cookie would reach the app, and the two would count as the same site.
 
+### When the user turns back
+
+The redirect carries `error=access_denied` when the user chooses Deny on the consent page, Cancel on the
+"Continue to <app>?" page, or "Back to <app>" on the no-access page (a signed-in user with no group that gives
+them your app). Show your own page for it, such as "You need access to use this app", rather than an error.
+
 ### A fresh sign-in
 
 `prompt=login`, or `max_age=N` when the session signed in more than N seconds ago, makes Guardian show the

@@ -99,10 +99,19 @@ spec:
             - name: keyring
               mountPath: /etc/guardian/keyring
               readOnly: true
+            {{- if .Values.theme.volume }}
+            - name: theme
+              mountPath: /theme
+              readOnly: true
+            {{- end }}
             {{- include "guardian.dbCAMount" . | indent 12 }}
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 64Mi }
+        {{- with .Values.theme.volume }}
+        - name: theme
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- include "guardian.keyringVolume" . | nindent 8 }}
         {{- include "guardian.dbCAVolume" . | indent 8 }}
       {{- with .Values.nodeSelector }}

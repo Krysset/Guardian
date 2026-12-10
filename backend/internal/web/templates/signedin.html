@@ -2,6 +2,7 @@
       <h1>You're already signed in</h1>
       <p class="who">Signed in as <strong>{{.Username}}</strong></p>
       <div class="buttons-top">
-        <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="button" type="submit">Sign out</button></form>
+        <a class="button" href="/">Go to Home</a>
+        <form method="post" action="/logout">{{template "csrf" .}}<button class="button alt" type="submit">Sign out</button></form>
       </div>
 {{end}}

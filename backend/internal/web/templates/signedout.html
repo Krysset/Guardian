@@ -1,6 +1,6 @@
 {{define "content"}}
-      <div class="badge-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"></path></svg></div>
+      <div class="badge-icon ok">{{template "icon-ok"}}</div>
       <h1>You're signed out</h1>
-      <p class="sub">You were also signed out of the apps you use through Guardian.</p>
+      <p class="sub">If you were signed in to apps through {{title}}, you're signed out of them too.</p>
       <div class="buttons-top"><a class="button" href="/login">Sign in again</a></div>
 {{end}}

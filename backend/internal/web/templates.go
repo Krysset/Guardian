@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -24,6 +25,7 @@ import (
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
+	"guardian/internal/theme"
 )
 
 //go:embed templates/*.html
@@ -95,7 +97,17 @@ type Page struct {
 	PoW *PoW // the form's proof-of-work puzzle (always on S2 and S10; on S1 after failures)
 
 	Requestable []db.RequestableGroup // S7: the app's groups the user may ask to join
+
+	Steps  *Steps // where a multi-page setup is: "Step 2 of 3"
+	StepUp bool   // S13, S15: a signed-in session adding two-factor ("Not now" leaves it signed in)
+	// InFlow: S3 is the first step of a sign-in that sets up two-factor, before any session exists.
+	InFlow bool
+	// Welcome: Home after a sign-up was confirmed ("Your account is ready").
+	Welcome bool
 }
+
+// Steps is "Step N of Of".
+type Steps struct{ N, Of int }
 
 // Link is a button that leads somewhere.
 type Link struct{ Label, Href string }
@@ -129,6 +141,7 @@ type asset struct {
 	body, gz []byte
 	version  string
 	ctype    string
+	svg      bool // a theme's SVG: served with a policy that keeps any script in it from running
 }
 
 // assets are the files under static/, prepared once. Pages link to /static/<name>?v=<version>, so a file can
@@ -162,6 +175,7 @@ var assets = func() map[string]*asset {
 			css := string(a.body)
 			for other, o := range out {
 				css = strings.ReplaceAll(css, "url("+other+")", "url("+other+"?v="+o.version+")")
+				css = strings.ReplaceAll(css, "url(/static/"+other+")", "url(/static/"+other+"?v="+o.version+")")
 			}
 			a.body = []byte(css)
 			a.version = version(a.body)
@@ -187,13 +201,76 @@ var assets = func() map[string]*asset {
 	return out
 }()
 
+// themed is the theme's part of /static/: its stylesheets, images, and "favicon" (the theme's or the
+// built-in one). Pages read it at each request, so tests can swap the theme.
+type themed struct {
+	t     *theme.Theme
+	files map[string]*asset
+}
+
+var current atomic.Pointer[themed]
+
+func init() { SetTheme(theme.Default()) }
+
+// SetTheme makes t the look of the sign-in pages and of /static/theme*.css (server start, and tests).
+func SetTheme(t *theme.Theme) {
+	files := map[string]*asset{}
+	for name, f := range t.Files {
+		files[name] = newAsset(f.Body, f.Type, f.SVG)
+	}
+	files["theme.css"] = newAsset(t.SignInCSS, "text/css; charset=utf-8", false)
+	files["theme-ui.css"] = newAsset(t.UICSS, "text/css; charset=utf-8", false)
+	if t.Favicon != "" {
+		files["favicon"] = files[t.Favicon]
+	} else {
+		files["favicon"] = assets["favicon.svg"]
+	}
+	current.Store(&themed{t: t, files: files})
+}
+
+// Title is the name Guardian goes by (THEME_TITLE).
+func Title() string { return current.Load().t.Title }
+
+// lookupAsset finds a file under /static/: the theme's first, then the built-in ones.
+func lookupAsset(name string) (a *asset, generic bool, ok bool) {
+	if a, ok := current.Load().files[name]; ok {
+		return a, name == "favicon" || name == "theme-ui.css", true
+	}
+	a, ok = assets[name]
+	return a, false, ok
+}
+
+func newAsset(body []byte, ctype string, svg bool) *asset {
+	sum := sha256.Sum256(body)
+	a := &asset{body: body, ctype: ctype, version: hex.EncodeToString(sum[:6]), svg: svg}
+	if strings.HasPrefix(ctype, "text/") || svg {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		zw.Write(body)
+		zw.Close()
+		if buf.Len() < len(body) {
+			a.gz = buf.Bytes()
+		}
+	}
+	return a
+}
+
 var funcs = template.FuncMap{
 	"asset": func(name string) string {
-		a, ok := assets[name]
+		a, _, ok := lookupAsset(name)
 		if !ok {
 			panic("unknown static file " + name)
 		}
 		return "/static/" + name + "?v=" + a.version
+	},
+	"title": Title,
+	// appleIcon is the address of the favicon's 180-pixel copy for iOS, or "" (an SVG favicon has none).
+	"appleIcon": func() string {
+		t := current.Load()
+		if t.t.AppleIcon == "" {
+			return ""
+		}
+		return "/static/" + t.t.AppleIcon + "?v=" + t.files[t.t.AppleIcon].version
 	},
 	"footer": func() any { return footerLinks },
 	// mail reports whether Guardian sends email: the email field, "Forgot password?" and resets need it.
@@ -258,7 +335,7 @@ func Render(w http.ResponseWriter, status int, name string, data Page) {
 		slog.Error("failed to render a page", "page", name, "error", err, "trace_id", ref)
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'")
-		http.Error(w, "Something went wrong on Guardian's side. Reference: "+ref, http.StatusInternalServerError)
+		http.Error(w, "Something went wrong on our side. Reference: "+ref, http.StatusInternalServerError)
 		return
 	}
 	h := w.Header()
@@ -289,7 +366,8 @@ var errorHeadings = map[string]string{
 
 // errorLinks are the one way on from an error page, by reason code.
 var errorLinks = map[string]*Link{
-	fault.PageNotFound.Code: {"Go to sign in", "/login"},
+	fault.PageNotFound.Code: {"Go to Home", "/"},
+	fault.BrokenLink.Code:   {"Go to Home", "/"},
 }
 
 // Fail shows the error page of a problem. A server error is logged first, with its cause and stack, under
@@ -307,8 +385,10 @@ func failPage(w http.ResponseWriter, r *http.Request, p *fault.Problem) {
 	if !ok {
 		heading = "Something went wrong"
 	}
-	page := Page{Title: heading, Heading: heading, Message: p.Message, Link: errorLinks[p.Code],
-		Reference: httpx.TraceID(r.Context())}
+	page := Page{Title: heading, Heading: heading, Message: p.Message, Link: errorLinks[p.Code]}
+	if p.Code != fault.PageNotFound.Code { // nothing for an administrator to look up about a wrong address
+		page.Reference = httpx.TraceID(r.Context())
+	}
 	if p.Code == fault.BrokenLink.Code {
 		page.Detail = p.Detail // for the app's developers: what exactly was wrong with the request
 	}
@@ -347,7 +427,7 @@ func ScopeLines(appName string, scopes []db.Scope) []string {
 	for _, s := range scopes {
 		switch s.Name {
 		case "openid":
-			lines = append(lines, "Who you are: your account id")
+			lines = append(lines, "Who you are (an id that never changes, not your name)")
 		case "profile":
 			lines = append(lines, "Your name, username, picture, language and time zone")
 		case "email":
@@ -355,7 +435,7 @@ func ScopeLines(appName string, scopes []db.Scope) []string {
 		case "groups":
 			lines = append(lines, "Your groups that are linked to "+appName)
 		case "offline_access":
-			lines = append(lines, "Stay signed in while your Guardian session lasts")
+			lines = append(lines, "Stay signed in while your "+Title()+" session lasts")
 		default:
 			lines = append(lines, s.Description)
 		}
@@ -366,7 +446,7 @@ func ScopeLines(appName string, scopes []db.Scope) []string {
 // serveStatic serves the files under static/. Requests with the current ?v= are cached for a year; others
 // for an hour, with an ETag. Text formats go gzipped to browsers that accept it.
 func serveStatic(w http.ResponseWriter, r *http.Request) {
-	a, ok := assets[strings.TrimPrefix(r.URL.Path, "/static/")]
+	a, generic, ok := lookupAsset(strings.TrimPrefix(r.URL.Path, "/static/"))
 	if !ok {
 		Fail(w, r, fault.PageNotFound)
 		return
@@ -375,9 +455,18 @@ func serveStatic(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", a.ctype)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("ETag", `"`+a.version+`"`)
-	if r.URL.Query().Get("v") == a.version {
+	if a.svg {
+		// Shown through <img>, a mask or an icon link no script runs; opened on its own it would, in
+		// Guardian's origin, so the policy forbids it.
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	}
+	switch {
+	case r.URL.Query().Get("v") == a.version:
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
+	case generic:
+		// The management UI links these without a version: it checks for a new theme at each load.
+		h.Set("Cache-Control", "no-cache")
+	default:
 		h.Set("Cache-Control", "public, max-age=3600")
 	}
 	body := a.body

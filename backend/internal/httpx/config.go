@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"guardian/internal/config"
+	db "guardian/internal/store"
 )
 
 var (
@@ -38,6 +39,7 @@ var (
 // Configure must be called once at startup, before serving. The configuration is already validated.
 func Configure(cfg config.Config) {
 	Issuer = cfg.IssuerURL
+	db.SetRoleMFA(cfg.RequireRoleMFA)
 	SessionIdleTimeout = cfg.SessionIdleTimeout
 	SessionMaxLifetime = cfg.SessionMaxLifetime
 	trustedProxyHops = cfg.TrustedProxyHops

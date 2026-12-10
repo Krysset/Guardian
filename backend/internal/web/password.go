@@ -11,11 +11,16 @@ import (
 )
 
 // passwordPage is S3: an administrator set a temporary password, and the account must choose its own
-// before it can do anything else. There is no way to skip it.
+// before it can do anything else. There is no way to skip it. An account that must also set up two-factor
+// comes here first, within its sign-in (no session yet: the flow cookie names it).
 func passwordPage(w http.ResponseWriter, r *http.Request) {
 	returnTo := httpx.SafeReturnTo(r.URL.Query().Get("return_to"))
 	sess, ok := httpx.SessionFromRequest(r)
 	if !ok {
+		if f, ok := readMFAFlow(r); ok && f.NewPassword {
+			Render(w, http.StatusOK, "password", Page{Title: "Choose a new password", CSRF: httpx.CSRFToken(w, r), InFlow: true, Steps: &Steps{1, f.Steps}})
+			return
+		}
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
@@ -29,12 +34,21 @@ func passwordPage(w http.ResponseWriter, r *http.Request) {
 func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
 	returnTo := httpx.SafeReturnTo(r.PostFormValue("return_to"))
-	sess, ok := httpx.SessionFromRequest(r)
-	if !ok {
+	var accountID string
+	flow, inFlow := readMFAFlow(r)
+	inFlow = inFlow && flow.NewPassword
+	if sess, ok := httpx.SessionFromRequest(r); ok {
+		accountID, inFlow = sess.AccountID, false
+	} else if inFlow {
+		accountID = flow.Account
+	} else {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	page := Page{Title: "Choose a new password", ReturnTo: returnTo, FieldErrors: map[string]string{}}
+	page := Page{Title: "Choose a new password", ReturnTo: returnTo, FieldErrors: map[string]string{}, InFlow: inFlow}
+	if inFlow {
+		page.Steps = &Steps{1, flow.Steps}
+	}
 	show := func(status int) {
 		page.CSRF = httpx.CSRFToken(w, r)
 		Render(w, status, "password", page)
@@ -44,7 +58,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		show(http.StatusForbidden)
 		return
 	}
-	acct, err := db.GetAccount(sess.AccountID)
+	acct, err := db.GetAccount(accountID)
 	if err != nil {
 		ServerError(w, r, err)
 		return
@@ -74,6 +88,12 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := SetOwnPassword(r.Context(), acct, password, httpx.ClientIP(r), map[string]any{"replaced_temporary": true}); err != nil {
 		Fail(w, r, fault.Internal.From(err).With("failed to save a new password"))
+		return
+	}
+	if inFlow {
+		// On to the two-factor setup: the flow starts again, bound to the new password.
+		flow.NewPassword = false
+		startMFAFlow(w, r, flow)
 		return
 	}
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)

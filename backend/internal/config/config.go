@@ -10,9 +10,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"guardian/internal/theme"
 )
 
 // Config is everything Guardian needs to start.
@@ -53,6 +56,16 @@ type Config struct {
 	AuditRetention time.Duration
 	// LoginLimits are the failed sign-ins allowed before Guardian refuses more.
 	LoginLimits LoginLimits
+	// Theme is the look: a title, colours, a background, a logo and a favicon (THEME_*). See
+	// docs/INSTALL.md, "Look".
+	Theme theme.Settings
+
+	// RequireRoleMFA makes administrators, group owners and app admins use two-factor (REQUIRE_ROLE_MFA,
+	// default true): they set it up at sign-in, and their rights work only in a session that passed it.
+	// Off, those without a second factor use their rights with a password alone; those with one are still
+	// asked for it at every sign-in.
+	RequireRoleMFA bool
+
 	// PostQuantumTLS is the key exchange of the TLS connections Guardian opens (Postgres, SMTP, back-channel
 	// logouts): "prefer" (default) offers post-quantum ML-KEM-1024 first and falls back to classical key
 	// exchange; "require" accepts only TLS 1.3 with ML-KEM-1024, and then every such connection must use TLS.
@@ -176,6 +189,14 @@ func Load() (Config, error) {
 		SigningKeyLifetime:   90 * 24 * time.Hour,
 		LoginLimits:          DefaultLoginLimits,
 		PostQuantumTLS:       strings.ToLower(envOr("TLS_POST_QUANTUM", "prefer")),
+		RequireRoleMFA:       true,
+	}
+	switch v := strings.ToLower(os.Getenv("REQUIRE_ROLE_MFA")); v {
+	case "", "true", "1", "yes":
+	case "false", "0", "no":
+		cfg.RequireRoleMFA = false
+	default:
+		fail("REQUIRE_ROLE_MFA must be true or false, got %q", v)
 	}
 
 	var err error
@@ -205,6 +226,8 @@ func Load() (Config, error) {
 			cfg.AllowedOrigins = append(cfg.AllowedOrigins, o)
 		}
 	}
+
+	loadTheme(&cfg.Theme, fail)
 
 	for _, s := range []struct {
 		key  string
@@ -421,13 +444,56 @@ func loadMail() (Mail, error) {
 		fail("SMTP_SECURITY must be starttls, tls or none, got %q", m.Security)
 	}
 	if v := os.Getenv("MAIL_FROM"); v == "" {
-		fail("MAIL_FROM is not set (the sender of Guardian's emails, such as \"Guardian <no-reply@auth.example.com>\")")
+		fail("MAIL_FROM is not set (the sender address of Guardian's emails, such as no-reply@auth.example.com)")
 	} else if a, err := mail.ParseAddress(v); err != nil {
-		fail("MAIL_FROM must be an email address, optionally with a name, got %q", v)
+		fail("MAIL_FROM must be an email address, got %q", v)
+	} else if a.Name != "" {
+		fail("MAIL_FROM is only the address (emails are sent in the name of THEME_TITLE), got %q", v)
 	} else {
 		m.From = a
 	}
 	return m, errors.Join(problems...)
+}
+
+// loadTheme reads THEME_*. File paths are only checked to be absolute here: commands and jobs read the same
+// settings without the files mounted. The server checks the files when it builds the theme at startup.
+func loadTheme(t *theme.Settings, fail func(string, ...any)) {
+	if v := os.Getenv("THEME_TITLE"); v != "" {
+		if err := theme.CheckTitle(v); err != nil {
+			fail("THEME_TITLE %s, got %q", err, v)
+		} else {
+			t.Title = strings.TrimSpace(v)
+		}
+	}
+	if v := os.Getenv("THEME_COLORS"); v != "" {
+		colors, err := theme.ParseColors(v)
+		if err != nil {
+			fail("THEME_COLORS: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
+		} else {
+			t.Colors = colors
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("THEME_BACKGROUND_COLOR")); v != "" {
+		if err := theme.CheckColor(v); err != nil {
+			fail("THEME_BACKGROUND_COLOR: %s", err)
+		} else {
+			t.BackgroundColor = v
+		}
+	}
+	for _, f := range []struct {
+		key  string
+		into *string
+	}{{"THEME_BACKGROUND_IMAGE", &t.BackgroundImage}, {"THEME_LOGO", &t.Logo}, {"THEME_FAVICON", &t.Favicon}} {
+		v := strings.TrimSpace(os.Getenv(f.key))
+		if v == "" {
+			continue
+		}
+		if !filepath.IsAbs(v) {
+			fail("%s must be the absolute path of a mounted file, got %q", f.key, v)
+			continue
+		}
+		*f.into = v
+	}
 }
 
 func loadLog() (Log, error) {

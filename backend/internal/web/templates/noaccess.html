@@ -7,14 +7,15 @@
           {{template "hidden-flow" $}}<input type="hidden" name="group" value="{{.ID}}">
           <div class="request-head"><strong>{{.DisplayName}}</strong>{{with .Description}}<span class="small">{{.}}</span>{{end}}</div>
           {{if .Requested}}<p class="small">You have asked to join. Waiting for a decision.</p>
-          {{else}}<label class="visually-hidden" for="message-{{.ID}}">Message to the owners (optional)</label>
+          {{else}}<label class="visually-hidden" for="message-{{.ID}}">Message to the group's owners (optional)</label>
           <input class="text" id="message-{{.ID}}" name="message" type="text" maxlength="500" placeholder="Why you need it (optional)">
-          <button class="button alt" type="submit">Ask to join</button>{{end}}
+          <button class="button" type="submit">Ask to join<span class="visually-hidden"> {{.DisplayName}}</span></button>{{end}}
         </form>{{end}}
       </div>
-      {{else}}<p class="sub">Ask an administrator to add you to a group that can use {{.App.PrettyName}}.</p>{{end}}
+      {{else}}<p class="sub">Ask an administrator to add you to a group that can use {{.App.PrettyName}}.{{with footer}}{{if .HelpURL}} <a href="{{.HelpURL}}">Get help</a>{{end}}{{end}}</p>{{end}}
       <p class="who">Signed in as <strong>{{.Username}}</strong></p>
       <div class="buttons-top">
-        {{template "signout-to-switch" .}}<button class="button" type="submit">Sign out to switch account</button></form>
+        {{template "back-to-app" .}}
+        {{template "signout-to-switch" .}}<button class="button alt" type="submit">Use another account</button></form>
       </div>
 {{end}}

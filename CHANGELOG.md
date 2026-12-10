@@ -79,6 +79,38 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - Account deletion with a grace period and erasure, a data download, audit retention, and minimal data
   (`docs/DATA-PROTECTION.md`).
 
+### The look
+- Chart `theme` (`THEME_*`): a title used instead of "Guardian" on the pages, in emails and in authenticator
+  apps; nine colours (and links) from which the rest of the palette is worked out; a background image, made
+  in several widths, or a colour; a logo and a favicon, from a mounted volume. Nothing set keeps today's look.
+- `MAIL_FROM` (chart `config.mail.from`) is now only the address: emails go out in the name of the title.
+- The audit log's filter group "Guardian" is now "Keys and backups".
+
+### Optional two-factor for the roles
+- `REQUIRE_ROLE_MFA` (chart `config.requireRoleMFA`, default `true`): set it to `false` to let administrators,
+  group owners and app admins without a second factor use their rights with a password alone.
+
+### Post-quantum guidelines
+- The bundled Postgres is now 18 and offers post-quantum key exchange (`ssl_groups`), so
+  `config.tlsPostQuantum: require` works with it. An installation on Postgres 16 keeps working with
+  `database.bundled.image.tag: "16"`, or moves through a backup and restore (`docs/INSTALL.md`, "Upgrades").
+- `docs/CRYPTOGRAPHY.md` compares Guardian with the post-quantum guidelines of the NSA, NIST, the EU, BSI,
+  ANSSI, Sweden's and the UK's NCSC and Australia's ASD.
+
+### Frontend polish
+- A temporary password is replaced before two-factor setup, and the setup pages say "Step 1 of 3"; a wrong
+  password during setup keeps the same QR code. A step-up can be left with "Not now" without signing out.
+- The sign-in page names the app it continues to; "Check your inbox" shows the full address; the no-access
+  page has "Back to <app>" (the app gets `access_denied`); "Page not found" links to Home and shows no
+  reference.
+- The management UI asks "Leave without saving?" before unsaved edits are lost, shows each result beside the
+  button that caused it (and to screen readers), keeps list pages in the address, cancels lookups that were
+  overtaken, and turns a signed-out session into a sign-in prompt instead of a lost change.
+- On phones: one top bar with an account menu, and the area's pages as a row of chips; tables become cards.
+- Accounts waiting for email confirmation can be listed (`status=pending`); a deleted account always has an
+  erase date (a database check); groups a person owns through their owner group are not offered to join.
+- Wording made consistent: "owners", "Home", sentence case, and emails that say why they were sent.
+
 ### Fifth review (security and code)
 - Deletion logs are signed with the keyring; a restore refuses an unsigned or renamed log, a backup older than
   its name, and one that would leave no administrator.

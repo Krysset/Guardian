@@ -17,17 +17,17 @@ var (
 	// Unauthorized: no valid session (the API) or token (userinfo, the machine API).
 	Unauthorized = Reason{"unauthorized", http.StatusUnauthorized, "Sign in first."}
 	InvalidToken = Reason{"invalid_token", http.StatusUnauthorized, "The access token is missing, not valid or expired."}
-	Forbidden    = Reason{"forbidden", http.StatusForbidden, "Your account may not do this."}
+	Forbidden    = Reason{"forbidden", http.StatusForbidden, "Your account may not do this. Ask an administrator if you need to."}
 	NotFound     = Reason{"not_found", http.StatusNotFound, "That does not exist, or it was removed."}
-	NoRoute      = Reason{"not_found", http.StatusNotFound, "There is nothing at this address."}
+	NoRoute      = Reason{"not_found", http.StatusNotFound, "There's nothing at this address."}
 	BadMethod    = Reason{"method_not_allowed", http.StatusMethodNotAllowed, "This address does not take that kind of request."}
 	CrossSite    = Reason{"cross_site", http.StatusForbidden, "The request came from another site, so it was blocked."}
 	// Internal: something failed on Guardian's side. People give an administrator the reference (trace id).
 	Internal = Reason{"server_error", http.StatusInternalServerError,
-		"It's not you, it's Guardian. Try again in a few minutes. If it keeps happening, give an administrator the reference."}
-	Unavailable  = Reason{"unavailable", http.StatusServiceUnavailable, "Guardian is not ready to answer. Try again in a moment."}
+		"It's not you, it's us. Try again in a few minutes. If it keeps happening, give an administrator the reference."}
+	Unavailable  = Reason{"unavailable", http.StatusServiceUnavailable, "Not ready to answer yet. Try again in a moment."}
 	Busy         = Reason{"busy", http.StatusServiceUnavailable, "Too many people are signing in right now. Try again in a moment."}
-	TooLarge     = Reason{"too_large", http.StatusRequestEntityTooLarge, "What was sent is too large."}
+	TooLarge     = Reason{"too_large", http.StatusRequestEntityTooLarge, "What was sent is too large. Send something smaller."}
 	FormExpired  = Reason{"form_expired", http.StatusForbidden, "The form had expired. Fill it in again and send it."}
 	TookTooLong  = Reason{"setup_expired", http.StatusBadRequest, "That took too long. Start again."}
 	TypeToVerify = Reason{"confirmation_required", http.StatusBadRequest, "Type the username to confirm."}
@@ -36,9 +36,10 @@ var (
 // ---- The error pages of the sign-in pages (S9) ----------------------------------------------------------
 
 var (
-	// BrokenLink: an app sent the browser here with a client or address Guardian does not know.
+	// BrokenLink: an app sent the browser here with a sign-in link Guardian cannot use: an unknown or
+	// disabled app, or a return address that is not registered.
 	BrokenLink = Reason{"broken_link", http.StatusBadRequest,
-		"The app sent you here with an address Guardian doesn't know. Tell whoever runs the app; the details below help them."}
+		"The app sent you here with a sign-in link that doesn't work. Tell whoever runs the app; the details below help them."}
 	// SignInExpired: the sign-in session ended halfway through a sign-in.
 	SignInExpired = Reason{"sign_in_expired", http.StatusUnauthorized, "Your sign-in took too long. Start again from the app you were signing in to."}
 	// PageFormExpired: a form posted without a valid CSRF token, where there is no form to show again.
@@ -107,8 +108,8 @@ var (
 	EmailMissing   = Reason{"invalid_email", http.StatusBadRequest, "Enter your email address."}
 	EmailTaken     = Reason{"email_taken", http.StatusConflict, "That email address is in use."}
 	SameEmail      = Reason{"same_email", http.StatusConflict, "That is already your address."}
-	EmailOff       = Reason{"email_off", http.StatusConflict, "This Guardian does not send email, so addresses cannot be confirmed."}
-	EmailRequired  = Reason{"email_required", http.StatusConflict, "This Guardian requires an email address on every account."}
+	EmailOff       = Reason{"email_off", http.StatusConflict, "Email is off here, so addresses cannot be confirmed."}
+	EmailRequired  = Reason{"email_required", http.StatusConflict, "Every account here needs an email address."}
 	NoPendingEmail = Reason{"not_found", http.StatusNotFound, "No address is waiting for confirmation."}
 )
 
@@ -126,7 +127,7 @@ var (
 	TooManySignups       = Reason{"rate_limited", http.StatusTooManyRequests, "Too many accounts were created from your network. Try again in an hour."}
 	TooManyLinks         = Reason{"too_many_emails", http.StatusTooManyRequests, "We have sent several links already. Wait an hour, then try again."}
 	TooManyEmails        = Reason{"too_many_emails", http.StatusTooManyRequests, "Too many emails for this account. Try again in an hour."}
-	TooManyLookups       = Reason{"rate_limited", http.StatusTooManyRequests, "Too many names that match no account. Try again in an hour."}
+	TooManyLookups       = Reason{"rate_limited", http.StatusTooManyRequests, "Too many usernames or email addresses that match no account. Try again in an hour."}
 	TooManyRequests      = Reason{"rate_limited", http.StatusTooManyRequests, "You have asked too many times in the last hour. Try again later."}
 	BusySignup           = Reason{"busy", http.StatusServiceUnavailable, "Too many people are signing up right now. Try again in a moment."}
 )
@@ -138,7 +139,7 @@ var (
 	NoSuchLogin      = Reason{"not_found", http.StatusNotFound, "No account has that username or email address."}
 	AccountGone      = Reason{"not_found", http.StatusNotFound, "That account does not exist, or it was erased."}
 	LoginTaken       = Reason{"conflict", http.StatusConflict, "That username or email address is already in use."}
-	LastAdmin        = Reason{"last_admin", http.StatusConflict, "Guardian must keep at least one active administrator whose membership does not expire."}
+	LastAdmin        = Reason{"last_admin", http.StatusConflict, "There must always be at least one active administrator whose membership does not expire. Make someone else an administrator first."}
 	NotUsedApp       = Reason{"not_found", http.StatusNotFound, "You have not used this app."}
 	RequesterGone    = Reason{"requester_unavailable", http.StatusConflict, "The account that asked is disabled or deleted. Deny the request instead."}
 	ImageTooLarge    = Reason{"image_too_large", http.StatusRequestEntityTooLarge, "The image is too large: up to 5 MB and 40 megapixels."}
@@ -153,7 +154,7 @@ var (
 	GroupKeyFixed    = Reason{"invalid_request", http.StatusBadRequest, "A group's key cannot be changed."}
 	BuiltInGroup     = Reason{"built_in_group", http.StatusForbidden, "Built-in groups cannot be changed or deleted."}
 	InvalidOwner     = Reason{"invalid_owner", http.StatusBadRequest, "The owner group must be another existing group."}
-	OwnerJoinsAll    = Reason{"owner_joins_by_default", http.StatusBadRequest, "Every new account joins that group, so it cannot own groups or apps, and a group that does cannot be joined by every new account."}
+	OwnerJoinsAll    = Reason{"owner_joins_by_default", http.StatusBadRequest, "A group that every new account joins cannot own groups or apps. Choose another owner group, or turn off \"New accounts join\"."}
 	HiddenRequest    = Reason{"hidden_requestable", http.StatusBadRequest, "A hidden group cannot be open to requests."}
 	NotRequestable   = Reason{"not_requestable", http.StatusBadRequest, "That group cannot be asked for, or you are in it already."}
 	NoLongerOpen     = Reason{"not_requestable", http.StatusBadRequest, "That group can no longer be asked for."}

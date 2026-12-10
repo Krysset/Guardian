@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"time"
 )
 
@@ -88,8 +89,22 @@ func roleFlags(adminKey string) string {
 	        WHERE m.account_id = $1 AND ` + activeMember + `)`
 }
 
-// requirementReason says why roles require two-factor ("" if they do not).
+// roleMFA is REQUIRE_ROLE_MFA: whether administrators, group owners and app admins must use two-factor.
+var roleMFA atomic.Bool
+
+func init() { roleMFA.Store(true) }
+
+// SetRoleMFA sets whether the roles require two-factor (REQUIRE_ROLE_MFA; on until set).
+func SetRoleMFA(required bool) { roleMFA.Store(required) }
+
+// RoleMFA reports whether administrators, group owners and app admins must use two-factor.
+func RoleMFA() bool { return roleMFA.Load() }
+
+// requirementReason says why roles require two-factor ("" if they do not, or if REQUIRE_ROLE_MFA is off).
 func requirementReason(admin, owner, appAdmin bool) string {
+	if !RoleMFA() {
+		return ""
+	}
 	switch {
 	case admin:
 		return "Administrators must use two-factor."

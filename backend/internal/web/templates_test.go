@@ -129,8 +129,9 @@ func TestErrorPagesNeverShowDetails(t *testing.T) {
 		if rec.Code != c.p.Status || !strings.Contains(body, c.heading) || !strings.Contains(body, template.HTMLEscapeString(c.p.Message)) {
 			t.Errorf("%s: status %d, or the heading or message is missing", c.p.Code, rec.Code)
 		}
-		if !strings.Contains(body, "Reference: <code>4bf92f3577b34da6a3ce929d0e0e4736</code>") {
-			t.Errorf("%s: no reference", c.p.Code)
+		// Every error page has the reference, except a wrong address: there is nothing to look up.
+		if has := strings.Contains(body, "Reference for an administrator: <code>4bf92f3577b34da6a3ce929d0e0e4736</code>"); has == (c.p.Code == fault.PageNotFound.Code) {
+			t.Errorf("%s: reference shown %v", c.p.Code, has)
 		}
 		if strings.Contains(body, "secret table") || strings.Contains(body, "saving a code") {
 			t.Errorf("%s: a server error's cause or detail is shown", c.p.Code)
@@ -166,7 +167,7 @@ func TestSignupPageStructure(t *testing.T) {
 	body := render(t, "signup", Page{CSRF: "tok", FieldErrors: map[string]string{"password2": "The passwords don't match."}})
 	for _, want := range []string{`action="/signup"`, `name="username"`, `name="password"`, `name="password2"`,
 		`name="website"`, `autocomplete="new-password"`, "The passwords don&#39;t match.", `aria-invalid="true"`,
-		"only an administrator can reset", "hobby project", "nowhere else"} {
+		"nowhere else", "hobby project", "Good to know"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("sign-up page lacks %q", want)
 		}
@@ -180,7 +181,7 @@ func TestConsentPageListsScopesAndEscapesHiddenRequest(t *testing.T) {
 		App:    db.App{PrettyName: "Billing"},
 		Scopes: ScopeLines("Billing", []db.Scope{{Name: "openid"}, {Name: "groups"}, {Name: "custom", Description: "Your invoices"}}),
 	})
-	for _, want := range []string{"Billing wants to use your Guardian account", "Who you are: your account id",
+	for _, want := range []string{"Billing wants to use your Guardian account", "Who you are (an id that never changes, not your name)",
 		"Your groups that are linked to Billing", "Your invoices", "alice", ">B<",
 		`action="/consent"`, `value="allow"`, `value="deny"`, `&amp;`, `&#34;`, "Not you? Sign out"} {
 		if !strings.Contains(body, want) {
@@ -195,7 +196,7 @@ func TestConsentPageListsScopesAndEscapesHiddenRequest(t *testing.T) {
 func TestScopeLinesPutTheStandardScopesFirst(t *testing.T) {
 	got := ScopeLines("Billing", []db.Scope{{Name: "custom", Description: "Your invoices"}, {Name: "groups"},
 		{Name: "email"}, {Name: "openid"}, {Name: "offline_access"}, {Name: "profile"}})
-	want := []string{"Who you are: your account id", "Your name, username, picture, language and time zone",
+	want := []string{"Who you are (an id that never changes, not your name)", "Your name, username, picture, language and time zone",
 		"Your email address", "Your groups that are linked to Billing", "Stay signed in while your Guardian session lasts",
 		"Your invoices"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -245,7 +246,7 @@ func TestStaticFiles(t *testing.T) {
 		t.Error("an unversioned request must not be cached for a year")
 	}
 	// The stylesheet's own links are versioned, so fonts and images are cached for a year too.
-	if css := rec.Body.String(); !strings.Contains(css, "url(background.jpg?v="+assets["background.jpg"].version+")") ||
+	if css := rec.Body.String(); !strings.Contains(css, "url(/static/background.jpg?v="+assets["background.jpg"].version+")") ||
 		!strings.Contains(css, "url(figtree-latin.woff2?v=") {
 		t.Error("the stylesheet's links are not versioned")
 	}

@@ -83,7 +83,7 @@ config:
   mail:                                  # leave out to run without email
     host: smtp.example.com
     username: guardian                   # the password is the Secret's smtp-password
-    from: Guardian <no-reply@example.com>
+    from: no-reply@example.com           # only the address: emails go out in the name of theme.title
 httpRoute:
   enabled: true
   parentRefs:
@@ -116,6 +116,12 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
 - For a standard Ingress instead, set `ingress.enabled: true` and `ingress.className` (for example `traefik`).
 - `config.mail` turns email on (confirmation and reset links, security notices). Without it, sign-up has no
   email field and only administrators reset passwords. `requireEmail: true` makes an address mandatory.
+- `config.requireRoleMFA` (default `true`): administrators, group owners and app admins must use two-factor.
+  They set it up at their first sign-in, and their rights work only in a session that passed it. `false`
+  lets those without a second factor use their rights with a password alone, for example on a small
+  installation where every administrator is trusted to choose; anyone who has a second factor is still
+  asked for it at every sign-in. Guardian does not warn about it: the metric
+  `guardian_admins_without_second_factor` shows how many administrators go without.
 - `migrations.mode`: `startup` (default) lets each backend pod apply pending migrations as it starts, taking
   turns under a lock. `job` runs them in a Job before every install and upgrade (a Helm hook, and an Argo CD
   PreSync hook) while the pods wait for the schema; it needs an external Postgres, which exists before the
@@ -129,7 +135,8 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
 - `backup.local` and `backup.s3` schedule backups, to a volume and to S3-compatible stores (see "Scheduled
   backups" below).
 - The bundled Postgres speaks TLS 1.3 only, and accepts connections from outside its pod only over TLS;
-  Guardian checks its certificate and host name (`verify-full`). `database.bundled.tls.mode`:
+  Guardian checks its certificate and host name (`verify-full`), and the two agree on a post-quantum key
+  exchange (Postgres 18 or newer; see `docs/CRYPTOGRAPHY.md`). `database.bundled.tls.mode`:
   - `generate` (default): the chart makes a certificate authority and server certificate (ten years) in the
     Secret `<release>-postgres-tls` and keeps them across upgrades. Any `helm upgrade` in their last year
     renews both and restarts Postgres and Guardian with them. Nothing to look after. It needs the chart
@@ -243,6 +250,54 @@ Guardian decides who gets into your apps, so whatever controls it controls them 
   docs/CRYPTOGRAPHY.md); your gateway or ingress decides it for the connections to Guardian.
 - **`admin-initial-password`** is used only while the `admin` account has no password of its own, so changing
   it later does nothing. Keep the key in the Secret: the pod does not start without it.
+
+## Look
+
+The chart's `theme` values change how Guardian looks, without new images. Everything left empty keeps the
+built-in look. Guardian reads the settings and files at startup: after changing them, restart it
+(`kubectl -n auth rollout restart deployment/guardian`).
+
+```yaml
+theme:
+  title: Hyrule                          # instead of "Guardian": pages, emails, authenticator apps
+  colors:                                # any of the ten; the rest of the palette is worked out from them
+    accent: "#e0a84f"
+    surface: "#1a1410"
+  background:
+    color: "#2a2018"                     # behind the image while it loads, or alone
+    image: /theme/background.jpg
+  logo: /theme/logo.svg
+  favicon: /theme/favicon.png
+  volume:                                # where the files come from, mounted read-only at /theme
+    configMap: { name: guardian-theme }  # kubectl -n auth create configmap guardian-theme --from-file=...
+```
+
+- **`title`** (up to 60 characters) names the pages (tabs, headings such as "New to Hyrule?"), the management
+  UI's top bar, the emails (sender name, wording and footer), the entry in authenticator apps and the name
+  security keys and passkeys show. "Powered by Guardian" in the footer and the role "Guardian administrator"
+  stay. `config.mail.from` is then only the address.
+- **`colors`**: `text`, `muted`, `accent`, `link`, `surface`, `line`, `highlight` (unsaved changes, waiting
+  badges), `danger`, `warning`, `success`, as `#rrggbb`. Every other colour (hover and button text, tints,
+  cards, fields, field outlines, badge backgrounds, the dialog backdrop) is worked out from these; `link`
+  follows the accent unless set, and the text on accent buttons is dark or light, whichever reads better.
+  The colours are for the dark look, the only one so far. Emails stay light, since mail apps show them on
+  white: they take the same colours, darkened where needed to read well on white.
+- **`background`**: an `image` (JPEG or PNG) is made 640, 1280, 1920 and 2560 pixels wide, as far as it
+  reaches (nothing is enlarged), and each page picks the smallest that covers the window at its pixel
+  density. Any size is accepted; a small one looks soft on large screens. A `color` alone replaces the
+  picture. The sign-in panel and the management UI's cards blur whatever is behind them.
+- **`logo`**: an SVG, or a PNG with transparency at least 512 pixels on its longest side (kept at 512). It is
+  cut out of the sign-in panel, so only its shape counts, as with the built-in logo.
+- **`favicon`**: an SVG, or a square PNG at least 512×512, from which Guardian makes the browser's icon and
+  the 180-pixel icon iOS shows. The management UI's top bar shows it too.
+- **`volume`**: any volume source holding the files: a ConfigMap (up to 1 MiB in all, enough for a
+  compressed background), a Secret, or a PersistentVolumeClaim. The paths above are under `/theme`.
+- A setting Guardian cannot use stops it at startup with a message that says which and why, like any other
+  setting: a file that is missing or not a usable image, a colour that is not `#rrggbb`. SVG files are
+  served so that no script in them can run.
+
+With Docker Compose, put the settings in `.env` (`THEME_TITLE`, `THEME_COLORS=accent=#e0a84f,surface=#1a1410`,
+`THEME_BACKGROUND_IMAGE=/theme/background.jpg`, …) and the files in `theme.local/`; both stay out of git.
 
 ## Backup and restore
 
@@ -429,6 +484,12 @@ personal data.
 - Until 1.0 the database schema is still edited in place. A release that changes it refuses to start on an
   older database, with a message that says so, and a backup only restores into the release that took it. So
   until 1.0 such an upgrade means starting from an empty database.
+- **The bundled Postgres is 18 since 2026-12-09** (it was 16), for post-quantum key exchange with Guardian.
+  Postgres 18 cannot open the data files of 16. An installation made with 16 either keeps it
+  (`database.bundled.image.tag: "16"`; the chart then leaves out `ssl_groups`, which 16 does not know, and
+  `config.tlsPostQuantum: require` is refused), or moves: take a backup, uninstall, delete the disk claim
+  `data-guardian-postgres-0`, install the same Guardian release with Postgres 18 and restore into it (see
+  "Restoring"; until 1.0 a backup restores only into the release that took it), then upgrade Guardian.
 - Never remove a keyring key that values are still encrypted with: Guardian refuses to start with such a
   keyring (and a running Guardian keeps its previous one). Rotate it as described under "Keys".
 
@@ -487,7 +548,7 @@ kubectl -n auth exec deploy/guardian -- /guardian mfa reset-totp --all \
 ```
 
 Everyone with an address is emailed the reason; administrators and group owners set two-factor up again at
-their next sign-in.
+their next sign-in (unless `config.requireRoleMFA` is `false`).
 
 ## Recovering a locked-out administrator
 
@@ -517,7 +578,8 @@ WHERE g.key = 'guardian-admins';
 COMMIT;
 ```
 
-3. Sign in with that account. Administrators must use two-factor, so Guardian asks to set it up first.
+3. Sign in with that account. Administrators must use two-factor, so Guardian asks to set it up first
+   (unless `config.requireRoleMFA` is `false`).
 4. In the admin area, repair the old account: reset its two-factor, set a temporary password, or enable it.
    Then remove the extra account from administrators if it is not wanted there.
 

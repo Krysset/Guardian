@@ -108,6 +108,17 @@ jobs:
           curl -sf http://localhost:8080/admin | grep -q '/_app/'
           curl -sf http://localhost:8080/_ui/health
           curl -sfI http://localhost:8080/account | grep -qi "x-frame-options: DENY"
+      - name: Post-quantum key exchange with the bundled Postgres
+        # With require, Guardian accepts only TLS 1.3 with SecP384r1MLKEM1024 from the database: the pods
+        # become ready only if Postgres 18 (OpenSSL 3.5, ssl_groups from the chart) agrees on it.
+        run: |
+          set -euo pipefail
+          helm upgrade guardian charts/guardian -n auth -f ci-install.yaml --set config.tlsPostQuantum=require \
+            --wait --timeout 5m
+          kubectl -n auth rollout status deployment/guardian --timeout=3m
+          kubectl -n auth port-forward svc/guardian 3005:3001 >/dev/null &
+          sleep 3
+          curl -sf http://localhost:3005/login | grep -q 'Sign in'
       - name: Upgrade in place, and take a scheduled backup by hand
         run: |
           set -euo pipefail
@@ -239,7 +250,7 @@ jobs:
         run: |
           set -euo pipefail
           kubectl create namespace auth2
-          kubectl -n auth2 run postgres --image=postgres:16 --port=5432 \
+          kubectl -n auth2 run postgres --image=postgres:18 --port=5432 \
             --env=POSTGRES_USER=guardian --env=POSTGRES_PASSWORD=ci-db-password --env=POSTGRES_DB=guardian
           kubectl -n auth2 expose pod postgres --port=5432
           kubectl -n auth2 wait --for=condition=ready pod/postgres --timeout=3m

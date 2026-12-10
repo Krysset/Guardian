@@ -3,21 +3,26 @@
      admin gets the same page without what only administrators do: choosing the app's admins, the machine API,
      the audit log link and delete; they link only groups they own. -->
 <script lang="ts">
-	import { goto, refreshAll } from '$app/navigation';
-	import { api, ApiError, type Schema } from '#lib/api/client.ts';
+	import { site } from '#lib/site.svelte.ts';
+	import { goto } from '$app/navigation';
+	import { api, type Schema } from '#lib/api/client.ts';
+	import { actions } from '#lib/actions.svelte.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import AccessFields from '#lib/components/AccessFields.svelte';
+	import ActivityTable from '#lib/components/ActivityTable.svelte';
 	import AppLogo from '#lib/components/AppLogo.svelte';
 	import AppSettings, { type AppSettingsValue } from '#lib/components/AppSettings.svelte';
 	import CopyField from '#lib/components/CopyField.svelte';
+	import Notice from '#lib/components/Notice.svelte';
 	import SecretDialog from '#lib/components/SecretDialog.svelte';
 	import UriList from '#lib/components/UriList.svelte';
-	import { eventWords } from '#lib/events.ts';
-	import { formatWhen, messageOf } from '#lib/format.ts';
+	import { focusId } from '#lib/forms.ts';
+	import { guardLeaving } from '#lib/unsaved.svelte.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const app = $derived(data.app);
+	const act = actions();
 	// The logo is uploaded on its own, at once (AppSettings), not with the form.
 	// svelte-ignore state_referenced_locally
 	let logo = $state(data.app.logo_url ?? '');
@@ -50,120 +55,114 @@
 		details: a.member_details
 	});
 
+	// The page is made again for each app (+layout.svelte), so the forms start from this app once.
 	// svelte-ignore state_referenced_locally
 	let form = $state(fromApp(data.app));
 	// svelte-ignore state_referenced_locally
+	let savedForm = $state(JSON.stringify(fromApp(data.app)));
+	// svelte-ignore state_referenced_locally
 	let access = $state(accessOf(data.app));
 	// svelte-ignore state_referenced_locally
-	let shownId = data.app.id;
-	$effect(() => {
-		if (data.app.id !== shownId) {
-			shownId = data.app.id;
-			form = fromApp(data.app);
-			access = accessOf(data.app);
-			logo = data.app.logo_url ?? '';
-			note = null;
-		}
-	});
+	let savedAccess = $state(JSON.stringify(accessOf(data.app)));
+	const settingsDirty = $derived(JSON.stringify(form) !== savedForm);
+	const accessDirty = $derived(JSON.stringify(access) !== savedAccess);
+	guardLeaving(() => settingsDirty || accessDirty);
 
-	let note = $state<{ section: string; ok: boolean; text: string } | null>(null);
-	const say = (section: string, ok: boolean, text: string) => (note = { section, ok, text });
+	let redirectList: { commit: () => boolean } | undefined = $state();
+	let settingsForm: { commit: () => boolean } | undefined = $state();
 
 	async function saveSettings(event: SubmitEvent) {
 		event.preventDefault();
-		note = null;
-		if (!form.pretty_name.trim()) return say('settings', false, 'The display name cannot be empty.');
-		if (!form.redirect_uris.length) return say('settings', false, 'Keep at least one redirect URI.');
-		try {
-			const updated = await api.patch('/apps/{app}', {
-				path: { app: app.id },
-				body: (({ owner_group_id, ...rest }) => ({
-					...rest,
-					pretty_name: form.pretty_name.trim(),
-					description: form.description.trim(),
-					...(isAdmin ? { owner_group_id } : {})
-				}))(form)
-			});
-			form = fromApp(updated);
-			say('settings', true, 'Saved.');
-			await refreshAll();
-		} catch (e) {
-			say('settings', false, messageOf(e));
+		if (act.busy || !(redirectList?.commit() ?? true) || !(settingsForm?.commit() ?? true)) return;
+		if (!settingsDirty) return;
+		if (!form.pretty_name.trim()) {
+			act.say('settings', false, 'The display name cannot be empty.');
+			return focusId('pn');
 		}
+		if (!form.redirect_uris.length) return act.say('settings', false, 'Keep at least one redirect URI.');
+		await act.run(
+			'settings',
+			async () => {
+				const updated = await api.patch('/apps/{app}', {
+					path: { app: app.id },
+					body: (({ owner_group_id, ...rest }) => ({
+						...rest,
+						pretty_name: form.pretty_name.trim(),
+						description: form.description.trim(),
+						...(isAdmin ? { owner_group_id } : {})
+					}))(form),
+					reason: `change ${name}'s settings`
+				});
+				form = fromApp(updated);
+				savedForm = JSON.stringify(form);
+			},
+			{ ok: 'Saved.' }
+		);
 	}
 
 	async function saveAccess(event: SubmitEvent) {
 		event.preventDefault();
-		note = null;
-		try {
-			const updated = await api.put('/apps/{app}/access', {
-				path: { app: app.id },
-				body: { access_rule: access.rule, group_ids: access.groupIds, ...(confidential && isAdmin ? { machine_api: access.machine, member_details: access.machine && access.details } : {}) }
-			});
-			access = accessOf(updated);
-			say('access', true, 'Saved.');
-			await refreshAll();
-		} catch (e) {
-			say(
-				'access',
-				false,
-				e instanceof ApiError && e.code === 'group_bound'
-					? 'One of the groups is bound to another app.'
-					: e instanceof ApiError && e.code === 'not_group_owner'
-						? 'You can only link and unlink groups you own.'
-						: messageOf(e)
-			);
-		}
+		if (act.busy || !accessDirty) return;
+		await act.run(
+			'access',
+			async () => {
+				const updated = await api.put('/apps/{app}/access', {
+					path: { app: app.id },
+					body: { access_rule: access.rule, group_ids: access.groupIds, ...(confidential && isAdmin ? { machine_api: access.machine, member_details: access.machine && access.details } : {}) }
+				});
+				access = accessOf(updated);
+				savedAccess = JSON.stringify(access);
+			},
+			{ ok: 'Saved.' }
+		);
 	}
 
 	// Credentials
 	let grace = $state(3600);
 	let secret = $state<{ value: string; until: string | null } | null>(null);
+	const graceWords: Record<number, string> = { 3600: '1 hour', 86400: '1 day', 604800: '7 days' };
 
 	async function rotate() {
-		note = null;
-		if (!(await askConfirm({ title: `Create a new secret for ${name}?`, message: grace ? 'The old secret keeps working for the time you chose, so you can update the app first.' : `The old secret stops working at once: ${name} cannot sign people in until it has the new one.`, confirm: 'Create a new secret', danger: !grace }))) return;
-		try {
-			const r = await api.post('/apps/{app}/secret', { path: { app: app.id }, body: { grace_seconds: grace } });
-			secret = { value: r.client_secret, until: grace ? new Date(Date.now() + grace * 1000).toISOString() : null };
-		} catch (e) {
-			say('credentials', false, messageOf(e));
-		}
+		const ok = await askConfirm({
+			title: `Create a new secret for ${name}?`,
+			message: grace
+				? `The old secret keeps working for ${graceWords[grace] ?? `${grace} seconds`}, so you can update ${name} first.`
+				: `The old secret stops working at once: ${name} cannot sign people in until it has the new one.`,
+			confirm: 'Create a new secret',
+			danger: !grace
+		});
+		if (!ok) return;
+		await act.run(
+			'credentials',
+			async () => {
+				const r = await api.post('/apps/{app}/secret', { path: { app: app.id }, body: { grace_seconds: grace } });
+				secret = { value: r.client_secret, until: grace ? new Date(Date.now() + grace * 1000).toISOString() : null };
+			},
+			{ refresh: false }
+		);
 	}
 
 	async function setEnabled(enabled: boolean) {
-		note = null;
 		if (!enabled && !(await askConfirm({ title: `Disable ${name}?`, message: 'Nobody can sign in to it or refresh their tokens until you enable it again.', confirm: 'Disable', danger: true }))) return;
-		try {
-			await api.patch('/apps/{app}', { path: { app: app.id }, body: { enabled } });
-			await refreshAll();
-		} catch (e) {
-			say('danger', false, messageOf(e));
-		}
+		if (await act.run('danger', () => api.patch('/apps/{app}', { path: { app: app.id }, body: { enabled } }), { ok: enabled ? `${name} is enabled.` : `${name} is disabled.` }))
+			focusId(enabled ? 'app-disable' : 'app-enable');
 	}
 
 	async function remove() {
-		note = null;
 		if (!(await askConfirm({ title: `Delete ${name}?`, message: 'Its secrets, tokens and consents are removed, and nobody can sign in to it. This cannot be undone.', confirm: 'Delete', danger: true, typeToConfirm: app.name }))) return;
-		try {
-			await api.delete('/apps/{app}', { path: { app: app.id } });
-			await refreshAll();
-			await goto('/admin/apps');
-		} catch (e) {
-			say('danger', false, messageOf(e));
+		if (await act.run('danger', () => api.delete('/apps/{app}', { path: { app: app.id } }), { refresh: false })) {
+			savedForm = JSON.stringify(form);
+			savedAccess = JSON.stringify(access);
+			goto('/admin/apps', { state: { flash: `${name} is deleted.` } });
 		}
 	}
 </script>
 
-<svelte:head><title>{name} · Guardian</title></svelte:head>
-
-{#snippet message(section: string)}
-	{#if note?.section === section}<p class={note.ok ? 'ok-msg msg' : 'err-msg msg'} role={note.ok ? 'status' : 'alert'}>{note.text}</p>{/if}
-{/snippet}
+<svelte:head><title>{name} · Apps · Admin · {site.title}</title></svelte:head>
 
 <div class="ph">
 	<p class="crumb"><a href="/admin/apps">{isAdmin ? 'Apps' : 'Your apps'}</a> / {name}</p>
-	<div class="title">
+	<div class="ph-title">
 		<AppLogo name={name} logo={logo} size={52} />
 		<div>
 			<h1>{name}</h1>
@@ -176,8 +175,8 @@
 	</div>
 </div>
 
-<section class="card">
-	<h2 class="sec-h">Setup</h2>
+<section class="card" aria-labelledby="setup-h">
+	<h2 class="sec-h" id="setup-h">Setup</h2>
 	<p class="hint intro">Copy these into {name}'s OpenID Connect settings.</p>
 	<div class="grid2">
 		<CopyField label="Client id" value={app.client_id} />
@@ -186,15 +185,15 @@
 	</div>
 </section>
 
-<form class="card" onsubmit={saveSettings} novalidate>
-	<h2 class="sec-h">Settings</h2>
-	<p class="hint intro">The name <code>{app.name}</code> never changes.</p>
+<form class="card" onsubmit={saveSettings} oninput={() => act.note?.at === 'settings' && act.note.ok && act.clear()} novalidate aria-labelledby="settings-h">
+	<h2 class="sec-h" id="settings-h">Settings</h2>
+	<p class="hint intro">The key <code>{app.name}</code> never changes.</p>
 	<div class="grid2">
 		<div><label class="lbl" for="pn">Display name</label><input class="in" id="pn" maxlength="128" bind:value={form.pretty_name} /></div>
 		<div></div>
-		<div class="wide"><UriList id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required readonly={!isAdmin} hint={!isAdmin ? `Where ${name} receives people after they sign in. Only a Guardian administrator can change them.` : confidential ? `Where ${name} receives people after they sign in.` : `Where ${name} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.`} /></div>
+		<div class="wide"><UriList bind:this={redirectList} id="ru" label="Redirect URIs" bind:uris={form.redirect_uris} required readonly={!isAdmin} hint={!isAdmin ? `Where ${name} receives people after they sign in.` : confidential ? `Where ${name} receives people after they sign in.` : `Where ${name} receives people after they sign in. A native app can use http://127.0.0.1/… (any port) or its own scheme, such as com.example.app:/callback.`} /></div>
 	</div>
-	<div class="more"><AppSettings bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} publicApp={!confidential} appId={app.id} bind:logo /></div>
+	<div class="more"><AppSettings bind:this={settingsForm} bind:value={form} scopes={data.scopes} appName={name} locked={!isAdmin} publicApp={!confidential} appId={app.id} bind:logo /></div>
 	<div class="owner">
 		{#if isAdmin}
 			<label class="lbl" for="og">App admins</label>
@@ -208,16 +207,18 @@
 			<p class="hint">You and the other members of your group. Only a Guardian administrator can change this, delete {name} or turn its machine API on.</p>
 		{/if}
 	</div>
-	{@render message('settings')}
-	<div class="end"><button class="btn" type="submit">Save settings</button></div>
+	<div class="actions">
+		<Notice note={act.note} at="settings" />
+		<button class="btn" type="submit" aria-disabled={!settingsDirty || !!act.busy}>Save settings</button>
+	</div>
 </form>
 
-<form class="card" onsubmit={saveAccess} novalidate>
-	<h2 class="sec-h">Access</h2>
+<form class="card" onsubmit={saveAccess} novalidate aria-labelledby="access-h">
+	<h2 class="sec-h" id="access-h">Access</h2>
 	<p class="hint intro">Who may sign in to {name}, and which groups it is told about.</p>
 	<AccessFields bind:rule={access.rule} bind:groupIds={access.groupIds} groups={data.groups} appId={app.id} appName={name} linked={app.linked_groups} ownOnly={!isAdmin} lockedLinks={!isAdmin && app.member_details} />
 	{#if confidential && isAdmin}
-		<label class="switch">
+		<label class="switch machine">
 			<span><strong>Machine API</strong><span class="hint block">{name} may read its linked groups and their members with its own credentials.</span></span>
 			<input type="checkbox" bind:checked={access.machine} />
 		</label>
@@ -232,13 +233,15 @@
 			</label>
 		{/if}
 	{/if}
-	{@render message('access')}
-	<div class="end"><button class="btn" type="submit">Save access</button></div>
+	<div class="actions">
+		<Notice note={act.note} at="access" />
+		<button class="btn" type="submit" aria-disabled={!accessDirty || !!act.busy}>Save access</button>
+	</div>
 </form>
 
 {#if confidential}
-	<section class="card">
-		<h2 class="sec-h">Credentials</h2>
+	<section class="card" aria-labelledby="cred-h">
+		<h2 class="sec-h" id="cred-h">Credentials</h2>
 		<p class="hint intro">The secret is only shown when it is created.</p>
 		<div class="rotate">
 			<div>
@@ -250,47 +253,31 @@
 					<option value={604800}>7 days</option>
 				</select>
 			</div>
-			<button class="btn" type="button" onclick={rotate}>Create a new secret</button>
+			<button class="btn alt" type="button" aria-disabled={!!act.busy} onclick={rotate}>Create a new secret</button>
 		</div>
-		{@render message('credentials')}
+		<Notice note={act.note} at="credentials" />
 	</section>
 {/if}
 
-<section class="card">
-	<div class="split"><h2 class="sec-h">Recent activity</h2>{#if isAdmin}<a href="/admin/audit?app={app.id}">Open in the audit log</a>{/if}</div>
-	{#if data.activity.length}
-		<div class="scroll list">
-			<table class="tbl">
-				<thead><tr><th>When</th><th>Event</th><th>Who</th></tr></thead>
-				<tbody>
-					{#each data.activity as e (e.id)}
-						<tr><td>{formatWhen(e.occurred_at)}</td><td>{eventWords(e.event_type, e.metadata)}</td><td>{e.actor_username || (e.actor_account_id ? 'An erased account' : name)}</td></tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
-	{:else}
-		<p class="hint">Nothing yet.</p>
-	{/if}
-</section>
+<ActivityTable entries={data.activity} auditHref={isAdmin ? `/admin/audit?app=${app.id}` : undefined} />
 
-<section class="card danger-card">
-	<h2 class="sec-h">Danger zone</h2>
-	{@render message('danger')}
+<section class="card danger-card" aria-labelledby="danger-h">
+	<h2 class="sec-h" id="danger-h">{isAdmin ? 'Disable or delete' : 'Disable'}</h2>
+	<Notice note={act.note} at="danger" class="top" />
 	<div class="rows">
 		<div class="row">
 			{#if app.enabled}
 				<span><strong>Disable {name}</strong><span class="hint block">Nobody can sign in or refresh until you enable it again.</span></span>
-				<button class="btn danger" type="button" onclick={() => setEnabled(false)}>Disable</button>
+				<button class="btn danger" type="button" id="app-disable" aria-disabled={!!act.busy} onclick={() => setEnabled(false)}>Disable<span class="visually-hidden"> {name}</span></button>
 			{:else}
 				<span><strong>Enable {name}</strong><span class="hint block">People who may sign in to it can do so again.</span></span>
-				<button class="btn" type="button" onclick={() => setEnabled(true)}>Enable</button>
+				<button class="btn alt" type="button" id="app-enable" aria-disabled={!!act.busy} onclick={() => setEnabled(true)}>Enable<span class="visually-hidden"> {name}</span></button>
 			{/if}
 		</div>
 		{#if isAdmin}
 			<div class="row">
-				<span><strong>Delete {name}</strong><span class="hint block">Removes its secrets, tokens and consents. You type its name to confirm.</span></span>
-				<button class="btn danger" type="button" onclick={remove}>Delete</button>
+				<span><strong>Delete {name}</strong><span class="hint block">Removes its secrets, tokens and consents. You type its key, {app.name}, to confirm.</span></span>
+				<button class="btn danger" type="button" aria-disabled={!!act.busy} onclick={remove}>Delete<span class="visually-hidden"> {name}</span></button>
 			</div>
 		{/if}
 	</div>
@@ -305,64 +292,14 @@
 		margin-top: 20px;
 		max-width: 520px;
 	}
-	.title {
-		display: flex;
-		align-items: center;
-		gap: 16px;
-		flex-wrap: wrap;
-	}
-	.badges {
-		display: flex;
-		gap: 8px;
-		margin-top: 6px;
-		flex-wrap: wrap;
-	}
-	.badge.ok {
-		color: var(--ok);
-	}
-	.badge.mute {
-		color: var(--mute);
-	}
-	.intro {
-		margin: 0 0 18px;
-	}
-	.wide {
-		grid-column: 1 / -1;
-	}
 	code {
-		font: 500 14px ui-monospace, Menlo, Consolas, monospace;
+		font-size: 14px;
 	}
 	.more {
 		margin-top: 18px;
 	}
-	.msg {
-		margin: 14px 0 0;
-	}
-	.end {
-		display: flex;
-		justify-content: flex-end;
-		margin-top: 20px;
-	}
 	.switch {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 18px;
 		margin-top: 20px;
-		cursor: pointer;
-	}
-	.switch strong {
-		font-weight: 600;
-	}
-	.switch input {
-		width: 20px;
-		height: 20px;
-		accent-color: var(--accent);
-		flex: none;
-	}
-	.block {
-		display: block;
-		margin: 0;
 	}
 	.rotate {
 		display: flex;
@@ -373,17 +310,11 @@
 	.rotate > div {
 		flex: 0 1 280px;
 	}
-	.split {
-		display: flex;
-		justify-content: space-between;
-		align-items: baseline;
-		gap: 12px;
-	}
-	.list,
-	.rows {
-		margin-top: 14px;
-	}
-	.danger-card {
-		border-color: var(--danger);
+	@media (max-width: 760px) {
+		.ph-title :global(img),
+		.ph-title :global(.tile) {
+			width: 40px;
+			height: 40px;
+		}
 	}
 </style>

@@ -13,14 +13,15 @@ export function formatDate(iso: string | undefined | null): string {
 	return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-/** "Today 08:12", "Yesterday 21:40", or "12 Nov 2026" further back. */
-export function formatWhen(iso: string | undefined | null, now = new Date()): string {
+/** "Today 08:12", "Yesterday 21:40", or "12 Nov 2026" further back. In a sentence, `lower` writes "today"
+ *  and "yesterday" (the date and time stay as the browser writes them). */
+export function formatWhen(iso: string | undefined | null, now = new Date(), lower = false): string {
 	if (!iso) return '';
 	const d = new Date(iso);
 	const days = Math.round((startOfDay(now) - startOfDay(d)) / day);
 	const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-	if (days === 0) return `Today ${time}`;
-	if (days === 1) return `Yesterday ${time}`;
+	if (days === 0) return `${lower ? 'today' : 'Today'} ${time}`;
+	if (days === 1) return `${lower ? 'yesterday' : 'Yesterday'} ${time}`;
 	return formatDate(iso);
 }
 
@@ -57,19 +58,37 @@ export function dateInput(iso: string | undefined | null): string {
 	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** Today as yyyy-mm-dd in the browser's time zone: the earliest date a date input allows. */
+export function todayInput(): string {
+	return dateInput(new Date().toISOString());
+}
+
+/** Copies text to the clipboard; false when the browser refused. */
+export async function copyText(text: string): Promise<boolean> {
+	try {
+		await navigator.clipboard.writeText(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** The first letter of a name, for a tile without a picture. */
 export function initial(name: string | undefined | null): string {
 	return (name ?? '').trim().charAt(0).toUpperCase() || '?';
 }
 
-/** The error message to show for a failed call. */
 /** What to show for a failure: the message for people; for an invalid request what exactly was wrong; and
  *  for a server error the reference (the request's trace id) to give an administrator. */
-export function messageOf(e: unknown): string {
+/** The words are the API's own (backend/internal/fault/catalogue.go), so one situation reads the same in the
+ *  sign-in pages, the API and here; `errors` replaces them for codes where the page can say more. */
+export function messageOf(e: unknown, errors?: Record<string, string>): string {
 	const sentence = (s: string) => (/[.!?]$/.test(s) ? s : s + '.');
 	if (!(e && typeof e === 'object' && 'message' in e && typeof e.message === 'string' && e.message)) {
 		return 'Something went wrong. Try again.';
 	}
+	const code = 'code' in e && typeof e.code === 'string' ? e.code : '';
+	if (errors && code in errors) return errors[code];
 	let text = sentence(e.message);
 	const detail = 'detail' in e && typeof e.detail === 'string' ? e.detail : '';
 	const status = 'status' in e && typeof e.status === 'number' ? e.status : 0;

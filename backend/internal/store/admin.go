@@ -180,7 +180,7 @@ func SetPasswordByAdmin(id, hash string) ([]LogoutNotice, error) {
 // AccountFilter selects accounts for ListAccounts.
 type AccountFilter struct {
 	Query  string // matched case-insensitively against username, display name and email
-	Status string // "active", "disabled", "must_change_password" (active, with a temporary password), or "" for any
+	Status string // "active", "disabled", "pending" (a sign-up not confirmed yet), "must_change_password" (active, with a temporary password), or "" for any
 	After  string // cursor: list accounts whose lower-case username sorts after this
 	Limit  int
 }

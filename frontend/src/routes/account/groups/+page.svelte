@@ -2,100 +2,87 @@
      waiting requests), the groups they may ask to join, and their own requests (A33). Display names only:
      users never need group keys. -->
 <script lang="ts">
-	import { refreshAll } from '$app/navigation';
+	import { site } from '#lib/site.svelte.ts';
 	import { api } from '#lib/api/client.ts';
-	import { formatDate, formatWhen, messageOf } from '#lib/format.ts';
+	import { actions } from '#lib/actions.svelte.ts';
+	import Notice from '#lib/components/Notice.svelte';
+	import Scroll from '#lib/components/Scroll.svelte';
+	import { formatDate, formatWhen } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const memberOf = $derived(data.groups.member_of);
-	const manages = $derived(data.groups.manages);
+	const owns = $derived(data.groups.manages);
 	const requestable = $derived(data.requests.requestable.filter((g) => !g.requested));
 	const myRequests = $derived(data.requests.requests);
+	const act = actions();
 
 	let messages = $state<Record<string, string>>({});
-	let busy = $state('');
-	let note = $state<{ ok: boolean; text: string } | null>(null);
 	const decisionWords: Record<string, string> = { approved: 'Approved', denied: 'Denied', withdrawn: 'Withdrawn' };
 
-	async function ask(id: string, name: string) {
-		busy = id;
-		note = null;
-		try {
-			await api.post('/me/group-requests', { body: { group_id: id, ...(messages[id]?.trim() ? { message: messages[id].trim() } : {}) } });
-			note = { ok: true, text: `You asked to join ${name}. You get an email when it is decided.` };
-			messages[id] = '';
-			await refreshAll();
-		} catch (e) {
-			note = { ok: false, text: messageOf(e) };
-		} finally {
-			busy = '';
-		}
+	async function ask(event: SubmitEvent, id: string, name: string) {
+		event.preventDefault();
+		const message = messages[id]?.trim();
+		const ok = await act.run('requests', () => api.post('/me/group-requests', { body: { group_id: id, ...(message ? { message } : {}) } }), {
+			ok: `You asked to join ${name}. You get an email when it is decided.`
+		});
+		if (ok) messages[id] = '';
 	}
 
-	async function withdraw(id: string) {
-		busy = id;
-		note = null;
-		try {
-			await api.delete('/me/group-requests/{request}', { path: { request: id } });
-			await refreshAll();
-		} catch (e) {
-			note = { ok: false, text: messageOf(e) };
-		} finally {
-			busy = '';
-		}
+	function withdraw(id: string, name: string) {
+		act.run('requests', () => api.delete('/me/group-requests/{request}', { path: { request: id } }), { ok: `Your request to join ${name} is withdrawn.` });
 	}
 </script>
 
-<svelte:head><title>Groups · Guardian</title></svelte:head>
+<svelte:head><title>Groups · {site.title}</title></svelte:head>
 
 <div class="ph"><h1>Groups</h1><p>Groups decide which apps you can use and what you can do in them.</p></div>
 
-{#if !memberOf.length && !manages.length}
+{#if !memberOf.length && !owns.length}
 	<section class="card">
 		<p class="empty">You are not in any groups yet. {requestable.length ? 'Ask to join one below, or' : 'An administrator or group owner can'} add you.</p>
 	</section>
 {:else}
 	{#if memberOf.length}
 		<section class="card">
-			<h2 class="sec-h">Groups you're in</h2>
-			<div class="scroll">
-				<table class="tbl">
+			<h2 class="sec-h" id="in-h">Groups you're in</h2>
+			<Scroll class="list" labelledby="in-h">
+				<table class="tbl cards">
 					<thead><tr><th>Group</th><th>Description</th><th>Expires</th></tr></thead>
 					<tbody>
 						{#each memberOf as g (g.id)}
-							<tr><td><strong>{g.display_name}</strong></td><td>{g.description}</td><td>{g.expires_at ? formatDate(g.expires_at) : 'Never'}</td></tr>
+							<tr><th scope="row"><strong>{g.display_name}</strong></th><td>{g.description}</td><td class="nowrap" data-label="Expires">{g.expires_at ? formatDate(g.expires_at) : 'Never'}</td></tr>
 						{/each}
 					</tbody>
 				</table>
-			</div>
+			</Scroll>
 		</section>
 	{/if}
 
-	{#if manages.length}
+	{#if owns.length}
 		<section class="card">
-			<h2 class="sec-h">Groups you manage</h2>
-			<p class="hint intro">You can add and remove members of these.</p>
-			<div class="scroll">
-				<table class="tbl">
+			<h2 class="sec-h" id="own-h">Groups you own</h2>
+			<p class="hint intro">You decide who is in these, together with the other members of the owner group.</p>
+			<Scroll class="list" labelledby="own-h">
+				<table class="tbl cards">
 					<thead><tr><th>Group</th><th class="num">Members</th><th>Linked apps</th><th><span class="visually-hidden">Open</span></th></tr></thead>
 					<tbody>
-						{#each manages as g (g.id)}
+						{#each owns as g (g.id)}
 							<tr>
-								<td><strong>{g.display_name}</strong>{#if g.open_requests}<span class="badge hl req">{g.open_requests === 1 ? '1 request' : `${g.open_requests} requests`}</span>{/if}</td>
-								<td class="num">{g.member_count}</td>
-								<td>{g.apps.length ? g.apps.join(', ') : 'None'}</td>
-								<td class="end"><a class="btn alt sm" href="/account/groups/{g.id}" aria-label="Open {g.display_name}">Open</a></td>
+								<th scope="row"><strong>{g.display_name}</strong>{#if g.open_requests}<span class="badge hl sm req">{g.open_requests === 1 ? '1 request' : `${g.open_requests} requests`}</span>{/if}</th>
+								<td class="num" data-label="Members">{g.member_count}</td>
+								<td data-label="Apps">{g.apps.length ? g.apps.join(', ') : 'None'}</td>
+								<td class="end"><a class="btn alt sm" href="/account/groups/{g.id}">Open<span class="visually-hidden"> {g.display_name}</span></a></td>
 							</tr>
 						{/each}
 					</tbody>
 				</table>
-			</div>
+			</Scroll>
 		</section>
 	{/if}
 {/if}
 
-{#if note}<p class={note.ok ? 'ok-msg msg' : 'err-msg msg'} role={note.ok ? 'status' : 'alert'}>{note.text}</p>{/if}
+<Notice note={act.note} at="requests" />
 
 {#if myRequests.length}
 	<section class="card">
@@ -108,7 +95,7 @@
 						<span class="badge {q.decision === 'approved' ? 'ok' : 'mute'}">{decisionWords[q.decision]}</span>
 					{:else}
 						<span class="badge hl">Waiting</span>
-						<button class="btn alt sm" type="button" disabled={busy === q.id} onclick={() => withdraw(q.id)}>Withdraw</button>
+						<button class="btn alt sm" type="button" aria-disabled={!!act.busy} onclick={() => withdraw(q.id, q.group_name)}>Withdraw<span class="visually-hidden"> the request to join {q.group_name}</span></button>
 					{/if}
 				</div>
 			{/each}
@@ -124,11 +111,11 @@
 			{#each requestable as g (g.id)}
 				<div class="row">
 					<span class="grow"><strong>{g.display_name}</strong>{#if g.description}<span class="hint block">{g.description}</span>{/if}</span>
-					<span class="ask">
-						<label class="visually-hidden" for="msg-{g.id}">Message to {g.display_name}'s owners (optional)</label>
+					<form class="ask" onsubmit={(e) => ask(e, g.id, g.display_name)}>
+						<label class="visually-hidden" for="msg-{g.id}">Message to the owners of {g.display_name} (optional)</label>
 						<input class="in" id="msg-{g.id}" maxlength="500" placeholder="Why you need it (optional)" bind:value={messages[g.id]} />
-						<button class="btn" type="button" disabled={busy === g.id} onclick={() => ask(g.id, g.display_name)}>Ask to join</button>
-					</span>
+						<button class="btn alt" type="submit" aria-disabled={!!act.busy}>Ask to join<span class="visually-hidden"> {g.display_name}</span></button>
+					</form>
 				</div>
 			{/each}
 		</div>
@@ -136,28 +123,6 @@
 {/if}
 
 <style>
-	.rows {
-		display: flex;
-		flex-direction: column;
-	}
-	.row {
-		display: flex;
-		gap: 14px;
-		align-items: center;
-		padding: 12px 0;
-		border-top: 1px solid var(--line);
-		flex-wrap: wrap;
-	}
-	.row:first-child {
-		border-top: 0;
-	}
-	.grow {
-		flex: 1 1 220px;
-		min-width: 0;
-	}
-	.block {
-		display: block;
-	}
 	.ask {
 		display: flex;
 		gap: 10px;
@@ -169,28 +134,5 @@
 	}
 	.req {
 		margin-left: 8px;
-	}
-	.msg {
-		margin: 0 0 16px;
-	}
-	.scroll {
-		margin-top: 14px;
-	}
-	.intro {
-		margin: 0 0 4px;
-	}
-	td strong {
-		font-weight: 600;
-	}
-	.end {
-		text-align: right;
-	}
-	.empty {
-		margin: 0;
-		padding: 24px;
-		text-align: center;
-		border: 1px dashed var(--line);
-		border-radius: 8px;
-		color: var(--mute);
 	}
 </style>

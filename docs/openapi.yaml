@@ -239,6 +239,7 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [secret, otpauth_uri, qr_code, setup_token]
                 properties:
                   secret: { type: string, description: Base32, for typing in by hand. }
                   otpauth_uri: { type: string }
@@ -256,7 +257,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/ProtectedChange' }
         '409':
-          description: It is the last method of an account that must use two-factor (error mfa_required), or there is no app (error no_totp).
+          description: It is the last method of an account that must use two-factor (error last_factor), or there is no app (error no_totp).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -425,7 +426,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: >-
-            It is the last method of an account that must use two-factor (error mfa_required), or the last
+            It is the last method of an account that must use two-factor (error last_factor), or the last
             security key of an account without a password (error last_passkey).
           content:
             application/json:
@@ -933,7 +934,7 @@ paths:
         - name: status
           in: query
           description: must_change_password is active accounts with a temporary password.
-          schema: { type: string, enum: [active, disabled, must_change_password] }
+          schema: { type: string, enum: [active, disabled, pending, must_change_password] }
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
       responses:
@@ -1532,7 +1533,7 @@ paths:
       summary: Add a member by exact username or email
       description: >-
         For administrators and the group's owners, who never search accounts: the answer is the member
-        added, or 404 "No user found". An existing member gets the new expiry. For guardian-admins and groups
+        added, or 404 no_such_login. An existing member gets the new expiry. For guardian-admins and groups
         that own groups or apps, a protected change (403 reauth_required).
       operationId: addGroupMemberByLogin
       requestBody:
@@ -2214,6 +2215,7 @@ components:
 
     DeletedAccount:
       type: object
+      required: [id, username, deleted_at, erase_after, deleted_by_itself]
       properties:
         id: { type: string, format: uuid }
         username: { type: string }
@@ -2236,7 +2238,7 @@ components:
         zoneinfo: { type: string }
         email: { type: string, description: Always verified when present. }
         email_verified: { type: boolean }
-        status: { type: string, enum: [pending, active, disabled, locked] }
+        status: { type: string, enum: [pending, active, disabled], description: 'pending: a sign-up whose email address is not confirmed yet (removed after 48 hours).' }
         must_change_password: { type: boolean }
         has_password: { type: boolean, description: 'False: the account signs in with passkeys only.' }
         created_at: { type: string, format: date-time }
@@ -2244,6 +2246,7 @@ components:
         last_login_at: { type: string, format: date-time }
     RecoveryCodes:
       type: object
+      required: [recovery_codes, setup_token]
       properties:
         recovery_codes: { type: array, items: { type: string }, minItems: 10, maxItems: 10 }
         setup_token: { type: string }
@@ -2258,8 +2261,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/Account'
         - type: object
-          required: [is_admin, app_admin, mfa, email_settings]
+          required: [is_admin, app_admin, mfa, email_settings, site_title]
           properties:
+            site_title: { type: string, description: 'The name this Guardian goes by (THEME_TITLE, "Guardian" by default), for page titles and headings.' }
             is_admin: { type: boolean }
             app_admin: { type: boolean, description: An admin of at least one app; the admin area then shows those apps. }
             mfa:

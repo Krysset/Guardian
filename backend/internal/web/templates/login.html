@@ -1,20 +1,18 @@
 {{define "bar"}} large{{end}}
 {{define "content"}}
       <h1>Sign in</h1>
+      {{with .AppName}}<p class="sub">to continue to <strong class="strong">{{.}}</strong></p>{{end}}
       {{template "notice-banner" .}}
       {{template "error-banner" .}}
       <form method="post" action="/login">
         {{template "hidden-flow" .}}
         <label for="username">Username or email</label>
         <input class="text" id="username" name="username" type="text" autocomplete="username{{if .KeyOptions}} webauthn{{end}}" value="{{.Login}}" required{{if not .Login}} autofocus{{end}}>
-        {{if mail}}<div class="label-row">
+        <div class="label-row">
           <label for="password">Password</label>
           <div class="password"><input class="text" id="password" name="password" type="password" autocomplete="current-password" required{{if .Login}} autofocus{{end}}></div>
-          <a href="/forgot">Forgot password?</a>
+          {{if mail}}<a href="/forgot">Forgot password?</a>{{end}}
         </div>
-        {{else}}<label for="password">Password</label>
-        <div class="password"><input class="text" id="password" name="password" type="password" autocomplete="current-password" required{{if .Login}} autofocus{{end}}></div>
-        {{end}}
         {{template "pow" .}}
         <button class="button" type="submit">Sign in</button>
       </form>
@@ -24,5 +22,5 @@
         <button class="button alt" type="submit">{{template "icon-key"}}Sign in with a passkey</button>
         <p class="field-error center" data-webauthn-error role="alert" hidden></p>
       </form>{{end}}
-      <p class="small">New to Guardian? <a href="/signup{{if .ReturnTo}}?return_to={{.ReturnTo}}{{end}}">Create an account</a></p>
+      <p class="small">New to {{title}}? <a href="/signup{{if .ReturnTo}}?return_to={{.ReturnTo}}{{end}}">Create an account</a></p>
 {{end}}

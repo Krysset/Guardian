@@ -142,8 +142,10 @@ func inboxPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signup", http.StatusFound)
 		return
 	}
+	// The address in full: the person just typed it, and must be able to spot a typo. The page is only
+	// reachable with this browser's sign-up cookie.
 	Render(w, http.StatusOK, "inbox", Page{Title: "Check your inbox", CSRF: httpx.CSRFToken(w, r),
-		Email: mail.Mask(t.Metadata.Email), Change: r.URL.Query().Has("change")})
+		Email: t.Metadata.Email, Change: r.URL.Query().Has("change")})
 }
 
 // inboxSubmit resends the link, or sends it to a corrected address.
@@ -154,7 +156,7 @@ func inboxSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signup", http.StatusSeeOther)
 		return
 	}
-	page := Page{Title: "Check your inbox", Email: mail.Mask(t.Metadata.Email), FieldErrors: map[string]string{}}
+	page := Page{Title: "Check your inbox", Email: t.Metadata.Email, FieldErrors: map[string]string{}}
 	show := func(status int) {
 		page.CSRF = httpx.CSRFToken(w, r)
 		Render(w, status, "inbox", page)
@@ -184,7 +186,7 @@ func inboxSubmit(w http.ResponseWriter, r *http.Request) {
 		Fail(w, r, fault.Internal.From(err).With("failed to send a confirmation link"))
 		return
 	}
-	page.Email, page.Change = mail.Mask(address), false
+	page.Email, page.Change = address, false
 	page.Notice = "We sent a new link. Only the newest link works."
 	show(http.StatusOK)
 }
@@ -248,7 +250,7 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 			signups.WithLabelValues("confirmed").Inc()
 		}
 		if !t.Metadata.Signup {
-			result(w, "ok", "Email address confirmed", "Thanks. You can now reset your password by email.", &Link{"Continue", "/"})
+			result(w, "ok", "Email address confirmed", "Thanks. You can now reset your password by email.", &Link{"Go to Home", "/"})
 			return
 		}
 		// The sign-up is complete. Sign in only in the browser that signed up.
@@ -260,7 +262,12 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 			}
 			rememberDevice(w, r, db.Account{ID: t.AccountID}, false) // its first browser: nothing to tell
 			db.TouchLogin(t.AccountID)
-			http.Redirect(w, r, continueTo(httpx.SafeReturnTo(t.Metadata.ReturnTo)), http.StatusSeeOther)
+			// Back into the app's sign-in, or Home, which says the account is ready.
+			next := httpx.SafeReturnTo(t.Metadata.ReturnTo)
+			if next == "" {
+				next = "/?welcome"
+			}
+			http.Redirect(w, r, next, http.StatusSeeOther)
 			return
 		}
 		result(w, "ok", "Email address confirmed", "Your account is ready. Sign in to continue.", &Link{"Sign in", "/login"})
@@ -270,7 +277,7 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 				&Link{"Change the address", "/signup/inbox?change"})
 			return
 		}
-		result(w, "warn", "This address can't be used", "Another account started using it first. Choose a different address.", &Link{"Continue", "/"})
+		result(w, "warn", "This address can't be used", "Another account started using it first. Choose a different address.", &Link{"Go to Home", "/"})
 	default:
 		confirmFailed(w, r, t, err)
 	}
@@ -282,9 +289,9 @@ func confirmFailed(w http.ResponseWriter, r *http.Request, t db.AccountToken, er
 	case t.Metadata.Signup && errors.Is(err, db.ErrTokenExpired):
 		result(w, "warn", "This link has expired", "Ask for a new one.", &Link{"Send a new link", "/signup/inbox"})
 	case errors.Is(err, db.ErrTokenUsed):
-		result(w, "warn", "This link was already used", "Each link works once. If your address is not confirmed yet, ask for a new link.", &Link{"Continue", "/"})
+		result(w, "warn", "This link was already used", "Each link works once. If your address is not confirmed yet, ask for a new link.", &Link{"Go to Home", "/"})
 	case errors.Is(err, db.ErrTokenExpired), errors.Is(err, db.ErrTokenInvalid):
-		result(w, "warn", "This link has expired", "Ask for a new one.", &Link{"Continue", "/"})
+		result(w, "warn", "This link has expired", "Ask for a new one.", &Link{"Go to Home", "/"})
 	default:
 		Fail(w, r, fault.Internal.From(err).With("failed to confirm an email address"))
 	}
@@ -387,7 +394,7 @@ func sendResetLink(ctx context.Context, login, ip string) error {
 }
 
 func resetExpired(w http.ResponseWriter) {
-	result(w, "warn", "This link has expired", "Reset links work once, for an hour. Ask for a new one.",
+	result(w, "warn", "This link no longer works", "Reset links work once, for an hour. Ask for a new one.",
 		&Link{"Send a new link", "/forgot"})
 }
 
