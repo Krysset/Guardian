@@ -1,9 +1,17 @@
-# Used by CI: everything on. An external Postgres with the migration Job, autoscaling, email, scheduled
+# Used by CI: everything on. An external Postgres with its migration role, autoscaling, email, scheduled
 # backups, a ServiceMonitor, and the HTTPRoute with the management UI.
 issuerURL: https://auth.example.com
-image:
-  repository: ghcr.io/krysset/guardian-backend
-  tag: "0.5.0"
+backend:
+  image:
+    repository: ghcr.io/krysset/guardian-backend
+    tag: "0.5.0"
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+  migrate:
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
 frontend:
   image:
     repository: ghcr.io/krysset/guardian-frontend
@@ -15,22 +23,18 @@ database:
   external:
     host: guardian-rw.db.svc
     caSecret: guardian-ca
-migrations:
-  mode: job
-trustedProxies: ["192.168.1.10"]
-
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 5
+proxies:
+  trusted: ["192.168.1.10"]
 config:
-  deletionGracePeriod: 336h
-  signingKeyLifetime: 1440h
+  accounts:
+    requireEmail: true
+    deletionGracePeriod: 336h
+  tokens:
+    signingKeyLifetime: 1440h
   mail:
     host: smtp.example.com
     username: guardian
     from: no-reply@example.com
-    requireEmail: true
 networkPolicy:
   publicFrom: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway-system } } }]
   metricsFrom:

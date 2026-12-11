@@ -52,7 +52,7 @@ spec:
 {{- end }}
 {{- if eq .Values.database.mode "bundled" }}
 ---
-# The bundled Postgres: only pods of this release that run Guardian (the backend, the migration Job, the
+# The bundled Postgres: only pods of this release that run Guardian (the backend with its migration init container, the
 # backup CronJob).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

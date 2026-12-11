@@ -143,10 +143,9 @@ Status: agreed plan, consolidated 2026-11-13 after a full design review and revi
   - **From 1.0, major releases** require a backup first, then the upgrade with downtime, starting from the last minor of the previous major. CI checks that a backup from that minor restores into the new major.
   - Migrations only go forward. Recovery means restoring a backup.
 - **Migrations** use goose with embedded SQL.
-  - `migrations.mode: startup` (the default) runs them in the backend under an advisory lock.
-  - **`job` mode:**
-    - It is a Helm hook, plus an Argo CD Sync hook ordered by waves: bundled Postgres in wave -2, the Job in -1, the apps in 0.
-    - In this mode the backend waits for the expected schema version before it reports ready.
+  - Since 2026-12-10: an init container in each backend pod runs `guardian migrate` as the migration role
+    (under an advisory lock), which then grants Guardian's role its row rights; the backend waits for the
+    expected schema version. The startup and Job modes are gone (see "Database roles").
 - **Backup and restore** via `kubectl exec`.
   - **`guardian backup`:**
     - It writes Guardian's own versioned format to stdout, taken from one database snapshot.
@@ -515,7 +514,11 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - [ ] Signing-key rotation and keyring rotation run on a live multi-replica install without errors at the apps.
 - [x] A sample app integrates by following only `INTEGRATION.md`. (2026-12-07: `backend/sampleapp`, driven by `e2e/sampleapp_test.go` and run in the local stack; `docs/LOCAL-SAMPLEAPP.md`.)
 - [x] No secrets or personal data in logs. The images run as non-root with read-only root filesystems. (2026-11-21; see 1.0 above.)
-- [ ] All docs listed above are current, including the recreated app-to-Guardian communication diagrams.
+- [ ] All docs listed above are current, including the recreated app-to-Guardian communication diagrams: a
+      documentation review before 1.0 (owner, 2026-12-11), as the chart had.
+- [ ] Once the release workflow has published the images, the chart defaults `backend.image.repository` and
+      `frontend.image.repository` to `ghcr.io/krysset/guardian-backend` and `-frontend` (owner, 2026-12-11), so
+      only `issuerURL`, the Secret and a route remain required.
 
 ### Moved from 1.x into 1.0 (owner, 2026-12-03)
 - **Hosted logos and profile pictures (done):** uploaded to Guardian, never loaded from another host, so
@@ -610,7 +613,7 @@ mode); phases 1 and 2 in 1.0; ML-DSA-87 only, as CNSA 2.0 requires (no ML-DSA-65
 
 **Phases:**
 1. **Done 2026-12-03:** `age1pq1` backup keys recommended and tested; `TLS_POST_QUANTUM` (prefer or require
-   SecP384r1MLKEM1024 on Postgres, SMTP and back-channel logouts; the chart's `config.tlsPostQuantum`);
+   SecP384r1MLKEM1024 on Postgres, SMTP and back-channel logouts; the chart's `config.postQuantumTLS`);
    docs/CRYPTOGRAPHY.md. Planned as: document `age1pq1` recipients as the recommended backup keys (the chart's CronJob, the
    runbook) and test a backup and restore with one; a setting for TLS key exchange (`TLS_PQ`: prefer, or
    require, SecP384r1MLKEM1024) on Guardian's own connections; SMTP tries TLS 1.3 first; the ingress and
@@ -637,13 +640,55 @@ for post-quantum alone. Decided (owner, 2026-12-09):
 - Signed releases: planned (below), put off until closer to the 2030 deadline (owner, 2026-12-09).
 
 ### Optional two-factor for the roles, in 1.0 (owner, 2026-12-10)
-- `REQUIRE_ROLE_MFA` (chart `config.requireRoleMFA`, default on): one install-time setting for administrators,
+- `REQUIRE_ROLE_MFA` (chart `config.accounts.requireTwoFactorForRoles`, default on): one install-time setting for administrators,
   group owners and app admins together. Off, those without a second factor are not sent to set one up and
   use their rights with a password alone; those with one are still asked for it at sign-in, and changing
   one's own factors still needs a session that passed one. Not a setting in the admin area, so a taken-over
   administrator account cannot turn it off. No warning when off (owner: a conscious choice); the metric
   `guardian_admins_without_second_factor` stays. An app's own "Require two-factor" is unaffected. **Done
   2026-12-10** (P10).
+
+### The chart's values, reviewed (owner, 2026-12-11)
+A review for naming, structure and clarity. Decided:
+- **Order follows an install:** what must be set, how Guardian is reached (`httpRoute`, `ingress`, `proxies`),
+  the database, `config`, `theme`, `backup`, the pods (`imagePullSecrets`, `backend`, `frontend`), the cluster
+  (`networkPolicy`, `serviceMonitor`).
+- **`backend:`** holds what was top-level: image, replicas, autoscaling, resources, `migrate.resources`, the
+  disruption budget, annotations, security contexts and scheduling (backups use the backend's). `frontend` keeps
+  its name (owner: consistent with backend).
+- **Each secret is set where it is used**, defaulting to `secrets.existingSecret` (owner: a database secret
+  belongs under database): `secrets.keys` keeps the keyring and admin password; the SMTP password moved to
+  `config.mail.passwordKey`/`passwordSecret`. INSTALL and the chart README list every key with its value.
+- **Real defaults in values.yaml**, written to the ConfigMap; `TestTheChartShowsGuardiansOwnDefaults` keeps them
+  equal to Guardian's (it found the one difference: Guardian's own `DB_MAX_CONNS` is now 10, as the chart's).
+- **Names:** `config.sessions`, `config.accounts` (`requireEmail`, `requireTwoFactorForRoles`,
+  `deletionGracePeriod`), `config.tokens`, `config.log`, `config.postQuantumTLS`, `proxies.hops/trusted`,
+  `database.name/user/migrationUser` shared by both modes, `database.maxConnsPerPod`,
+  `database.bundled.parameters`, `backup.includeAudit`; TLS off is `disabled` everywhere (`SMTP_SECURITY` too).
+- **The schema refuses unknown values** at every level that has a fixed shape, so a moved or misspelt value
+  fails the install. A chart README (`helm show readme`).
+- Later (owner): image defaults once images are published; a documentation review before 1.0 (both on the
+  release checklist).
+
+### Database roles, in 1.0 (owner, 2026-12-10)
+The re-review found that the bundled Postgres made Guardian's role a superuser (the image's default). A
+superuser can also run commands on the database server (`COPY … TO PROGRAM`), read its files and make roles,
+so an SQL injection or a leaked password would reach the database server itself. Two steps:
+1. **Split the superuser from Guardian's role (done 2026-12-10, P12).** The image's superuser is `postgres`;
+   `files/postgres-init.sh` (chart ConfigMap, and docker-compose.yml) makes `guardian` (owner of the database,
+   not a superuser) and `guardian_migrate` (unused until step 2) at the first start. Every password comes from
+   the Secret (`db-password`, `db-migration-password`, `postgres-password`): the chart generates none
+   (owner: forced to be set, since Argo CD renders without `lookup`, so generated passwords would change at
+   every sync). pg_hba.conf lets only those two roles reach Guardian's database from outside the pod, so the
+   superuser is local only. Guardian logs a warning at startup when its role is a superuser (owner: a
+   warning, not a refusal). Lands for free: every install starts from an empty database before 1.0.
+2. **Migrations before Guardian starts, as their own role (done 2026-12-10, P13).** An init container in
+   each backend pod (owner: cleaner than the Job, and the same with Argo CD) runs `guardian migrate` as
+   `guardian_migrate`, which owns the database and tables, then grants `guardian` rows, `TRUNCATE` and
+   sequences (`DB_MIGRATE_GRANT_TO`, plus default privileges). The backend runs with `DB_MIGRATE=wait`. The
+   migration Job and `migrations.mode` are gone. A restore no longer uses `RESTART IDENTITY` (it needs to own
+   the sequences). External databases make both roles themselves (docs/INSTALL.md); one role for both still
+   works. Owner: later, see whether more of the external setup can be automated.
 
 ### The look, in 1.0 (owner, 2026-12-10)
 Reverses "theming beyond the built-in design" in the not-planned list. Decided in discussion:
@@ -730,8 +775,8 @@ it, with the public key published in the repository and the release notes.
 - **A bundled CloudNativePG option.**
 - **Invites,** and sign-up approval or closed modes, only if needed.
 - **Notes from the re-review before 1.0** (2026-12-01), not vulnerabilities, still open:
-  - The bundled Postgres makes Guardian's user a superuser (the image's default); an owner role without
-    superuser would limit what an SQL injection could do. No optional egress policy for the backend yet
+  - ~~The bundled Postgres makes Guardian's user a superuser~~: done 2026-12-10 (see "Database roles"). No
+    optional egress policy for the backend yet
     (back-channel URIs are set by Guardian admins). Base images are pinned by tag, not digest. Best checked
     on the cluster.
   - Accepted (owner, 2026-12-03): any pod in the release's namespace can read `/metrics`. It holds aggregate
@@ -778,6 +823,7 @@ it, with the public key published in the repository and the release notes.
 - 2026-12-09: post-quantum guidelines besides CNSA 2.0 compared (docs/CRYPTOGRAPHY.md); the bundled Postgres moves to 18 for post-quantum key exchange; a plan for signed releases, on hold until closer to 2030.
 - 2026-12-10: two-factor for the roles can be turned off at install time (`REQUIRE_ROLE_MFA`, default on). Next: build-time customization of Guardian's look, to be discussed first.
 - 2026-12-10: the look can be set at run time (chart `theme`, `THEME_*`): title, nine colours, background, logo, favicon; theming leaves the not-planned list.
+- 2026-12-10: database roles, step 1: the bundled Postgres' superuser is `postgres`, Guardian's role owns its database and nothing more, all passwords from the Secret; a warning when Guardian runs as a superuser. Step 2 (migrations before start, as their own role) next.
 - 2026-12-03: hosted logos and profile pictures and passkey-only accounts moved into 1.0 (owner); hosted images built.
 - 2026-12-03: passkey-only accounts built (U22).
 - 2026-12-03: hardening from the 1.x list built (new-sign-in emails, the administrator metric, `login_after` bound to its request, sliding rate limits, signed backups, TLS to the bundled Postgres, reset reasons from a list); `/metrics` within the namespace accepted.

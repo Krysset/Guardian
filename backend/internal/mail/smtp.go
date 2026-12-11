@@ -26,7 +26,7 @@ type SMTP struct {
 	Username string // empty: no authentication
 	Password string
 	// Security is "starttls" (upgrade a plain connection, usually port 587), "tls" (TLS from the start,
-	// usually port 465) or "none" (only for a local mail catcher such as Mailpit).
+	// usually port 465) or "disabled" (only for a local mail catcher such as Mailpit).
 	Security string
 	From     mail.Address
 }

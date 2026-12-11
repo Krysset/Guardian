@@ -6,8 +6,8 @@ metadata:
     {{- include "guardian.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
-  {{- if not .Values.autoscaling.enabled }}
-  replicas: {{ .Values.replicaCount }}
+  {{- if not .Values.backend.autoscaling.enabled }}
+  replicas: {{ .Values.backend.replicaCount }}
   {{- end }}
   selector:
     matchLabels:
@@ -19,12 +19,14 @@ spec:
         app.kubernetes.io/component: backend
         guardian.dev/database-client: "true"
       annotations:
+        # kubectl logs and exec mean the backend unless told otherwise (not the migrate init container).
+        kubectl.kubernetes.io/default-container: backend
         # Roll the pods when the non-secret settings change.
         checksum/config: {{ include (print $.Template.BasePath "/backend/configmap.yaml") . | sha256sum }}
         {{- with include "guardian.pgTLSChecksum" . }}
         {{- . | nindent 8 }}
         {{- end }}
-        {{- with .Values.podAnnotations }}
+        {{- with .Values.backend.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
@@ -36,11 +38,31 @@ spec:
       # Draining (5 s), finishing requests (15 s) and flushing queued emails (10 s): see server.Run.
       terminationGracePeriodSeconds: 45
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml .Values.backend.podSecurityContext | nindent 8 }}
+      initContainers:
+        # Applies pending migrations as the migration role, which owns the tables, and grants Guardian's role
+        # what it needs (rows, not the schema); only then does the backend start, as Guardian's role.
+        # Replicas starting together take turns under a Postgres lock; with nothing to apply it takes a moment.
+        - name: migrate
+          image: {{ include "guardian.image" . | quote }}
+          imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          args: ["migrate"]
+          env:
+            {{- include "guardian.migrateEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.backend.migrate.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.backend.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: keyring
+              mountPath: /etc/guardian/keyring
+              readOnly: true
+            {{- include "guardian.dbCAMount" . | indent 12 }}
       containers:
         - name: backend
           image: {{ include "guardian.image" . | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
           # A container that exits with an error shows its last log lines in `kubectl describe pod`: for
           # Guardian, every configuration problem it found at startup.
           terminationMessagePolicy: FallbackToLogsOnError
@@ -69,16 +91,16 @@ spec:
             - name: SMTP_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret }}
-                  key: {{ .Values.secrets.keys.smtpPassword }}
+                  name: {{ default .Values.secrets.existingSecret .Values.config.mail.passwordSecret }}
+                  key: {{ .Values.config.mail.passwordKey }}
             {{- end }}
           ports:
             - name: public
               containerPort: 3001
             - name: internal
               containerPort: 3002
-          # The listeners start once the database is reachable and migrated (by the pod itself, or by the
-          # migration Job), which can take a while on a first install with the bundled Postgres.
+          # The listeners start once the database is reachable and has the schema (the init container applied
+          # it), which can take a while on a first install with the bundled Postgres.
           startupProbe:
             httpGet: { path: /healthz, port: internal }
             periodSeconds: 5
@@ -90,9 +112,9 @@ spec:
             httpGet: { path: /readyz, port: internal }
             periodSeconds: 5
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml .Values.backend.resources | nindent 12 }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- toYaml .Values.backend.securityContext | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -114,15 +136,15 @@ spec:
         {{- end }}
         {{- include "guardian.keyringVolume" . | nindent 8 }}
         {{- include "guardian.dbCAVolume" . | indent 8 }}
-      {{- with .Values.nodeSelector }}
+      {{- with .Values.backend.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with .Values.backend.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- with .Values.backend.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

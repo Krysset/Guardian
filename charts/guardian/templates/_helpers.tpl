@@ -46,7 +46,7 @@ app.kubernetes.io/component: postgres
 {{- end -}}
 
 {{- define "guardian.image" -}}
-{{- printf "%s:%s" (required "image.repository is required" .Values.image.repository) (default .Chart.AppVersion .Values.image.tag) -}}
+{{- printf "%s:%s" (required "backend.image.repository is required" .Values.backend.image.repository) (default .Chart.AppVersion .Values.backend.image.tag) -}}
 {{- end -}}
 
 {{- define "guardian.frontendName" -}}
@@ -63,26 +63,35 @@ app.kubernetes.io/component: frontend
 {{- printf "%s:%s" (required "frontend.image.repository is required when frontend.enabled is true" .Values.frontend.image.repository) (default .Chart.AppVersion .Values.frontend.image.tag) -}}
 {{- end -}}
 
-{{/* Pods of this release that run the guardian binary and so may reach the database: the backend, the
-     migration Job and the backup CronJob. */}}
+{{/* Pods of this release that run the guardian binary and so may reach the database: the backend (and its
+     migration init container) and the backup CronJob. */}}
 {{- define "guardian.databaseClient" -}}
 guardian.dev/database-client: "true"
 {{- end -}}
 
-{{/* The environment of a guardian command outside the Deployment (the migration Job, which runs as a hook
-     and so cannot rely on this release's ConfigMap being current): the database, the issuer, the keyring
-     file, the TLS policy and config.extraEnv, which the command checks the same way the server does. */}}
-{{- define "guardian.commandEnv" -}}
+{{/* The role that runs migrations, and Guardian's own: with an external database they may be one role, and
+     then nothing is granted. */}}
+{{- define "guardian.migrationUser" -}}
+{{- default .Values.database.user .Values.database.migrationUser -}}
+{{- end -}}
+{{- define "guardian.dbUser" -}}
+{{- .Values.database.user -}}
+{{- end -}}
+
+{{/* The environment of `guardian migrate` in the backend's init container: the database as the migration
+     role, the role to grant to, the issuer, the keyring file, the TLS policy and config.extraEnv, which the
+     command checks the same way the server does. Not the ConfigMap: migrating needs none of the rest. */}}
+{{- define "guardian.migrateEnv" -}}
 - name: ISSUER_URL
   value: {{ trimSuffix "/" .Values.issuerURL | quote }}
 - name: TLS_POST_QUANTUM
-  value: {{ .Values.config.tlsPostQuantum | quote }}
+  value: {{ .Values.config.postQuantumTLS | quote }}
 {{- range $name, $value := .Values.config.extraEnv }}
 - name: {{ $name }}
   value: {{ $value | quote }}
 {{- end }}
 - name: LOG_FORMAT
-  value: {{ .Values.config.logFormat | quote }}
+  value: {{ .Values.config.log.format | quote }}
 - name: KEY_ENCRYPTION_KEYS_FILE
   value: /etc/guardian/keyring/keys
 {{- if eq .Values.database.mode "bundled" }}
@@ -91,9 +100,9 @@ guardian.dev/database-client: "true"
 - name: DB_PORT
   value: "5432"
 - name: DB_USER
-  value: {{ .Values.database.bundled.user | quote }}
+  value: {{ include "guardian.migrationUser" . | quote }}
 - name: DB_NAME
-  value: {{ .Values.database.bundled.name | quote }}
+  value: {{ .Values.database.name | quote }}
 - name: DB_SSLMODE
   value: {{ include "guardian.pgSSLMode" . }}
 {{- if include "guardian.dbCA" . }}
@@ -106,9 +115,9 @@ guardian.dev/database-client: "true"
 - name: DB_PORT
   value: {{ .Values.database.external.port | quote }}
 - name: DB_USER
-  value: {{ .Values.database.external.user | quote }}
+  value: {{ include "guardian.migrationUser" . | quote }}
 - name: DB_NAME
-  value: {{ .Values.database.external.name | quote }}
+  value: {{ .Values.database.name | quote }}
 - name: DB_SSLMODE
   value: {{ .Values.database.external.sslMode | quote }}
 {{- if include "guardian.dbCA" . }}
@@ -118,11 +127,21 @@ guardian.dev/database-client: "true"
 {{- end }}
 - name: DB_MAX_CONNS
   value: "2"
+{{- if eq (include "guardian.migrationUser" .) (include "guardian.dbUser" .) }}
 - name: DB_PASSWORD
   valueFrom:
     secretKeyRef:
       name: {{ include "guardian.dbPasswordSecret" . }}
       key: {{ .Values.database.passwordKey }}
+{{- else }}
+- name: DB_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "guardian.dbPasswordSecret" . }}
+      key: {{ .Values.database.migrationPasswordKey }}
+- name: DB_MIGRATE_GRANT_TO
+  value: {{ include "guardian.dbUser" . | quote }}
+{{- end }}
 {{- end -}}
 
 {{/* The keyring volume, shared by every pod that runs the guardian binary. */}}

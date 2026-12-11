@@ -50,6 +50,42 @@ func Open(ctx context.Context, cfg config.Database) (*sql.DB, error) {
 	return database, nil
 }
 
+// GrantRuntimeRole gives role what Guardian needs at run time on everything in its schema, now and for
+// tables later migrations add: reading and writing rows, emptying tables (a restore does), and using
+// sequences. Not creating, changing or dropping anything: that stays with the role that migrates, which
+// calls this after migrating.
+func GrantRuntimeRole(ctx context.Context, conn *sql.DB, role string) error {
+	var schema string
+	if err := conn.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		return err
+	}
+	s, r := pgx.Identifier{schema}.Sanitize(), pgx.Identifier{role}.Sanitize()
+	for _, stmt := range []string{
+		`GRANT USAGE ON SCHEMA ` + s + ` TO ` + r,
+		`GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA ` + s + ` TO ` + r,
+		`GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA ` + s + ` TO ` + r,
+		`ALTER DEFAULT PRIVILEGES IN SCHEMA ` + s + ` GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON TABLES TO ` + r,
+		`ALTER DEFAULT PRIVILEGES IN SCHEMA ` + s + ` GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO ` + r,
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("granting %s its rights: %w", role, err)
+		}
+	}
+	slog.InfoContext(ctx, "granted the runtime role its rights", "role", role, "schema", schema)
+	return nil
+}
+
+// IsSuperuser reports whether Guardian's database role is a Postgres superuser. It need not be: it only
+// creates its own tables and reads and writes rows, and a superuser could also run commands on the database
+// server and read its files, so an SQL injection or a leaked password would reach that far.
+func IsSuperuser(ctx context.Context) (bool, error) { return isSuperuser(ctx, GetDatabaseConnection()) }
+
+func isSuperuser(ctx context.Context, conn *sql.DB) (bool, error) {
+	var super bool
+	err := conn.QueryRowContext(ctx, `SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&super)
+	return super, err
+}
+
 // GetDatabaseConnection returns the pool opened by Open.
 func GetDatabaseConnection() *sql.DB {
 	if database == nil {

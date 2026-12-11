@@ -1,6 +1,6 @@
 # Testing Guardian
 
-> **Status (2026-12-10):** 375 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
+> **Status (2026-12-11):** 379 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
 > `-shuffle=on -count=3`. Every requirement that is done has at least one test (generated table below). The whole
 > suite takes about 30 seconds with `-race`.
 > When something fails, read the message first: it may be a bug in the test, not in Guardian.
@@ -161,6 +161,9 @@ or when a test names an id that is not a requirement, and generates this table. 
 | P9 | done | `TestBackchannelLogoutCarriesTheTrace`, `TestCatalogue`, `TestE2EADatabaseFailureIsNotTheAppsFault`, `TestE2EErrorsCarryTheRequestsTraceID`, `TestEmailsAreCountedByStatusAndTraced`, `TestEveryRequestHasATraceID`, `TestLogHandlerAddsTheTrace`, `TestPanicsAfterTheAnswerStartedCutTheConnection`, `TestPanicsAreServerErrors`, `TestProblems`, `TestReadinessDoesNotFloodTheLog`, `TestServerErrorsAreLoggedWithTheirTraceID`, `TestTraceparent` |
 | P10 | done | `TestE2ERolesNeedNoTwoFactorWhenTheOperatorTurnsItOff`, `TestRoleMFAIsOnUnlessTurnedOff` |
 | P11 | done | `TestColourAndTitleSettingsAreChecked`, `TestE2ETheLookComesFromTheThemeSettings`, `TestEveryColourIsWorkedOutFromTheSettings`, `TestLogoAndFaviconAreChecked`, `TestOnlyWhatIsSetIsReplaced`, `TestTheBackgroundComesInSeveralWidths`, `TestTheDefaultsAreTheStylesheetsColours`, `TestThemeSettings`, `TestWorkedOutColoursStayReadable` |
+| P12 | done | `TestAWarningWhenTheDatabaseRoleIsASuperuser`, `TestGuardianKnowsWhetherItsRoleIsASuperuser` |
+| P13 | done | `TestMigrationsRunAsTheirOwnRoleAndGuardianOnlyUsesRows` |
+| P14 | done | `TestTheChartShowsGuardiansOwnDefaults` |
 | M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAnAlteredLogoutHintSendsNobodyAnywhere`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
 | M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIKeepsToConsent`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
 | M3 | done | `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EALateCopyOfARotatedTokenStillEndsTheSignIn`, `TestE2ERotatingRefreshTokens`, `TestRotatingRefreshTokensAreOneRowPerSignIn` |
@@ -221,7 +224,7 @@ What holds across requirements: security properties, behaviour under concurrency
 | Keys confirm it's you; an account that must use two-factor keeps one method | `TestE2EKeysConfirmItsYouAndFollowTheRemovalRules`, `TestSecurityKeysAreUniqueAndTheLastFactorIsKept` |
 | The required setup works with a security key, and saves nothing before a recovery code is typed back | `TestE2ERequiredSetupWithASecurityKey` |
 | Scheduled backups keep the newest ones, each with its deletion log | `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestBackupCommandLine` |
-| The chart installs, upgrades, takes a backup and runs the migration Job | the `install` job of `.github/workflows/chart.yml` (kind) |
+| The chart installs, upgrades, takes a backup, migrates in the init container as its own role | the `install` job of `.github/workflows/chart.yml` (kind) |
 | The account area: Home's apps, connected apps and Remove access (consent, refresh tokens and the machine API's right gone), sessions (another account's not found, sign out one, everywhere else, or this one), the email address (pending, cancelled, removed), groups the user is in and manages, owners adding by exact username or email; each protected change needs re-authentication | `TestE2EHomeAndConnectedApps`, `TestE2EMySessions`, `TestE2EMyEmailAddress`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestDescribeUserAgent` |
 | The admin area: the overview counts without naming anyone (and only for administrators), accounts page with a total and filter by status, an account's details, signing it out everywhere, activity about it with who acted, who deleted it; the step-up asks a session without two-factor for a code and returns only to the management UI | `TestE2EAdminOverviewCountsWithoutNamingAnyone`, `TestE2EAdminAccountsPagesFiltersAndActivity`, `TestE2EStepUpForTheManagementUI` |
 | A single-app group can never be linked to another app | `TestSingleAppGroupsAreBoundToOneAppForGood`, `TestE2ESingleAppGroupsThroughTheAPI` |

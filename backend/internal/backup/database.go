@@ -180,7 +180,9 @@ func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest,
 		names = append(names, t.name)
 	}
 	names = append(names, notBackedUp...)
-	if _, err := tx.ExecContext(ctx, `TRUNCATE `+strings.Join(names, ", ")+` RESTART IDENTITY`); err != nil {
+	// Not RESTART IDENTITY: that needs to own the sequences, which Guardian's role does not (the role that
+	// migrates does). finish sets the audit log's counter from the restored rows instead.
+	if _, err := tx.ExecContext(ctx, `TRUNCATE `+strings.Join(names, ", ")); err != nil {
 		return nil, fmt.Errorf("empty the tables: %w", err)
 	}
 

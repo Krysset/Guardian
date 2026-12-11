@@ -57,7 +57,7 @@ jobs:
   #   1. the bundled Postgres, migrations at startup, the UI, NetworkPolicies; the backend and the UI answer;
   #   2. an upgrade in place, with a scheduled backup run by hand;
   #   2b. scheduled backups to a single-node Garage (S3), read back from the runner, and a paused store;
-  #   3. a second release against an external Postgres with the migration Job (pods wait for it).
+  #   3. a second release against an external Postgres, one role doing both (migrations in the init container).
   install:
     # A push whose newest commit says [conformance] runs only the conformance workflow.
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.head_commit.message, '[conformance]')) }}
@@ -86,12 +86,15 @@ jobs:
           kubectl -n auth create secret generic guardian \
             --from-literal=key-encryption-keys="k1:$(openssl rand -base64 32)" \
             --from-literal=admin-initial-password=ci-admin-password-1 \
-            --from-literal=db-password=ci-db-password
+            --from-literal=db-password=ci-db-password \
+            --from-literal=db-migration-password=ci-db-migration-password \
+            --from-literal=postgres-password=ci-postgres-password
           cat > ci-install.yaml <<'VALUES'
           issuerURL: http://guardian.test
           # No TLS in the throwaway cluster: Guardian refuses an http:// issuer outside localhost without this.
           config: { extraEnv: { ALLOW_INSECURE_ISSUER: "true" } }
-          image: { repository: guardian-backend, tag: ci, pullPolicy: Never }
+          backend:
+            image: { repository: guardian-backend, tag: ci, pullPolicy: Never }
           frontend:
             image: { repository: guardian-frontend, tag: ci, pullPolicy: Never }
           secrets: { existingSecret: guardian }
@@ -108,12 +111,33 @@ jobs:
           curl -sf http://localhost:8080/admin | grep -q '/_app/'
           curl -sf http://localhost:8080/_ui/health
           curl -sfI http://localhost:8080/account | grep -qi "x-frame-options: DENY"
+      - name: Guardian's database roles are not superusers
+        run: |
+          set -euo pipefail
+          roles=$(kubectl -n auth exec guardian-postgres-0 -- psql -U postgres -tAc \
+            "SELECT string_agg(rolname || '=' || rolsuper, ',' ORDER BY rolname) FROM pg_roles WHERE rolname LIKE 'guardian%'")
+          echo "$roles"
+          test "$roles" = "guardian=false,guardian_migrate=false"
+          owner=$(kubectl -n auth exec guardian-postgres-0 -- psql -U postgres -tAc \
+            "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'guardian'")
+          test "$owner" = "guardian_migrate"
+          # The tables belong to the migration role; Guardian's role reads and writes rows, nothing more.
+          tables=$(kubectl -n auth exec guardian-postgres-0 -- psql -U postgres -d guardian -tAc \
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner <> 'guardian_migrate'")
+          test "$tables" = "0"
+          # (A negated command never fails a step under set -e, hence the explicit exits.)
+          if kubectl -n auth exec guardian-postgres-0 -- psql -U guardian -d guardian -h 127.0.0.1 -tAc "CREATE TABLE ci_nope (x int)"; then
+            echo "Guardian's role could create a table"; exit 1
+          fi
+          if kubectl -n auth logs deployment/guardian -c backend | grep -q "database role is a Postgres superuser"; then
+            echo "Guardian warned that its role is a superuser"; exit 1
+          fi
       - name: Post-quantum key exchange with the bundled Postgres
         # With require, Guardian accepts only TLS 1.3 with SecP384r1MLKEM1024 from the database: the pods
         # become ready only if Postgres 18 (OpenSSL 3.5, ssl_groups from the chart) agrees on it.
         run: |
           set -euo pipefail
-          helm upgrade guardian charts/guardian -n auth -f ci-install.yaml --set config.tlsPostQuantum=require \
+          helm upgrade guardian charts/guardian -n auth -f ci-install.yaml --set config.postQuantumTLS=require \
             --wait --timeout 5m
           kubectl -n auth rollout status deployment/guardian --timeout=3m
           kubectl -n auth port-forward svc/guardian 3005:3001 >/dev/null &
@@ -246,7 +270,7 @@ jobs:
           kubectl -n auth port-forward svc/guardian-internal 3002:3002 >/dev/null &
           sleep 3
           curl -sf http://localhost:3002/metrics | grep -q 'guardian_backup_last_success_timestamp_seconds{destination="s3:garage"}'
-      - name: A second release with an external Postgres and the migration Job
+      - name: A second release with an external Postgres and one role for both
         run: |
           set -euo pipefail
           kubectl create namespace auth2
@@ -260,8 +284,9 @@ jobs:
             --from-literal=db-password=ci-db-password
           helm install guardian2 charts/guardian -n auth2 -f ci-install.yaml --wait --timeout 8m \
             --set database.mode=external --set database.external.host=postgres --set database.external.sslMode=disable \
-            --set migrations.mode=job --set frontend.enabled=false
+            --set database.migrationUser=guardian --set frontend.enabled=false
           kubectl -n auth2 get configmap guardian2 -o jsonpath='{.data.DB_MIGRATE}' | grep -qx wait
+          kubectl -n auth2 logs deploy/guardian2 -c migrate | grep -q "applied database migration"
           kubectl -n auth2 logs deploy/guardian2 | grep -q "Guardian ready"
       - name: Show what went wrong
         if: failure()

@@ -1,7 +1,9 @@
 # Used by CI: an external Postgres behind a standard Ingress, one replica, without the management UI.
 issuerURL: https://auth.example.com
-image:
-  repository: registry.example.com/guardian-backend
+backend:
+  image:
+    repository: registry.example.com/guardian-backend
+  replicaCount: 1
 secrets:
   existingSecret: guardian
 database:
@@ -10,7 +12,6 @@ database:
   passwordKey: password
   external:
     host: postgres.db.svc
-replicaCount: 1
 frontend:
   enabled: false
 ingress:
@@ -20,9 +21,11 @@ ingress:
     - secretName: guardian-tls
 config:
   helpURL: https://example.com/help
-  sessionIdleTimeout: 24h
+  sessions:
+    idleTimeout: 24h
   auditRetention: 8760h
-  refreshReuseGrace: 45s
+  tokens:
+    refreshReuseGrace: 45s
   loginLimits:
     window: 30m
     perIP: 200

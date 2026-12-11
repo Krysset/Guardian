@@ -2,7 +2,7 @@
 
 The Helm chart is in `charts/guardian`. It works with plain Helm and with Argo CD. It installs the backend, the
 management UI, a bundled or external Postgres, and an HTTPRoute or Ingress; optionally email, autoscaling,
-NetworkPolicies, a ServiceMonitor, a migration Job and scheduled backups.
+NetworkPolicies, a ServiceMonitor and scheduled backups.
 
 Until 1.0 all data is test data: a new release may need a fresh database (see "Upgrades" below).
 
@@ -45,23 +45,37 @@ move the image's `latest` tag.
 
 ## 2. Create the Secret
 
-The chart creates no secrets. Create one Secret with three keys before installing (fill it from your password
-manager; the names below are the chart's defaults):
+The chart creates no secrets. Create one Secret before installing (fill it from your password manager; the names
+below are the chart's defaults). Each key is set with the thing that uses it (the "Set by" column) and read from
+`secrets.existingSecret`, unless `database.passwordSecret` or `config.mail.passwordSecret` names another Secret,
+for example one your database operator keeps. The chart does not check the keys: a missing one stops the pod that needs it,
+with "couldn't find key" in `kubectl describe pod`.
 
-| Key | What it is |
-|---|---|
-| `key-encryption-keys` | The encryption keyring: `k1:` followed by 32 random bytes in base64 (`openssl rand -base64 32`). Encrypts Guardian's signing keys and authenticator-app secrets in the database. **If a key is lost, what it encrypted is lost**: keep the keyring with your backups. See "Keys" for rotating it. |
-| `admin-initial-password` | The first password of the built-in `admin` account. It must be changed at the first sign-in. |
-| `db-password` | The database password. With the bundled Postgres it is set on the first start; changing it later is a manual step (`ALTER ROLE`, then update the Secret). |
-| `smtp-password` | Only with email and an SMTP user (`config.mail.username`): the SMTP password. |
+| Key | Set by | What it is |
+|---|---|---|
+| `key-encryption-keys` | `secrets.keys.keyEncryptionKeys` | The encryption keyring: `k1:` followed by 32 random bytes in base64 (`openssl rand -base64 32`). Encrypts Guardian's signing keys and authenticator-app secrets in the database. **If a key is lost, what it encrypted is lost**: keep the keyring with your backups. See "Keys" for rotating it. |
+| `admin-initial-password` | `secrets.keys.adminInitialPassword` | The first password of the built-in `admin` account. It must be changed at the first sign-in. |
+| `db-password` | `database.passwordKey` | The password of Guardian's database role (`guardian`). With the bundled Postgres it is set on the first start; changing it later is a manual step (`ALTER ROLE`, then update the Secret). |
+| `db-migration-password` | `database.migrationPasswordKey` | The password of the role that runs migrations (`guardian_migrate`); with the bundled Postgres it is made on the first start. Not needed with an external database whose one role does both. |
+| `postgres-password` | `database.bundled.superuserPasswordKey` | Bundled Postgres: the password of Postgres' own superuser, `postgres`. It can only connect from inside the Postgres pod (`kubectl -n auth exec guardian-postgres-0 -- psql -U postgres`), never over the network. |
+| `smtp-password` | `config.mail.passwordKey` | Only with email and an SMTP user (`config.mail.username`): the SMTP password. |
 
 ```
 kubectl create namespace auth
 kubectl -n auth create secret generic guardian \
   --from-literal=key-encryption-keys="k1:$(openssl rand -base64 32)" \
   --from-literal=admin-initial-password='<a long password>' \
-  --from-literal=db-password='<another long password>'
+  --from-literal=db-password="$(openssl rand -base64 30)" \
+  --from-literal=db-migration-password="$(openssl rand -base64 30)" \
+  --from-literal=postgres-password="$(openssl rand -base64 30)"
 ```
+
+Guardian uses two database roles, neither a superuser. `guardian_migrate` owns the database and its tables and
+runs the migrations, in an init container of each backend pod before Guardian starts; it then grants
+`guardian`, Guardian's own role, what it needs: reading and writing rows, emptying tables (a restore does) and
+using sequences. So even a database bug in Guardian could not create, change or drop a table, nor reach the
+database server. With the bundled Postgres both roles are made when the database is first created; changing
+names or passwords later is a manual step (`ALTER ROLE`).
 
 With an external Postgres, the password can live in its own Secret: set `database.passwordSecret` and
 `database.passwordKey`.
@@ -72,34 +86,39 @@ A staging setup with the bundled Postgres behind a Gateway API HTTPRoute:
 
 ```yaml
 issuerURL: https://auth.example.com      # the OIDC issuer: never change it once apps are connected
-image:
-  repository: ghcr.io/krysset/guardian-backend   # the tag defaults to the chart's version
-frontend:
-  image:
-    repository: ghcr.io/krysset/guardian-frontend
 secrets:
   existingSecret: guardian
-config:
-  mail:                                  # leave out to run without email
-    host: smtp.example.com
-    username: guardian                   # the password is the Secret's smtp-password
-    from: no-reply@example.com           # only the address: emails go out in the name of theme.title
 httpRoute:
   enabled: true
   parentRefs:
     - name: main-gateway                 # your existing Gateway; the chart never creates one
       namespace: gateway-system
       sectionName: https
-trustedProxyHops: 1                      # one proxy (the gateway) appends to X-Forwarded-For
-trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the whole pod network)
+proxies:
+  hops: 1                                # one proxy (the gateway) appends to X-Forwarded-For
+  trusted: ["192.168.1.10"]              # the gateway's own address (never the whole pod network)
+config:
+  mail:                                  # leave out to run without email
+    host: smtp.example.com
+    username: guardian                   # the password is the Secret's smtp-password (config.mail.passwordKey)
+    from: no-reply@example.com           # only the address: emails go out in the name of theme.title
+backend:
+  image:
+    repository: ghcr.io/krysset/guardian-backend   # the tag defaults to the chart's version
+frontend:
+  image:
+    repository: ghcr.io/krysset/guardian-frontend
 ```
+
+`values.yaml` follows the same order and shows every setting with Guardian's own default; the chart refuses a
+value it does not know, so a misspelt or moved setting fails the install instead of being ignored.
 
 - `issuerURL` must be `https://`: Guardian refuses to start with an `http://` issuer unless the host is this machine (`localhost`), or `config.extraEnv.ALLOW_INSECURE_ISSUER` is `"true"` for a test network. It also turns on secure cookies.
 - Security keys and passkeys belong to the issuer's host name: moving Guardian to another host name means
   everyone adds their keys again (the authenticator app and recovery codes keep working).
-- `trustedProxyHops` must match the number of proxies in front of Guardian, or rate limits see the proxy's
+- `proxies.hops` must match the number of proxies in front of Guardian, or rate limits see the proxy's
   address instead of the user's.
-- `trustedProxies` lists the addresses (single IPs or CIDR ranges) your proxies connect from. Guardian
+- `proxies.trusted` lists the addresses (single IPs or CIDR ranges) your proxies connect from. Guardian
   believes `X-Forwarded-For` only from them; from anywhere else it uses the connecting address. Left empty,
   any pod that can reach Guardian could claim any address and dodge the rate limits, and Guardian logs a
   warning at startup.
@@ -115,19 +134,19 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
   is served at `/` instead.
 - For a standard Ingress instead, set `ingress.enabled: true` and `ingress.className` (for example `traefik`).
 - `config.mail` turns email on (confirmation and reset links, security notices). Without it, sign-up has no
-  email field and only administrators reset passwords. `requireEmail: true` makes an address mandatory.
-- `config.requireRoleMFA` (default `true`): administrators, group owners and app admins must use two-factor.
+  email field and only administrators reset passwords. `config.accounts.requireEmail: true` makes an address
+  mandatory. The SMTP password is read from `config.mail.passwordSecret` (default: `secrets.existingSecret`)
+  under `config.mail.passwordKey`.
+- `config.accounts.requireTwoFactorForRoles` (default `true`): administrators, group owners and app admins must use two-factor.
   They set it up at their first sign-in, and their rights work only in a session that passed it. `false`
   lets those without a second factor use their rights with a password alone, for example on a small
   installation where every administrator is trusted to choose; anyone who has a second factor is still
   asked for it at every sign-in. Guardian does not warn about it: the metric
   `guardian_admins_without_second_factor` shows how many administrators go without.
-- `migrations.mode`: `startup` (default) lets each backend pod apply pending migrations as it starts, taking
-  turns under a lock. `job` runs them in a Job before every install and upgrade (a Helm hook, and an Argo CD
-  PreSync hook) while the pods wait for the schema; it needs an external Postgres, which exists before the
-  install.
-- `autoscaling.enabled` scales the backend on CPU. Keep `maxReplicas` times `database.maxConns` below Postgres'
-  `max_connections`.
+- `backend.migrate.resources`: the init container that applies pending migrations before the backend starts in
+  each pod (replicas take turns under a lock; with nothing to apply it takes a moment).
+- `backend.autoscaling.enabled` scales the backend on CPU. Keep `maxReplicas` times `database.maxConnsPerPod`
+  below Postgres' `max_connections`.
 - `networkPolicy` (on by default) lets anything reach the public port and the UI, only this namespace and
   `networkPolicy.metricsFrom` reach `/metrics`, and only Guardian's own pods reach the bundled Postgres.
 - `serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor; set `serviceMonitor.labels` to what your
@@ -147,8 +166,21 @@ trustedProxies: ["192.168.1.10"]         # the gateway's own address (never the 
     `<release>-postgres` and `<release>-postgres.<namespace>.svc`; for example one cert-manager keeps from a
     CA issuer. Postgres reads the certificate when it starts: restart it after a renewal, or use a reloader.
   - `disabled`: no TLS, as before 1.0.
-- For an external Postgres, set `database.mode: external` and `database.external.host` (and `port`, `user`,
-  `name`). `sslMode` is `verify-full` by default: Guardian checks the server's certificate and host name.
+- For an external Postgres, set `database.mode: external` and `database.external.host` (and `port`); the
+  database and role names are `database.name`, `database.user` and `database.migrationUser`, as for the bundled
+  one. Make the two roles first, as the bundled Postgres does (in `psql` as an
+  administrator of that server; the passwords are the Secret's `db-migration-password` and `db-password`):
+
+  ```sql
+  CREATE ROLE guardian_migrate LOGIN PASSWORD '…';
+  CREATE ROLE guardian LOGIN PASSWORD '…';
+  CREATE DATABASE guardian OWNER guardian_migrate;
+  REVOKE ALL ON DATABASE guardian FROM PUBLIC;
+  GRANT CONNECT, TEMPORARY ON DATABASE guardian TO guardian_migrate, guardian;
+  ```
+
+  The migrations grant `guardian` its rights themselves. One role for both (`migrationUser` the same as
+  `user`) works too, but then Guardian's role can change its own schema. `sslMode` is `verify-full` by default: Guardian checks the server's certificate and host name.
   Set `database.external.caSecret` to a Secret holding the certificate authority that signed it (key
   `caKey`, default `ca.crt`; for CloudNativePG, the cluster's `<cluster>-ca` Secret); without it the image's
   system authorities are used, which fits managed databases with public certificates. `require` encrypts
@@ -192,8 +224,8 @@ spec:
     automated: { prune: true, selfHeal: true }
 ```
 
-The backend waits for the database and applies its migrations when it starts (several replicas take turns
-under a lock), so no ordering between Postgres and the backend is needed.
+Each backend pod waits for the database and applies the migrations before Guardian starts (several replicas
+take turns under a lock), so no ordering between Postgres and the backend is needed.
 
 ## 5. First sign-in
 
@@ -239,14 +271,16 @@ Guardian decides who gets into your apps, so whatever controls it controls them 
   Browsers remember HTTPS for Guardian (HSTS) only after a first HTTPS visit.
 - **NetworkPolicies work only with a network plugin that enforces them.** Without one, the bundled Postgres
   (password and TLS, but reachable) and the internal port 3002 are open to the whole cluster.
-- **`trustedProxies`** names only your gateway's or ingress controller's own addresses, never the whole pod
+- **`proxies.trusted`** names only your gateway's or ingress controller's own addresses, never the whole pod
   network. If you cannot narrow it, set `networkPolicy.publicFrom` so only the gateway's namespace (and the
   app namespaces that call Guardian directly) reach the public port.
 - **The backup volume** holds the encrypted backups and the deletion logs (account ids, signed but not
   encrypted). Restrict who can
   mount it and where its copies go, and keep the age private key and the keyring apart from it.
-- **An external database** account for Guardian owns its schema but is not a superuser.
-- **Post-quantum TLS.** Guardian's own connections offer post-quantum key exchange (`config.tlsPostQuantum`,
+- **An external database** gets two roles, neither a superuser: one that owns the schema and migrates, and
+  Guardian's own, which only uses rows (see "Choose the values"). Guardian logs a warning at startup when its
+  role is a superuser.
+- **Post-quantum TLS.** Guardian's own connections offer post-quantum key exchange (`config.postQuantumTLS`,
   docs/CRYPTOGRAPHY.md); your gateway or ingress decides it for the connections to Guardian.
 - **`admin-initial-password`** is used only while the `admin` account has no password of its own, so changing
   it later does nothing. Keep the key in the Secret: the pod does not start without it.
@@ -487,7 +521,7 @@ personal data.
 - **The bundled Postgres is 18 since 2026-12-09** (it was 16), for post-quantum key exchange with Guardian.
   Postgres 18 cannot open the data files of 16. An installation made with 16 either keeps it
   (`database.bundled.image.tag: "16"`; the chart then leaves out `ssl_groups`, which 16 does not know, and
-  `config.tlsPostQuantum: require` is refused), or moves: take a backup, uninstall, delete the disk claim
+  `config.postQuantumTLS: require` is refused), or moves: take a backup, uninstall, delete the disk claim
   `data-guardian-postgres-0`, install the same Guardian release with Postgres 18 and restore into it (see
   "Restoring"; until 1.0 a backup restores only into the release that took it), then upgrade Guardian.
 - Never remove a keyring key that values are still encrypted with: Guardian refuses to start with such a
@@ -548,7 +582,7 @@ kubectl -n auth exec deploy/guardian -- /guardian mfa reset-totp --all \
 ```
 
 Everyone with an address is emailed the reason; administrators and group owners set two-factor up again at
-their next sign-in (unless `config.requireRoleMFA` is `false`).
+their next sign-in (unless `config.accounts.requireTwoFactorForRoles` is `false`).
 
 ## Recovering a locked-out administrator
 
@@ -579,7 +613,7 @@ COMMIT;
 ```
 
 3. Sign in with that account. Administrators must use two-factor, so Guardian asks to set it up first
-   (unless `config.requireRoleMFA` is `false`).
+   (unless `config.accounts.requireTwoFactorForRoles` is `false`).
 4. In the admin area, repair the old account: reset its two-factor, set a temporary password, or enable it.
    Then remove the extra account from administrators if it is not wanted there.
 

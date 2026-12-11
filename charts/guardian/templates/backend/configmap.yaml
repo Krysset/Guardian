@@ -1,6 +1,6 @@
 {{- $bundled := eq .Values.database.mode "bundled" -}}
-{{- if and $bundled (eq .Values.config.tlsPostQuantum "require") (lt (regexFind "^[0-9]+" (toString .Values.database.bundled.image.tag) | atoi) 18) }}
-{{- fail "config.tlsPostQuantum require needs a post-quantum key exchange with the database, which the bundled Postgres offers from version 18: set database.bundled.image.tag to 18 or newer, or use prefer" }}
+{{- if and $bundled (eq .Values.config.postQuantumTLS "require") (lt (regexFind "^[0-9]+" (toString .Values.database.bundled.image.tag) | atoi) 18) }}
+{{- fail "config.postQuantumTLS require needs a post-quantum key exchange with the database, which the bundled Postgres offers from version 18: set database.bundled.image.tag to 18 or newer, or use prefer" }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -13,13 +13,13 @@ data:
   ISSUER_URL: {{ trimSuffix "/" (required "issuerURL is required" .Values.issuerURL) | quote }}
   PUBLIC_ADDR: ":3001"
   INTERNAL_ADDR: ":3002"
-  TRUSTED_PROXY_HOPS: {{ .Values.trustedProxyHops | quote }}
-  {{- with .Values.trustedProxies }}
+  TRUSTED_PROXY_HOPS: {{ .Values.proxies.hops | quote }}
+  {{- with .Values.proxies.trusted }}
   TRUSTED_PROXY_CIDRS: {{ join "," . | quote }}
   {{- end }}
-  LOG_FORMAT: {{ .Values.config.logFormat | quote }}
-  TLS_POST_QUANTUM: {{ .Values.config.tlsPostQuantum | quote }}
-  REQUIRE_ROLE_MFA: {{ .Values.config.requireRoleMFA | quote }}
+  LOG_FORMAT: {{ .Values.config.log.format | quote }}
+  TLS_POST_QUANTUM: {{ .Values.config.postQuantumTLS | quote }}
+  REQUIRE_ROLE_MFA: {{ .Values.config.accounts.requireTwoFactorForRoles | quote }}
   {{- with .Values.theme }}
   {{- if or .background.image .logo .favicon }}
   {{- if not .volume }}
@@ -49,43 +49,27 @@ data:
   THEME_FAVICON: {{ . | quote }}
   {{- end }}
   {{- end }}
-  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
-  {{- with .Values.config.sessionIdleTimeout }}
-  SESSION_IDLE_TIMEOUT: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.sessionMaxLifetime }}
-  SESSION_MAX_LIFETIME: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.deletionGracePeriod }}
-  DELETION_GRACE_PERIOD: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.signingKeyLifetime }}
-  SIGNING_KEY_LIFETIME: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.mail }}
+  LOG_LEVEL: {{ .Values.config.log.level | quote }}
+  {{- with .Values.config }}
+  SESSION_IDLE_TIMEOUT: {{ .sessions.idleTimeout | quote }}
+  SESSION_MAX_LIFETIME: {{ .sessions.maxLifetime | quote }}
+  REQUIRE_EMAIL: {{ .accounts.requireEmail | quote }}
+  DELETION_GRACE_PERIOD: {{ .accounts.deletionGracePeriod | quote }}
+  LOGIN_FAILURE_WINDOW: {{ .loginLimits.window | quote }}
+  LOGIN_MAX_FAILURES_PER_ACCOUNT_IP: {{ .loginLimits.perAccountAndIP | quote }}
+  LOGIN_MAX_FAILURES_PER_IP: {{ .loginLimits.perIP | quote }}
+  SIGNING_KEY_LIFETIME: {{ .tokens.signingKeyLifetime | quote }}
+  REFRESH_REUSE_GRACE: {{ .tokens.refreshReuseGrace | quote }}
+  AUDIT_RETENTION: {{ .auditRetention | quote }}
+  {{- with .mail }}
   {{- if .host }}
   SMTP_HOST: {{ .host | quote }}
   SMTP_PORT: {{ .port | quote }}
   SMTP_SECURITY: {{ .security | quote }}
   SMTP_USERNAME: {{ .username | quote }}
   MAIL_FROM: {{ .from | quote }}
-  REQUIRE_EMAIL: {{ .requireEmail | quote }}
   {{- end }}
   {{- end }}
-  {{- with .Values.config.auditRetention }}
-  AUDIT_RETENTION: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.refreshReuseGrace }}
-  REFRESH_REUSE_GRACE: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.loginLimits.window }}
-  LOGIN_FAILURE_WINDOW: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.loginLimits.perAccountAndIP }}
-  LOGIN_MAX_FAILURES_PER_ACCOUNT_IP: {{ . | quote }}
-  {{- end }}
-  {{- with .Values.config.loginLimits.perIP }}
-  LOGIN_MAX_FAILURES_PER_IP: {{ . | quote }}
   {{- end }}
   {{- with .Values.config.helpURL }}
   HELP_URL: {{ . | quote }}
@@ -93,14 +77,15 @@ data:
   {{- with .Values.config.privacyURL }}
   PRIVACY_URL: {{ . | quote }}
   {{- end }}
-  DB_MAX_CONNS: {{ .Values.database.maxConns | quote }}
-  # "wait": the migration Job applies the schema (migrations.mode job); the pods wait for it.
-  DB_MIGRATE: {{ ternary "wait" "startup" (eq .Values.migrations.mode "job") | quote }}
+  DB_MAX_CONNS: {{ .Values.database.maxConnsPerPod | quote }}
+  # The init container applies the schema as the migration role; the backend, as Guardian's own role, only
+  # checks that it is there (and could not change it).
+  DB_MIGRATE: "wait"
   {{- if $bundled }}
   DB_HOST: {{ include "guardian.postgresName" . | quote }}
   DB_PORT: "5432"
-  DB_USER: {{ .Values.database.bundled.user | quote }}
-  DB_NAME: {{ .Values.database.bundled.name | quote }}
+  DB_USER: {{ .Values.database.user | quote }}
+  DB_NAME: {{ .Values.database.name | quote }}
   DB_SSLMODE: {{ include "guardian.pgSSLMode" . | quote }}
   {{- if include "guardian.dbCA" . }}
   DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
@@ -108,8 +93,8 @@ data:
   {{- else }}
   DB_HOST: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
   DB_PORT: {{ .Values.database.external.port | quote }}
-  DB_USER: {{ .Values.database.external.user | quote }}
-  DB_NAME: {{ .Values.database.external.name | quote }}
+  DB_USER: {{ .Values.database.user | quote }}
+  DB_NAME: {{ .Values.database.name | quote }}
   DB_SSLMODE: {{ .Values.database.external.sslMode | quote }}
   {{- if include "guardian.dbCA" . }}
   DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}

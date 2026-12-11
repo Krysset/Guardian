@@ -32,8 +32,21 @@ import (
 // for deployments that run migrations as a separate job. Starting the server does the same thing first.
 func Migrate(ctx context.Context, cfg config.Config) error {
 	cfg.DB.Migrate = "startup" // this command is what applies them
-	_, err := db.Open(ctx, cfg.DB)
-	return err
+	conn, err := db.Open(ctx, cfg.DB)
+	if err != nil || cfg.DB.GrantTo == "" {
+		return err
+	}
+	return db.GrantRuntimeRole(ctx, conn, cfg.DB.GrantTo)
+}
+
+// warnIfSuperuser logs a warning when Guardian's database role is a superuser (docs/INSTALL.md: give it a
+// role that owns its database and nothing more). It does not stop Guardian.
+func warnIfSuperuser(ctx context.Context) {
+	if super, err := db.IsSuperuser(ctx); err == nil && super {
+		slog.Warn("Guardian's database role is a Postgres superuser; it needs only to own its database. " +
+			"A superuser can also run commands on the database server, so a database bug would reach further. " +
+			"See docs/INSTALL.md, \"Securing the installation\".")
+	}
 }
 
 // Run starts Guardian and blocks until ctx is cancelled or a listener fails.
@@ -42,6 +55,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	if _, err := db.Open(ctx, cfg.DB); err != nil {
 		return err
 	}
+	warnIfSuperuser(ctx)
 
 	if err := UseKeyring(cfg); err != nil {
 		return err

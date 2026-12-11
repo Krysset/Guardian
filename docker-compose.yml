@@ -28,6 +28,8 @@ services:
       DB_PORT: "5432"
       DB_USER: guardian
       DB_PASSWORD: guardian-dev
+      # The migrate service applies the schema first; Guardian's own role only reads and writes rows.
+      DB_MIGRATE: wait
       DB_NAME: guardian
       DB_SSLMODE: disable   # the compose network's own database; the default for another host is verify-full
       PUBLIC_ADDR: ":3001"
@@ -44,7 +46,7 @@ services:
       # Email goes to Mailpit (http://localhost:3003), which catches everything and delivers nothing.
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
-      SMTP_SECURITY: none
+      SMTP_SECURITY: disabled
       MAIL_FROM: no-reply@guardian.localhost
       # The look (docs/INSTALL.md, "Look"). Set any of these in .env (git-ignored) to try a theme; files go in
       # theme.local/ (git-ignored too), which is mounted at /theme: THEME_BACKGROUND_IMAGE=/theme/background.jpg
@@ -66,8 +68,8 @@ services:
       # The sample app shares this container's network (below), so its port is published here.
       - "127.0.0.1:3007:3007"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -88,6 +90,27 @@ services:
     volumes:
       - ./docker/sampleapp.json:/config/sampleapp.json:ro
       - sampleapp-credentials:/home/nonroot
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Applies the schema as the migration role (owner of the tables) and grants Guardian's role its rights, as
+  # the chart's init container does; the backend starts when it has finished.
+  migrate:
+    container_name: guardian-migrate
+    image: guardian-backend:dev
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["migrate"]
+    environment:
+      <<: *backend-env
+      DB_USER: guardian_migrate
+      DB_PASSWORD: guardian-migrate-dev
+      DB_MIGRATE_GRANT_TO: guardian
     depends_on:
       postgres:
         condition: service_healthy
@@ -126,16 +149,24 @@ services:
     # Major version pinned on purpose: a new major cannot read the old data files.
     # 18 or newer: the volume is /var/lib/postgresql (the data goes in a folder named after the major version).
     image: postgres:18
+    # As the chart's bundled Postgres: the image's superuser is "postgres", and the setup script makes
+    # Guardian's own role (owner of the database, not a superuser) and the migration role at the first start.
     environment:
-      POSTGRES_USER: guardian
-      POSTGRES_PASSWORD: guardian-dev
-      POSTGRES_DB: guardian
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres-dev
+      GUARDIAN_DB_NAME: guardian
+      GUARDIAN_DB_USER: guardian
+      GUARDIAN_DB_PASSWORD: guardian-dev
+      GUARDIAN_MIGRATE_USER: guardian_migrate
+      GUARDIAN_MIGRATE_PASSWORD: guardian-migrate-dev
     volumes:
       - postgres-db:/var/lib/postgresql
+      - ./charts/guardian/files/postgres-init.sh:/docker-entrypoint-initdb.d/10-guardian.sh:ro
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U guardian -d guardian"]
+      # Over TCP: the server that runs the setup script listens only on its socket, so this waits for it.
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
       interval: 5s
       timeout: 5s
       retries: 10

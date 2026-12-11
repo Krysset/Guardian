@@ -196,7 +196,7 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 
 | Id | Requirement | Release | Status |
 |---|---|---|---|
-| P1 | Run database migrations (`guardian migrate`, or at startup). | 0.1 | done |
+| P1 | Run database migrations (`guardian migrate`; the chart runs it in an init container before Guardian starts). | 0.1 | done |
 | P2 | Back up, verify, restore, and export the deletion log. Backups are signed with the keyring, and a restore refuses one that is not (1.0). | 0.2 | done |
 | P3 | Rotate or emergency-revoke signing keys; add and promote encryption keys. | 0.3 | done |
 | P4 | Reset two-factor for everyone (dry run by default, confirmation required). | 0.3 | done |
@@ -205,8 +205,11 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | P7 | Recover a locked-out sole admin with the documented SQL in the runbook. | 0.2 | done |
 | P8 | Register an app from a file (`guardian apps create`), with the checks of the API and its single-app groups, for scripted setups such as the local stack; a dry run without `--execute`, audited. | 1.0 | done |
 | P9 | Find what went wrong from the reference a person or an app reports: every answer carries its request's trace id (X-Trace-Id, API errors, error pages, OAuth errors), every log line of the request has it, a server error is logged with its cause and stack, and emails and back-channel logouts carry the trace of the request that caused them. Errors come from one catalogue of reasons, so a situation reads the same everywhere. | 1.0 | done |
-| P10 | Turn off the two-factor requirement for administrators, group owners and app admins (`REQUIRE_ROLE_MFA=false`, chart `config.requireRoleMFA`; on by default). Those without a second factor then use their rights with a password; those with one are still asked for it at every sign-in. | 1.0 | done |
+| P10 | Turn off the two-factor requirement for administrators, group owners and app admins (`REQUIRE_ROLE_MFA=false`, chart `config.accounts.requireTwoFactorForRoles`; on by default). Those without a second factor then use their rights with a password; those with one are still asked for it at every sign-in. | 1.0 | done |
 | P11 | Set the look at install time (chart `theme`, `THEME_*`): a title used instead of "Guardian" on the pages, in emails and in authenticator apps; nine colours (and links), from which every other colour of the sign-in pages, the management UI and the emails is worked out; a background image (made in several widths) or colour; a logo and a favicon. Anything not set keeps the built-in look. | 1.0 | done |
+| P12 | Guardian's database role is not a superuser: the bundled Postgres makes its own superuser (`postgres`, reachable only from inside its pod) apart from Guardian's role and a role for migrations, all with passwords from the Secret. Guardian logs a warning when it runs as a superuser. | 1.0 | done |
+| P13 | Migrations run before Guardian starts, as their own role: an init container runs `guardian migrate` as the migration role, which owns the database and its tables and grants Guardian's role reading and writing rows, emptying tables and using sequences. Guardian's own role cannot create, change or drop tables. External databases get the same two roles (or one, if the operator chooses). | 1.0 | done |
+| P14 | Install with the Helm chart, whose values follow an install (what must be set, how Guardian is reached, the database, its settings, backups, the pods, the cluster) and show Guardian's real defaults; each secret is set where it is used. A value the chart does not know is refused. | 1.0 | done |
 
 ## App (machine)
 
@@ -228,6 +231,9 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 
 ## Change log
 
+- 2026-12-11: P14, the chart's values reorganized after a review (owner: a backend section like the frontend's, secrets with their topic, real defaults, `frontend` keeps its name).
+- 2026-12-10: P13, migrations before Guardian starts, as their own role (owner: an init container rather than the Job; Guardian's role only reads and writes rows; external databases make both roles).
+- 2026-12-10: P12, Guardian's database role is not a superuser (owner: every password from the Secret, a warning rather than a refusal; migrations as their own role is the next step).
 - 2026-12-10: P11, the look is set at install time (owner: chart values and mounted files, all at run time; nine colours with the rest worked out; links optional; the title also names the emails).
 - 2026-12-10: P10, the operator may turn off required two-factor for the roles (owner: one setting for all three, at install time, on by default, no warning when off).
 - 2026-11-21: M3 to M7, what the Mastro music app needs from Guardian (`D:/Projekt/Mastro/docs/oidc-integration.md`,

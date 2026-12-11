@@ -146,7 +146,7 @@ current: they are the hand-off between sessions.
   `store.RenewSessionSignIn`) or ends another's (`endSession`); logout hint needs `sid` = session; email
   `confirmPage` (GET, button, template confirm.html) and `confirmSubmit` (POST), `/confirm?token=` allowed in
   `SafeReturnTo`. e2e helpers `b.confirm(link)` and `b.continueNative(v)` (authorizeCallback presses Continue).
-  Batch 3 done: `config.TrustedProxies` (`TRUSTED_PROXY_CIDRS`, chart `trustedProxies`) checked in
+  Batch 3 done: `config.TrustedProxies` (`TRUSTED_PROXY_CIDRS`, chart `proxies.trusted`) checked in
   `httpx.ClientIP`; `auth.Busy()` (maxWaitingHashes 32) → 503 in login, `web.ErrBusy` in CreateAccount;
   `internal/logout` (`logout.Send`, used by api/web/oidc after commit) `logoutQueue` + 8 workers, `enqueueLogout`, retries via AfterFunc; `mail` 4 workers,
   retries via AfterFunc; `maxParamLen` 512 for state/nonce; `MaxHeaderBytes` 64 KiB; `oidc.CORSCacheFor`
@@ -397,7 +397,7 @@ current: they are the hand-off between sessions.
   checking signatures/MD5/sha256. Signer verified vs AWS GET example (f0e8bd…) and minio-go signer (harness
   outside repo). CLI `backup --s3 --keep`, `backup list|download --s3`, `restore --from-s3 latest
   --apply-deletions s3` (cmd/guardian/backup_s3.go). `BackupOptions.Destination/Stored` → audit `destination`;
-  metric labelled `destination` (`store.LastBackupTimes`). Chart: `backup.recipients/withoutAudit/resources`,
+  metric labelled `destination` (`store.LastBackupTimes`). Chart: `backup.recipients/includeAudit/resources`,
   `backup.local{enabled,schedule,keep,persistence}`, `backup.s3[]` → `templates/_backup.tpl`
   guardian.backupCronJob, one CronJob per target (`<fullname>-backup[-name]`); an s3 entry's `enabled: false`
   (default true, read with `dig`) sets `suspend: true`. M11 login_hint
@@ -405,6 +405,28 @@ current: they are the hand-off between sessions.
   `continueas.html` (S8b) when signed in.
   - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
     forever on a WaitForFirstConsumer claim: the CI upgrade step timed out).
+- **Chart values reviewed (2026-12-11, P14).** New layout in install order (see ROADMAP "The chart's values,
+  reviewed"): `backend.*` for the backend pods, `proxies.*`, `config.{sessions,accounts,loginLimits,tokens,mail,log}`,
+  `database.{name,user,migrationUser}` shared, secrets set where used (SMTP at `config.mail.passwordKey`). Real
+  defaults; `internal/config/chart_defaults_test.go` reads values.yaml (a small scalar reader, no YAML library)
+  and compares with `Load()` defaults. Schema strict (`additionalProperties: false`, plus `global`); the chart
+  checker validates the CI values and refusals with `jsonschema` (draft 7). `SMTP_SECURITY=disabled` (was
+  none). Chart README.md. Open (owner): image defaults when published; documentation review before 1.0.
+- **Database roles (2026-12-10, P12 and P13), both steps done.** Bundled Postgres: `POSTGRES_USER=postgres`
+  (password `postgres-password`), `charts/guardian/files/postgres-init.sh` (ConfigMap `<pg>-config` with
+  pg_hba.conf, mounted as `/docker-entrypoint-initdb.d/10-guardian.sh`; Compose mounts the same file) makes
+  `guardian` (owns the DB; `db-password`) and `guardian_migrate` (`db-migration-password`, unused yet).
+  pg_hba: local/loopback trust, otherwise only those two roles to the Guardian DB (`hostssl`, or `host` with
+  TLS disabled). Owner: all passwords forced from the Secret (Argo CD has no `lookup`, so no generating).
+  `server.warnIfSuperuser` (`store.IsSuperuser`) logs a warning. `.gitattributes`: `*.sh eol=lf` (the PC
+  checks out CRLF). Chart CI checks roles on kind. Step 2: `guardian_migrate` owns the DB; the Deployment's
+  init container `migrate` (env `guardian.migrateEnv`: DB_USER = migration user, `DB_MIGRATE_GRANT_TO` =
+  Guardian's role) runs `guardian migrate`, then `store.GrantRuntimeRole` grants rows + TRUNCATE + sequences
+  + default privileges; backend `DB_MIGRATE=wait`; `kubectl.kubernetes.io/default-container: backend`. The
+  Job and `migrations.mode` are gone. Restore truncates without `RESTART IDENTITY` (needs sequence
+  ownership). External: `database.external.migrationUser` (same as `user` = one role, no grant). Compose has
+  a `migrate` service. Test `TestMigrationsRunAsTheirOwnRoleAndGuardianOnlyUsesRows` makes real roles and a
+  database. Owner: later look at automating more of the external setup.
 - **The look (2026-12-10, P11):** run time, chart `theme` → `THEME_TITLE`, `THEME_COLORS` (`name=#hex,…`),
   `THEME_BACKGROUND_COLOR`/`_IMAGE`, `THEME_LOGO`, `THEME_FAVICON` (files under `/theme`, `theme.volume`).
   `internal/theme`: `Build` (server start; bad files stop it), `deriveColors` (nine colours + optional link →
@@ -419,7 +441,9 @@ current: they are the hand-off between sessions.
   stylesheets; every colour token is reached), `e2e/theme_test.go`. Compose: `.env` + `theme.local/`
   (git-ignored). **Owner's background picture (BotW screenshot, Nintendo's) lives in their `theme.local/`, not
   in the repo; never commit it.**
-- **Role two-factor optional (2026-12-10):** `REQUIRE_ROLE_MFA` / chart `config.requireRoleMFA` (default true,
+  **Open: remind the owner to try some colours (`THEME_COLORS` in `.env`) to see how well the worked-out
+  palette adjusts (asked 2026-12-10).**
+- **Role two-factor optional (2026-12-10):** `REQUIRE_ROLE_MFA` / chart `config.accounts.requireTwoFactorForRoles` (default true,
   owner: one setting for admins, owners and app admins; install time only; silent when off). `store.SetRoleMFA`
   (set by `httpx.Configure`) makes `requirementReason` return ""; role routes use `httpx.RequireRoleMFASession`
   (AdminOnly, `delegated` and `listDelegated` in `api/api.go`). `factorGuard` keeps
@@ -436,7 +460,7 @@ current: they are the hand-off between sessions.
 - **Post-quantum (CNSA 2.0):** owner: CNSA 2.0-ready (no strict mode), phases 1+2 in 1.0, ML-DSA-87 only.
   Phase 1 done: `internal/tlspolicy` (TLS_POST_QUANTUM prefer|require; applied in store.openPool via
   pgx.ParseConfig, mail/smtp.go, logout client; main `loadConfig` calls Configure), chart
-  `config.tlsPostQuantum` (fails with bundled PG + require), age1pq backup test, docs/CRYPTOGRAPHY.md.
+  `config.postQuantumTLS` (fails with bundled PG < 18 + require), age1pq backup test, docs/CRYPTOGRAPHY.md.
   Phase 2 done: Go 1.27 (go.mod, Dockerfile); `auth/mldsa.go` (jwt method `ML-DSA-87`, sign without
   context), keys.go AKP JWK (`pub`), PKCS #8 storage (Go 1.27 x509 supports ML-DSA), `db.SigningAlgs`
   RS256, ES256, ML-DSA-87; schema CHECKs; e2e `TestE2EPostQuantumTokens` (tokens ~6.6-6.7 KB). Facts checked 2026-12-03: RFC 9964 (ML-DSA JOSE: alg `ML-DSA-44/65/87`, kty `AKP`, priv = 32-byte
@@ -576,7 +600,7 @@ current: they are the hand-off between sessions.
     password (5 failures per 15 minutes per account) and moves `auth_time` (`db.Reauthenticate`). Protected
     today: username (`PATCH /me` only when `username` is in the body), email, password. **Every new protected
     change (two-factor, recovery codes, sessions, connected apps, deletion) must call `RequireReauth`.**
-- Tests: 375 (2026-12-10), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
+- Tests: 379 (2026-12-11), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
 
 ## Repository map
 - `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
@@ -670,7 +694,7 @@ current: they are the hand-off between sessions.
 - The background image is the 640×360 one from the design board; a full-size one would look sharper.
 
 ## Email (0.3 part 1)
-- `internal/mail`: `SMTP` sender (starttls, tls or none), `Compose` (multipart text and HTML, quoted-printable),
+- `internal/mail`: `SMTP` sender (starttls, tls or disabled), `Compose` (multipart text and HTML, quoted-printable),
   an in-memory background queue with retries (`Enqueue`; lost on restart, by decision), `Capture` for tests.
   The emails (E1 confirm, E2 reset, E3 password changed, E5 email changing) render from one `email` value
   through `templates/email.html` and `email.txt`; inline styles, light colours. Times in the account's

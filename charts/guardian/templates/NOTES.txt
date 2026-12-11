@@ -12,10 +12,6 @@ No route is enabled. Enable httpRoute or ingress, or try it with:
 
 The management UI: {{ trimSuffix "/" .Values.issuerURL }}/ (Home), /account and /admin.
 {{- end }}
-{{- if eq .Values.migrations.mode "job" }}
-
-Migrations run in the Job "{{ include "guardian.fullname" . }}-migrate" before each install and upgrade.
-{{- end }}
 {{- $b := .Values.backup }}
 {{- if or ($b.local | default dict).enabled $b.s3 }}
 
@@ -41,7 +37,9 @@ Sign in as "admin" with the password in secret "{{ .Values.secrets.existingSecre
 If the pods do not become ready:
   kubectl -n {{ .Release.Namespace }} describe pod -l app.kubernetes.io/instance={{ .Release.Name }}
 shows each container's last log lines when it stopped with an error (Guardian lists every configuration
-problem it found), and kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "guardian.fullname" . }} the rest.
+problem it found), and "couldn't find key" when the Secret lacks one of the keys the chart reads (README.md,
+"The Secret"). kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "guardian.fullname" . }} shows the backend, and
+-c migrate the migrations that run before it.
 Errors that people and apps see carry a reference (a trace id, also in the X-Trace-Id header): search the
 logs for it ("trace_id") to find the request, its cause and stack.
 

@@ -1,3 +1,6 @@
 # Store text with LF in the repository on every platform; working copies follow each user's git settings.
 * text=auto
 *.png binary
+# Shell scripts run inside Linux containers (the Postgres setup script is mounted by docker-compose.yml from
+# the working copy), so they keep LF line endings even on Windows.
+*.sh text eol=lf

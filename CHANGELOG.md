@@ -79,6 +79,30 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - Account deletion with a grace period and erasure, a data download, audit retention, and minimal data
   (`docs/DATA-PROTECTION.md`).
 
+### The chart's values
+- Reorganized in the order of an install, with Guardian's real defaults shown. Moved: the backend's pod settings
+  to `backend.*` (`image`, `replicaCount`, `autoscaling`, `resources`, `podDisruptionBudget`, `podAnnotations`,
+  `podSecurityContext`, `securityContext`, `nodeSelector`, `tolerations`, `affinity`; `migrations.resources` is
+  `backend.migrate.resources`), `trustedProxyHops`/`trustedProxies` to `proxies.hops`/`proxies.trusted`,
+  `secrets.keys.smtpPassword` to `config.mail.passwordKey`. Renamed: `config.sessions.*`, `config.accounts.*`,
+  `config.tokens.*`, `config.log.*`, `config.postQuantumTLS`, `database.maxConnsPerPod`,
+  `database.bundled.parameters`, `backup.includeAudit`; `database.name`, `user` and `migrationUser` are shared by
+  both database modes. The schema refuses values it does not know.
+- `SMTP_SECURITY` (and `config.mail.security`) says `disabled` instead of `none`, as TLS settings do elsewhere.
+- Guardian's own `DB_MAX_CONNS` default is 10, as the chart's.
+- A chart README.
+
+### Database roles
+- The bundled Postgres keeps its superuser (`postgres`) apart from Guardian's role, which owns its database and
+  nothing more, and makes a role for migrations. The Secret needs two new keys, `db-migration-password` and
+  `postgres-password` (docs/INSTALL.md, "Create the Secret"); the roles are made when the database is first
+  created, so start from an empty one.
+- Guardian logs a warning at startup when its database role is a superuser.
+- Migrations run in an init container of each backend pod, as the migration role (`guardian_migrate`), which
+  owns the tables and grants Guardian's role reading and writing rows; Guardian's own role can no longer
+  change the schema. `migrations.mode` and the migration Job are gone. An external database needs the two
+  roles (docs/INSTALL.md), or `database.external.migrationUser` set to the same role as `user`.
+
 ### The look
 - Chart `theme` (`THEME_*`): a title used instead of "Guardian" on the pages, in emails and in authenticator
   apps; nine colours (and links) from which the rest of the palette is worked out; a background image, made

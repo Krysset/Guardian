@@ -35,11 +35,11 @@ spec:
           {{- end }}
           automountServiceAccountToken: false
           securityContext:
-            {{- toYaml $.Values.podSecurityContext | nindent 12 }}
+            {{- toYaml $.Values.backend.podSecurityContext | nindent 12 }}
           containers:
             - name: backup
               image: {{ include "guardian.image" $ | quote }}
-              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              imagePullPolicy: {{ $.Values.backend.image.pullPolicy }}
               # A container that exits with an error shows its last log lines in `kubectl describe pod`: for
               # Guardian, every configuration problem it found at startup.
               terminationMessagePolicy: FallbackToLogsOnError
@@ -55,7 +55,7 @@ spec:
                 {{- range .args }}
                 - {{ . | quote }}
                 {{- end }}
-                {{- if $b.withoutAudit }}
+                {{- if not $b.includeAudit }}
                 - --without-audit
                 {{- end }}
               envFrom:
@@ -105,7 +105,7 @@ spec:
               resources:
                 {{- toYaml $b.resources | nindent 16 }}
               securityContext:
-                {{- toYaml $.Values.securityContext | nindent 16 }}
+                {{- toYaml $.Values.backend.securityContext | nindent 16 }}
               volumeMounts:
                 - name: keyring
                   mountPath: /etc/guardian/keyring
@@ -143,11 +143,11 @@ spec:
                   - { key: ca.crt, path: ca.crt }
             {{- end }}
             {{- end }}
-          {{- with $.Values.nodeSelector }}
+          {{- with $.Values.backend.nodeSelector }}
           nodeSelector:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with $.Values.tolerations }}
+          {{- with $.Values.backend.tolerations }}
           tolerations:
             {{- toYaml . | nindent 12 }}
           {{- end }}

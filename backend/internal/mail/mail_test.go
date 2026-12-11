@@ -188,7 +188,7 @@ func fakeSMTP(t *testing.T) (port int, got <-chan [3]string) {
 
 func TestSMTPSendsAndStartTLSIsRequired(t *testing.T) {
 	port, got := fakeSMTP(t)
-	s := SMTP{Host: "127.0.0.1", Port: port, Security: "none", From: mail.Address{Name: "G", Address: "no-reply@auth.test"}}
+	s := SMTP{Host: "127.0.0.1", Port: port, Security: "disabled", From: mail.Address{Name: "G", Address: "no-reply@auth.test"}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.Send(ctx, Message{To: "a@b.test", Subject: "Hi", Text: "t", HTML: "<p>h</p>"}); err != nil {

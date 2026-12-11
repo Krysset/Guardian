@@ -1,0 +1,29 @@
+{{- if eq .Values.database.mode "bundled" }}
+{{- $pg := .Values.database.bundled }}
+{{- if has "postgres" (list $.Values.database.user $.Values.database.migrationUser $.Values.database.name) }}
+{{- fail "database.user, database.migrationUser and database.name cannot be postgres with the bundled Postgres: that is its superuser and its own database" }}
+{{- end }}
+{{- if eq $.Values.database.user $.Values.database.migrationUser }}
+{{- fail "database.user and database.migrationUser must be two different roles with the bundled Postgres" }}
+{{- end }}
+{{- $tls := has (include "guardian.pgTLSMode" .) (list "generate" "secret") }}
+# Who may connect to the bundled Postgres: anyone from inside its own pod (initialisation, probes, an
+# administrator with kubectl exec) without a password; from anywhere else only Guardian's two roles, to
+# Guardian's database, with their password{{ if $tls }} and over TLS{{ end }}. Everyone else, the superuser included, is
+# refused. And the script that makes those roles when the database is first created.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "guardian.postgresName" . }}-config
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+data:
+  pg_hba.conf: |
+    local   all all              trust
+    host    all all 127.0.0.1/32 trust
+    host    all all ::1/128      trust
+    {{ if $tls }}hostssl{{ else }}host   {{ end }} {{ $.Values.database.name }} {{ $.Values.database.user }},{{ $.Values.database.migrationUser }} all scram-sha-256
+  postgres-init.sh: |
+    {{- .Files.Get "files/postgres-init.sh" | nindent 4 }}
+{{- end }}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ type Mail struct {
 	Port     int    // SMTP_PORT, default 587
 	Username string // SMTP_USERNAME; empty means no authentication
 	Password string // SMTP_PASSWORD
-	// Security is starttls (default), tls or none (only for a local mail catcher).
+	// Security is starttls (default), tls or disabled (only for a local mail catcher).
 	Security string // SMTP_SECURITY
 	// From is the sender, such as "Hyrule Guardian <no-reply@auth.example.com>". Its name is also the name
 	// the emails use for this Guardian.
@@ -128,6 +129,10 @@ type Database struct {
 	// Migrate is "startup" (default): apply pending migrations when connecting; or "wait": leave them to
 	// `guardian migrate` (the chart's migration Job) and wait until the schema is the one this binary needs.
 	Migrate string
+	// GrantTo is the role that `guardian migrate` gives its rights to after migrating (DB_MIGRATE_GRANT_TO):
+	// reading and writing rows, emptying tables (restore) and using sequences, but not changing the schema.
+	// Empty when one role does both.
+	GrantTo string
 }
 
 // Log controls log output.
@@ -323,8 +328,8 @@ func Load() (Config, error) {
 		if cfg.DB.SSLMode != "require" && cfg.DB.SSLMode != "verify-ca" && cfg.DB.SSLMode != "verify-full" {
 			fail("TLS_POST_QUANTUM=require needs DB_SSLMODE require, verify-ca or verify-full, got %q", cfg.DB.SSLMode)
 		}
-		if cfg.Mail.Host != "" && cfg.Mail.Security == "none" {
-			fail("TLS_POST_QUANTUM=require needs SMTP_SECURITY starttls or tls, got none")
+		if cfg.Mail.Host != "" && cfg.Mail.Security == "disabled" {
+			fail("TLS_POST_QUANTUM=require needs SMTP_SECURITY starttls or tls, got disabled")
 		}
 	default:
 		fail("TLS_POST_QUANTUM must be prefer or require, got %q", cfg.PostQuantumTLS)
@@ -364,7 +369,7 @@ func LoadDatabase() (Database, error) {
 		Name:        os.Getenv("DB_NAME"),
 		SSLMode:     os.Getenv("DB_SSLMODE"),
 		SSLRootCert: os.Getenv("DB_SSLROOTCERT"),
-		MaxConns:    20,
+		MaxConns:    10,
 		Migrate:     envOr("DB_MIGRATE", "startup"),
 	}
 	for key, value := range map[string]string{"DB_HOST": d.Host, "DB_USER": d.User, "DB_NAME": d.Name} {
@@ -395,6 +400,16 @@ func LoadDatabase() (Database, error) {
 	}
 	if d.Migrate != "startup" && d.Migrate != "wait" {
 		fail("DB_MIGRATE must be startup or wait, got %q", d.Migrate)
+	}
+	if v := os.Getenv("DB_MIGRATE_GRANT_TO"); v != "" {
+		switch {
+		case !roleName.MatchString(v):
+			fail("DB_MIGRATE_GRANT_TO must be a plain lowercase role name, got %q", v)
+		case v == d.User:
+			fail("DB_MIGRATE_GRANT_TO is the role in DB_USER, %q: leave it empty when one role does both", v)
+		default:
+			d.GrantTo = v
+		}
 	}
 	if v := os.Getenv("DB_MAX_CONNS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -439,9 +454,9 @@ func loadMail() (Mail, error) {
 		}
 	}
 	switch m.Security {
-	case "starttls", "tls", "none":
+	case "starttls", "tls", "disabled":
 	default:
-		fail("SMTP_SECURITY must be starttls, tls or none, got %q", m.Security)
+		fail("SMTP_SECURITY must be starttls, tls or disabled, got %q", m.Security)
 	}
 	if v := os.Getenv("MAIL_FROM"); v == "" {
 		fail("MAIL_FROM is not set (the sender address of Guardian's emails, such as no-reply@auth.example.com)")
@@ -495,6 +510,9 @@ func loadTheme(t *theme.Settings, fail func(string, ...any)) {
 		*f.into = v
 	}
 }
+
+// roleName is a Postgres role name that needs no quoting.
+var roleName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 func loadLog() (Log, error) {
 	l := Log{Format: strings.ToLower(envOr("LOG_FORMAT", "json")), Level: strings.ToLower(envOr("LOG_LEVEL", "info"))}

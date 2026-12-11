@@ -45,7 +45,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.SessionIdleTimeout != 7*24*time.Hour || cfg.SessionMaxLifetime != 30*24*time.Hour || cfg.TrustedProxyHops != 0 {
 		t.Errorf("session idle = %v, max = %v, hops = %d", cfg.SessionIdleTimeout, cfg.SessionMaxLifetime, cfg.TrustedProxyHops)
 	}
-	if cfg.DB.Port != 5432 || cfg.DB.SSLMode != "verify-full" || cfg.DB.MaxConns != 20 || cfg.DB.Migrate != "startup" {
+	if cfg.DB.Port != 5432 || cfg.DB.SSLMode != "verify-full" || cfg.DB.MaxConns != 10 || cfg.DB.Migrate != "startup" {
 		t.Errorf("db = %+v", cfg.DB)
 	}
 	if cfg.Log.Format != "json" || cfg.Log.Level != "info" {
@@ -330,7 +330,7 @@ func TestPostQuantumTLSSetting(t *testing.T) {
 	t.Setenv("DB_SSLMODE", "verify-full")
 	t.Setenv("SMTP_HOST", "mail.example.com")
 	t.Setenv("MAIL_FROM", "no-reply@example.com")
-	t.Setenv("SMTP_SECURITY", "none")
+	t.Setenv("SMTP_SECURITY", "disabled")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "SMTP_SECURITY") {
 		t.Errorf("require with plain SMTP: %v", err)
 	}
