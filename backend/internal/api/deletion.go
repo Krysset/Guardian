@@ -37,7 +37,8 @@ func deleteMe(w http.ResponseWriter, r *http.Request) {
 	if !httpx.RequireReauth(w, r) {
 		return
 	}
-	notices, err := db.SoftDeleteAccount(acct.ID, acct.ID)
+	notices, err := db.SoftDeleteAccount(acct.ID, acct.ID,
+		db.Event("account.deleted", acct.ID, "", httpx.ClientIP(r), map[string]any{"target": acct.ID, "by": "self"}))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -45,7 +46,6 @@ func deleteMe(w http.ResponseWriter, r *http.Request) {
 	logout.Send(r.Context(), notices)
 	httpx.ClearSessionCookie(w)
 	d, _ := db.GetDeletedAccount(acct.ID)
-	db.Audit("account.deleted", acct.ID, "", httpx.ClientIP(r), map[string]any{"target": acct.ID, "by": "self", "erase_after": d.EraseAfter})
 	httpx.JSON(w, http.StatusOK, map[string]any{"erase_after": d.EraseAfter})
 }
 
@@ -75,14 +75,13 @@ func deleteAccount(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	notices, err := db.SoftDeleteAccount(id, httpx.AccountID(r))
+	notices, err := db.SoftDeleteAccount(id, httpx.AccountID(r),
+		db.Event("account.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id}))
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
 	logout.Send(r.Context(), notices) // apps that support back-channel logout drop the user at once
-	d, _ := db.GetDeletedAccount(id)
-	db.Audit("account.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "erase_after": d.EraseAfter})
 	httpx.NoContent(w)
 }
 
@@ -104,12 +103,10 @@ func restoreAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "account")
-	groups, err := db.RestoreAccount(id)
-	if err != nil {
+	if _, err := db.RestoreAccount(id, db.Event("account.restored", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id})); err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	db.Audit("account.restored", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "groups_restored": groups})
 	acct, err := db.GetAccount(id)
 	if err != nil {
 		accountFail(w, r, err)
@@ -145,17 +142,17 @@ func eraseAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := db.GetDeletedAccount(id); err != nil {
-		notices, err := db.SoftDeleteAccount(id, httpx.AccountID(r))
+		notices, err := db.SoftDeleteAccount(id, httpx.AccountID(r),
+			db.Event("account.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "erase": "now"}))
 		if err != nil {
 			accountFail(w, r, err)
 			return
 		}
 		logout.Send(r.Context(), notices)
 	}
-	if err := db.EraseAccount(id); err != nil {
+	if err := db.EraseAccount(id, db.Event("account.erased", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"by": "admin"})); err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	db.Audit("account.erased", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id, "by": "admin"})
 	httpx.NoContent(w)
 }

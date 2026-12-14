@@ -1,16 +1,16 @@
 package e2e
 
-// Account fixes from the fourth review (2026-12-02).
-
 import (
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
+	"guardian/internal/account"
 	"guardian/internal/testutil"
-	"guardian/internal/web"
 )
+
+// Account fixes from the fourth review (2026-12-02).
 
 // A session that signed in with the password alone cannot add, replace or remove second factors, or renew
 // recovery codes, once the account has a second factor: that would give it two-factor without the factor.
@@ -146,10 +146,10 @@ func TestE2EOwnersAndAdminsAreAskedFirst(t *testing.T) {
 
 // Security key names cannot carry invisible formatting characters.
 func TestKeyNamesArePlain(t *testing.T) {
-	if _, ok := web.KeyName("Office‮yek"); ok {
+	if _, ok := account.KeyName("Office‮yek"); ok {
 		t.Error("a direction override was accepted in a key name")
 	}
-	if name, ok := web.KeyName(" YubiKey 5 "); !ok || name != "YubiKey 5" {
+	if name, ok := account.KeyName(" YubiKey 5 "); !ok || name != "YubiKey 5" {
 		t.Errorf("a plain name: %q %v", name, ok)
 	}
 }

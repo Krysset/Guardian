@@ -10,6 +10,9 @@ on:
   workflow_dispatch:
   # The release workflow runs these same checks before publishing.
   workflow_call:
+  # Weekly, so a newly published vulnerability in a dependency shows up without a code change.
+  schedule:
+    - cron: "17 5 * * 1"
 
 # A newer push to the same pull request cancels the run it replaces. The group starts with this workflow's
 # own name (github.workflow would be "release" when the release workflow calls it), and runs on main and
@@ -60,7 +63,26 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
-      - run: go test -race -count=1 -timeout 10m ./...
+      # Shuffled, so a test that only passes after another one is found.
+      - run: go test -race -shuffle=on -count=1 -timeout 10m ./...
+
+  vulncheck:
+    # Known vulnerabilities in the Go version and the dependencies, limited to code Guardian calls. Also
+    # part of the release workflow's checks.
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.head_commit.message, '[conformance]')) }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
   image:
     # A push whose newest commit says [conformance] runs only the conformance workflow.

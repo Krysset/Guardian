@@ -68,8 +68,8 @@ func When(t time.Time, zone string) string {
 	return t.In(loc).Format("2 Jan 2006 at 15:04") + " (" + zone + ")"
 }
 
-// Mask hides most of an address: alice@example.com becomes a•••@example.com.
-func Mask(address string) string {
+// mask hides most of an address: alice@example.com becomes a•••@example.com.
+func mask(address string) string {
 	at := strings.LastIndex(address, "@")
 	if at <= 0 {
 		return "•••"
@@ -167,15 +167,15 @@ func NewSignIn(to, browser, ip, sessions, settings string, when time.Time, zone 
 		Subject: "New sign-in to your account",
 		Lines:   []string{"Your " + SiteName() + " account was signed in to from a browser or device it has not used before."},
 		Button:  &button{"See your sessions", sessions},
-		Facts:   []fact{{"When", When(when, zone)}, {"Browser", browser}, {"Address", MaskIP(ip)}},
+		Facts:   []fact{{"When", When(when, zone)}, {"Browser", browser}, {"Address", maskIP(ip)}},
 		NotMe:   "Sign that session out on the sessions page, then change your password and check your two-factor methods.",
 		Footer:  "You can turn these emails off under Notifications in your account: " + settings,
 	}.message(to)
 }
 
-// MaskIP hides the end of an address, as the sessions page does: 203.0.113.7 becomes 203.0.113.•••, an
+// maskIP hides the end of an address, as the sessions page does: 203.0.113.7 becomes 203.0.113.•••, an
 // IPv6 address keeps its first four groups. Enough to recognise a network, not a person.
-func MaskIP(ip string) string {
+func maskIP(ip string) string {
 	switch parts := strings.Split(ip, "."); {
 	case ip == "":
 		return "Unknown"
@@ -214,7 +214,7 @@ func EmailChanging(to, newAddress string, when time.Time, zone string) Message {
 		Subject: "Your email address is being changed",
 		Lines: []string{"Your " + SiteName() + " account is moving to a new email address. " +
 			"This address stops getting emails once the new one is confirmed."},
-		Facts: []fact{{"New address", Mask(newAddress)}, {"When", When(when, zone)}},
+		Facts: []fact{{"New address", mask(newAddress)}, {"When", When(when, zone)}},
 		NotMe: "Change your password now and sign out everywhere else. Then tell an administrator.",
 	}.message(to)
 }

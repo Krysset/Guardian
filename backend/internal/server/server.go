@@ -1,4 +1,5 @@
 // Package server wires Guardian together: it opens the database, loads the signing keys, builds the two
+
 // HTTP routers and runs them until the context is cancelled.
 package server
 
@@ -6,15 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"guardian/internal/account"
 	"guardian/internal/api"
 	"guardian/internal/auth"
 	"guardian/internal/config"
@@ -23,16 +25,18 @@ import (
 	"guardian/internal/mail"
 	"guardian/internal/oidc"
 	"guardian/internal/passkey"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 	"guardian/internal/theme"
 	"guardian/internal/web"
 )
 
-// Migrate connects to the database, applies pending migrations and returns. It backs "guardian migrate",
-// for deployments that run migrations as a separate job. Starting the server does the same thing first.
+// Migrate connects to the database, applies pending migrations, grants DB_MIGRATE_GRANT_TO its rights and
+// returns. It backs "guardian migrate", which the chart runs in an init container before each backend pod
+// starts (with DB_MIGRATE=startup, starting the server migrates too).
 func Migrate(ctx context.Context, cfg config.Config) error {
 	cfg.DB.Migrate = "startup" // this command is what applies them
-	conn, err := db.Open(ctx, cfg.DB)
+	conn, err := db.Open(ctx, cfg.DB.ForMaintenance())
 	if err != nil || cfg.DB.GrantTo == "" {
 		return err
 	}
@@ -74,11 +78,15 @@ func Run(ctx context.Context, cfg config.Config) error {
 	}
 	Configure(cfg, keys)
 	ApplyTheme(look, cfg)
+	if cfg.TrustedProxyHops > 0 && len(cfg.TrustedProxies) == 0 {
+		slog.WarnContext(ctx, "TRUSTED_PROXY_HOPS is set without TRUSTED_PROXY_CIDRS: X-Forwarded-For is believed from any "+
+			"peer, so anything that reaches Guardian directly can choose the address its rate limits count")
+	}
 	if m := cfg.Mail; m.Enabled() {
 		from := *m.From
 		from.Name = look.Title
 		mail.Configure(mail.SMTP{Host: m.Host, Port: m.Port, Username: m.Username, Password: m.Password,
-			Security: m.Security, From: from}, mail.Site{Name: look.Title, Host: issuerHost(cfg.IssuerURL), Colors: look.Email})
+			Security: m.Security, From: from})
 	} else {
 		slog.WarnContext(ctx, "email is off (no SMTP_HOST): sign-up has no email field and only administrators can reset passwords")
 	}
@@ -87,7 +95,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	}
 	httpx.RegisterDBMetrics(schedule.Lifetime)
 	db.StartMaintenance(ctx, cfg.SessionIdleTimeout)
-	web.StartSummaries(ctx)
+	account.StartSummaries(ctx)
 
 	// Two listeners: the public one goes through the ingress; the internal one (metrics and probes) is only exposed as a ClusterIP Service and protected by a NetworkPolicy.
 	public := newServer(cfg.PublicAddr, PublicRouter())
@@ -96,7 +104,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	errs := make(chan error, 2)
 	go func() { errs <- public.ListenAndServe() }()
 	go func() { errs <- internal.ListenAndServe() }()
-	slog.InfoContext(ctx, "Guardian ready", "version", Version, "public", public.Addr, "internal", internal.Addr, "issuer", httpx.Issuer)
+	slog.InfoContext(ctx, "Guardian ready", "version", Version, "public", public.Addr, "internal", internal.Addr, "issuer", httpx.Issuer())
 
 	var runErr error
 	select {
@@ -108,15 +116,15 @@ func Run(ctx context.Context, cfg config.Config) error {
 		}
 	}
 	// Kubernetes sends SIGTERM on rollouts. In this order:
-	//  1. readiness fails, and new requests keep being served for DrainDelay while load balancers and
+	//  1. readiness fails, and new requests keep being served for drainDelay while load balancers and
 	//     kube-proxy notice the pod is going (they take a few seconds);
 	//  2. the listeners stop taking connections, and requests in flight get up to 15 seconds to finish;
 	//  3. emails still queued get up to 10 seconds to go out (a reset link must not be lost).
 	// The chart's terminationGracePeriodSeconds (45) covers all three.
 	internalapi.Drain()
-	if runErr == nil && DrainDelay > 0 {
-		slog.InfoContext(ctx, "draining before shutdown", "delay", DrainDelay.String())
-		time.Sleep(DrainDelay)
+	if runErr == nil && drainDelay > 0 {
+		slog.InfoContext(ctx, "draining before shutdown", "delay", drainDelay.String())
+		time.Sleep(drainDelay)
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -128,7 +136,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	defer cancelMail()
 	// What handlers left running (a reset link being made) may still queue an email: first that, then the
 	// queue.
-	if err := web.WaitBackground(mailCtx); err != nil {
+	if err := account.WaitBackground(mailCtx); err != nil {
 		slog.WarnContext(ctx, "work after answers was still running at shutdown", "error", err)
 	}
 	if err := mail.Wait(mailCtx); err != nil {
@@ -138,9 +146,9 @@ func Run(ctx context.Context, cfg config.Config) error {
 	return runErr
 }
 
-// DrainDelay is how long Guardian keeps serving after SIGTERM, with readiness failing, before it stops
+// drainDelay is how long Guardian keeps serving after SIGTERM, with readiness failing, before it stops
 // taking connections.
-var DrainDelay = 5 * time.Second
+var drainDelay = 5 * time.Second
 
 // UseKeyring parses the configured keyring and makes it the encryption keyring. It refuses one that lacks
 // a key the stored values need: Guardian would fail to decrypt its signing keys or authenticator apps.
@@ -173,22 +181,15 @@ func ApplyTheme(look *theme.Theme, cfg config.Config) {
 	mail.SetSite(mail.Site{Name: look.Title, Host: issuerHost(cfg.IssuerURL), Colors: look.Email})
 }
 
-// Configure hands the validated configuration and the signing keys to the HTTP packages. It must be
-// called once before serving; tests that build the routers call it too.
+// Configure makes cfg the settings every package reads (package settings) and sets up what is built from
+// them: the WebAuthn relying party and the signing keys. Call it once at startup, before serving; the
+// configuration is already validated. The e2e tests call it too.
 func Configure(cfg config.Config, keys *auth.Keys) {
-	httpx.Configure(cfg)
-	web.Configure(cfg)
-	title := cfg.Theme.Title
-	if title == "" {
-		title = theme.DefaultTitle
-	}
-	if err := passkey.Configure(cfg.IssuerURL, cfg.AllowedOrigins, title); err != nil {
+	settings.Set(cfg)
+	if err := passkey.Configure(cfg.IssuerURL, cfg.AllowedOrigins, settings.Title()); err != nil {
 		slog.Error("security keys and passkeys are off", "error", err)
 	}
-	db.DeletionGrace = cfg.DeletionGrace
-	db.AuditRetention = cfg.AuditRetention
 	oidc.SetKeys(keys)
-	oidc.RefreshReuseGrace = cfg.RefreshReuseGrace
 }
 
 func newServer(addr string, h http.Handler) *http.Server {
@@ -226,7 +227,7 @@ func InternalRouter() http.Handler {
 
 // BootstrapAdmin gives the seeded admin account its first password (the schema script can't hash one).
 // It uses the given password, or generates one and logs it once. It does nothing once the admin has a password.
-// A given password must follow the same rule as every other (web.PasswordProblem), but only while it is
+// A given password must follow the same rule as every other (account.PasswordProblem), but only while it is
 // still to be used: once the admin has a password, ADMIN_INITIAL_PASSWORD is ignored.
 func BootstrapAdmin(password string) error {
 	// Usually the admin has a password already: then nothing is hashed (a hash costs 64 MiB at every start).
@@ -236,7 +237,7 @@ func BootstrapAdmin(password string) error {
 	}
 	generated := false
 	if password != "" {
-		if msg := web.PasswordProblem(password, "admin"); msg != "" {
+		if msg := account.PasswordProblem(password, "admin"); msg != "" {
 			return fmt.Errorf("ADMIN_INITIAL_PASSWORD cannot be the first admin's password: %s", msg)
 		}
 	}

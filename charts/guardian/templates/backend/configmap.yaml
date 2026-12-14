@@ -81,24 +81,12 @@ data:
   # The init container applies the schema as the migration role; the backend, as Guardian's own role, only
   # checks that it is there (and could not change it).
   DB_MIGRATE: "wait"
-  {{- if $bundled }}
-  DB_HOST: {{ include "guardian.postgresName" . | quote }}
-  DB_PORT: "5432"
   DB_USER: {{ .Values.database.user | quote }}
-  DB_NAME: {{ .Values.database.name | quote }}
-  DB_SSLMODE: {{ include "guardian.pgSSLMode" . | quote }}
-  {{- if include "guardian.dbCA" . }}
-  DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
-  {{- end }}
-  {{- else }}
-  DB_HOST: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
-  DB_PORT: {{ .Values.database.external.port | quote }}
-  DB_USER: {{ .Values.database.user | quote }}
-  DB_NAME: {{ .Values.database.name | quote }}
-  DB_SSLMODE: {{ .Values.database.external.sslMode | quote }}
-  {{- if include "guardian.dbCA" . }}
-  DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
-  {{- end }}
+  {{- include "guardian.dbConnection" . | trim | nindent 2 }}
+  {{- with .Values.database.timeouts }}
+  DB_STATEMENT_TIMEOUT: {{ .statement | quote }}
+  DB_LOCK_TIMEOUT: {{ .lock | quote }}
+  DB_IDLE_IN_TRANSACTION_TIMEOUT: {{ .idleInTransaction | quote }}
   {{- end }}
   {{- range $name, $value := .Values.config.extraEnv }}
   {{ $name }}: {{ $value | quote }}

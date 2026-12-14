@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"guardian/internal/account"
 	"guardian/internal/testutil"
-	"guardian/internal/web"
 )
 
 // Notifications that are not about security: each account chooses per kind between an email right away,
@@ -75,7 +75,7 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 
 	now := time.Now().UTC()
 	nineToday := time.Date(now.Year(), now.Month(), now.Day(), 9, 0, 0, 0, time.UTC)
-	web.SendDueSummaries(now.Add(-48 * time.Hour)) // before the request: nothing is due
+	account.SendDueSummaries(now.Add(-48 * time.Hour)) // before the request: nothing is due
 	if n := testutil.Count(t, `SELECT count(*) FROM notification_pending`); n != 1 {
 		t.Fatal("a summary went out before the request it holds")
 	}
@@ -84,14 +84,14 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 		slot = slot.Add(24 * time.Hour)
 	}
 	next := slot.Add(30 * time.Minute)
-	web.SendDueSummaries(next)
+	account.SendDueSummaries(next)
 	m, ok := mailbox.WaitFor("owner@hyrule.example", "Your daily summary: 1 thing")
 	if !ok || !strings.Contains(m.Text, "alice asks to join Group wiki-users") || !strings.Contains(m.Text, "/account/groups/"+wiki) ||
 		!strings.Contains(m.Text, "/account/notifications") {
 		t.Fatalf("the summary: %v %s", ok, m.Text)
 	}
 	before := len(mailbox.Messages())
-	web.SendDueSummaries(next.Add(time.Hour)) // the same day: nothing more
+	account.SendDueSummaries(next.Add(time.Hour)) // the same day: nothing more
 	if len(mailbox.Messages()) != before || testutil.Count(t, `SELECT count(*) FROM notification_pending`) != 0 {
 		t.Error("a summary went out twice, or kept its notifications")
 	}

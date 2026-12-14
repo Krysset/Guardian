@@ -23,7 +23,7 @@ func serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		ServerError(w, r, err)
+		serverError(w, r, err)
 		return
 	}
 	h := w.Header()

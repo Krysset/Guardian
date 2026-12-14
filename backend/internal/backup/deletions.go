@@ -54,8 +54,8 @@ type DeletionLog struct {
 	WrittenAt time.Time
 }
 
-// WriteDeletions writes the deletion log, signed with the keyring's primary key.
-func WriteDeletions(w io.Writer, ring *auth.Keyring, deletions []db.Deletion) error {
+// writeDeletions writes the deletion log, signed with the keyring's primary key.
+func writeDeletions(w io.Writer, ring *auth.Keyring, deletions []db.Deletion) error {
 	id := ring.Primary().ID
 	mac, _ := deletionsMAC(ring, id)
 	bw := bufio.NewWriter(w)
@@ -105,7 +105,7 @@ func (d *deletionsReader) header(text string) error {
 	d.line = 1
 	if d.ring != nil {
 		if d.mac, ok = deletionsMAC(d.ring, id); !ok {
-			return fmt.Errorf("%w: the deletion log is signed with keyring key %q, which this keyring lacks", ErrUnsigned, id)
+			return fmt.Errorf("%w: the deletion log is signed with keyring key %q, which this keyring lacks", errUnsigned, id)
 		}
 		d.mac.Write([]byte(strings.TrimSpace(text) + "\n"))
 	}
@@ -130,7 +130,7 @@ func (d *deletionsReader) next(text string) error {
 		}
 		want, err := hex.DecodeString(sig.HMAC)
 		if err != nil || !hmac.Equal(want, d.mac.Sum(nil)) {
-			return fmt.Errorf("%w: the deletion log's signature does not match its entries", ErrUnsigned)
+			return fmt.Errorf("%w: the deletion log's signature does not match its entries", errUnsigned)
 		}
 		return nil
 	}
@@ -147,7 +147,7 @@ func (d *deletionsReader) next(text string) error {
 
 func (d *deletionsReader) finish() (DeletionLog, error) {
 	if !d.done {
-		return DeletionLog{}, fmt.Errorf("%w: the deletion log has no signature line (it may be cut short)", ErrUnsigned)
+		return DeletionLog{}, fmt.Errorf("%w: the deletion log has no signature line (it may be cut short)", errUnsigned)
 	}
 	return DeletionLog{Entries: d.out, WrittenAt: d.written}, nil
 }
@@ -194,7 +194,7 @@ func SplitDeletions(r io.Reader, ring *auth.Keyring) (DeletionLog, io.Reader, er
 		}
 		if err == io.EOF {
 			if !d.done {
-				return DeletionLog{}, nil, fmt.Errorf("%w: the deletion log has no signature line (it may be cut short)", ErrUnsigned)
+				return DeletionLog{}, nil, fmt.Errorf("%w: the deletion log has no signature line (it may be cut short)", errUnsigned)
 			}
 			break
 		}
@@ -212,8 +212,8 @@ func SplitDeletions(r io.Reader, ring *auth.Keyring) (DeletionLog, io.Reader, er
 	return out, br, nil
 }
 
-// ErrNoAdminLeft means applying a deletion log would leave Guardian without an administrator.
-var ErrNoAdminLeft = errors.New("applying the deletion log would erase every administrator, so nobody could manage Guardian; " +
+// errNoAdminLeft means applying a deletion log would leave Guardian without an administrator.
+var errNoAdminLeft = errors.New("applying the deletion log would erase every administrator, so nobody could manage Guardian; " +
 	"the log is wrong for this backup, or restore without --apply-deletions and erase the accounts by hand")
 
 // applyDeletions erases, inside tx, the accounts of the deletion log that the restored data still holds,
@@ -248,7 +248,7 @@ func applyDeletions(ctx context.Context, tx *sql.Tx, deletions []db.Deletion) ([
 			return erased, err
 		}
 		if admins == 0 {
-			return erased, ErrNoAdminLeft
+			return erased, errNoAdminLeft
 		}
 	}
 	return erased, nil
@@ -270,5 +270,5 @@ func ExportDeletions(ctx context.Context, conn *sql.DB, ring *auth.Keyring, w io
 	if err != nil {
 		return 0, err
 	}
-	return len(deletions), WriteDeletions(w, ring, deletions)
+	return len(deletions), writeDeletions(w, ring, deletions)
 }

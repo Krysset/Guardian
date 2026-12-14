@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 )
 
@@ -28,8 +29,8 @@ var (
 		Buckets: []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5},
 	}, []string{"listener", "route", "method"})
 
-	// RateLimited counts requests rejected by a rate limiter, by endpoint.
-	RateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
+	// rateLimited counts requests rejected by a rate limiter, by endpoint.
+	rateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "guardian", Name: "rate_limited_total", Help: "Requests rejected by the rate limiter.",
 	}, []string{"endpoint"}) // login, register, reauth, mfa, mail, forgot, honeypot
 
@@ -50,7 +51,7 @@ func init() {
 // CountRefused records a request a rate limiter (or the honeypot) refused: in the metric, and in an hourly
 // counter in the database, so the admin area's overview can show the last 24 hours across all replicas.
 func CountRefused(endpoint string) {
-	RateLimited.WithLabelValues(endpoint).Inc()
+	rateLimited.WithLabelValues(endpoint).Inc()
 	if _, err := db.RateLimitHit(db.RefusedKeyPrefix+endpoint, time.Hour); err != nil {
 		slog.Warn("failed to count a refused request", "error", err)
 	}
@@ -64,6 +65,10 @@ func RegisterDBMetrics(keyLifetime time.Duration) {
 	prometheus.MustRegister(collectors.NewDBStatsCollector(db.GetDatabaseConnection(), "guardian"))
 	prometheus.MustRegister(backupCollector{})
 	prometheus.MustRegister(&stateCollector{keyLifetime: keyLifetime})
+	prometheus.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Namespace: "guardian", Name: "audit_write_failures_total",
+		Help: "Audit entries written on their own that could not be written (changes to rights fail as a whole instead).",
+	}, func() float64 { return float64(db.AuditFailures()) }))
 }
 
 // sameOnEveryReplica ends the help of every gauge read from the database: each replica reports the same
@@ -123,7 +128,7 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	c.mu.Lock()
 	if time.Since(c.at) >= StateMetricsMaxAge {
-		c.counts, c.err = db.CountForMetrics(SessionIdleTimeout)
+		c.counts, c.err = db.CountForMetrics(settings.Get().SessionIdleTimeout)
 		c.at = time.Now()
 		if c.err != nil {
 			slog.Warn("failed to read the counts for /metrics", "error", c.err)

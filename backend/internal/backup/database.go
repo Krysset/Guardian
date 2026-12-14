@@ -51,22 +51,22 @@ var notBackedUp = []string{"session", "authorization_code", "refresh_token", "se
 
 var schemaTables = []string{"schema_revision", "goose_db_version"}
 
-// Snapshot is one consistent view of the database, from which a backup is taken.
-type Snapshot struct {
+// snapshot is one consistent view of the database, from which a backup is taken.
+type snapshot struct {
 	tx        *sql.Tx
 	withAudit bool
 	// Counts are the rows each table contributes, from the same snapshot.
 	Counts []TableCount
 }
 
-// OpenSnapshot starts a read-only, repeatable-read transaction and counts the rows to back up. Close it
+// openSnapshot starts a read-only, repeatable-read transaction and counts the rows to back up. Close it
 // when done.
-func OpenSnapshot(ctx context.Context, db *sql.DB, withAudit bool) (*Snapshot, error) {
+func openSnapshot(ctx context.Context, db *sql.DB, withAudit bool) (*snapshot, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{tx: tx, withAudit: withAudit}
+	s := &snapshot{tx: tx, withAudit: withAudit}
 	for _, t := range s.tables() {
 		var n int64
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+t.name).Scan(&n); err != nil {
@@ -79,7 +79,7 @@ func OpenSnapshot(ctx context.Context, db *sql.DB, withAudit bool) (*Snapshot, e
 }
 
 // keyIDs returns the ids of the keyring keys the snapshot's encrypted values use.
-func (s *Snapshot) keyIDs(ctx context.Context) ([]string, error) {
+func (s *snapshot) keyIDs(ctx context.Context) ([]string, error) {
 	rows, err := s.tx.QueryContext(ctx, `SELECT DISTINCT split_part(v, ':', 2) FROM (
 		SELECT private_key_encrypted AS v FROM signing_key WHERE private_key_encrypted IS NOT NULL
 		UNION ALL SELECT secret FROM account_mfa WHERE type = 'totp') x ORDER BY 1`)
@@ -98,7 +98,7 @@ func (s *Snapshot) keyIDs(ctx context.Context) ([]string, error) {
 	return ids, rows.Err()
 }
 
-func (s *Snapshot) tables() []table {
+func (s *snapshot) tables() []table {
 	if s.withAudit {
 		return tables
 	}
@@ -106,7 +106,7 @@ func (s *Snapshot) tables() []table {
 }
 
 // Close ends the snapshot.
-func (s *Snapshot) Close() { s.tx.Rollback() }
+func (s *snapshot) Close() { s.tx.Rollback() }
 
 // line is one row in the payload.
 type line struct {
@@ -115,7 +115,7 @@ type line struct {
 }
 
 // Dump writes every row of the snapshot, gzip-compressed, to w, and last the signature of mac over them.
-func (s *Snapshot) Dump(ctx context.Context, w io.Writer, mac hash.Hash) error {
+func (s *snapshot) Dump(ctx context.Context, w io.Writer, mac hash.Hash) error {
 	gz := gzip.NewWriter(w)
 	enc := json.NewEncoder(io.MultiWriter(gz, mac))
 	for _, t := range s.tables() {
@@ -147,13 +147,13 @@ func dumpTable(ctx context.Context, tx *sql.Tx, enc *json.Encoder, t table) erro
 	return rows.Err()
 }
 
-// ErrNotFresh means the target database already holds data that a restore would destroy.
-var ErrNotFresh = errors.New("the database is in use: a restore only goes into a new installation " +
+// errNotFresh means the target database already holds data that a restore would destroy.
+var errNotFresh = errors.New("the database is in use: a restore only goes into a new installation " +
 	"(no apps, no groups of its own, no account but the built-in admin, and nobody ever signed in)")
 
-// CheckFresh refuses a database that holds anything a restore would destroy. A new installation qualifies:
+// checkFresh refuses a database that holds anything a restore would destroy. A new installation qualifies:
 // the seed data, and the built-in admin with its first password, as long as nobody has signed in yet.
-func CheckFresh(ctx context.Context, db *sql.DB) error {
+func checkFresh(ctx context.Context, db *sql.DB) error {
 	var apps, groups, accounts, signedIn, sessions int64
 	err := db.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM app),
@@ -166,7 +166,7 @@ func CheckFresh(ctx context.Context, db *sql.DB) error {
 	}
 	if apps > 0 || groups > 0 || accounts > 1 || signedIn > 0 || sessions > 0 {
 		return fmt.Errorf("%w; found %d apps, %d groups, %d accounts (%d have signed in) and %d sessions",
-			ErrNotFresh, apps, groups, accounts, signedIn, sessions)
+			errNotFresh, apps, groups, accounts, signedIn, sessions)
 	}
 	return nil
 }
@@ -188,7 +188,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest,
 
 	gz, err := gzip.NewReader(payload)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the payload is not compressed data: %v", ErrDamaged, err)
+		return nil, fmt.Errorf("%w: the payload is not compressed data: %v", errDamaged, err)
 	}
 	ins := &inserter{ctx: ctx, tx: tx, counts: map[string]int64{}}
 	rows, err := newRowReader(gz, m, ring)
@@ -207,7 +207,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest,
 		}
 	}
 	if err := gz.Close(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDamaged, err)
+		return nil, fmt.Errorf("%w: %v", errDamaged, err)
 	}
 	if err := ins.flush(); err != nil {
 		return nil, err
@@ -224,7 +224,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, payload io.Reader, m Manifest,
 			continue
 		}
 		if got != want {
-			return nil, fmt.Errorf("%w: %s has %d rows, the manifest says %d", ErrDamaged, t.name, got, want)
+			return nil, fmt.Errorf("%w: %s has %d rows, the manifest says %d", errDamaged, t.name, got, want)
 		}
 		out = append(out, TableCount{t.name, got})
 	}
@@ -253,10 +253,10 @@ func (in *inserter) add(l line) error {
 		}
 	}
 	if idx < 0 {
-		return fmt.Errorf("%w: unknown table %q", ErrDamaged, l.Table)
+		return fmt.Errorf("%w: unknown table %q", errDamaged, l.Table)
 	}
 	if idx < in.reached {
-		return fmt.Errorf("%w: rows of %s come after rows of %s", ErrDamaged, l.Table, tables[in.reached].name)
+		return fmt.Errorf("%w: rows of %s come after rows of %s", errDamaged, l.Table, tables[in.reached].name)
 	}
 	in.reached = idx
 	if l.Table != in.table {
@@ -270,7 +270,7 @@ func (in *inserter) add(l line) error {
 		// A group may name an owner group that comes later; set owners after every group is in.
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(row, &fields); err != nil {
-			return fmt.Errorf("%w: unreadable group: %v", ErrDamaged, err)
+			return fmt.Errorf("%w: unreadable group: %v", errDamaged, err)
 		}
 		if owner := fields["owner_group_id"]; len(owner) > 0 && string(owner) != "null" {
 			if in.owners == nil {

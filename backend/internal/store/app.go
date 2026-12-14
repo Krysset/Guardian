@@ -37,14 +37,14 @@ func scanApp(s scanner) (App, error) {
 	return a, err
 }
 
-// AddApp creates an app, its first secret (if secretHash != ""), its allowed scopes and its linked groups.
-// An empty a.AccessRule means "groups": nobody may sign in until a group is linked or the rule is changed.
 // SingleAppGroup is a group AddApp makes for the new app, bound to it.
 type SingleAppGroup struct{ Key, DisplayName, Description string }
 
-// AddApp creates an app, with its secret's hash ("" for none) and the given single-app groups, bound to it
-// and linked, all or nothing.
-func AddApp(a App, scopes []string, secretHash string, groups ...SingleAppGroup) (App, error) {
+// AddApp creates an app, its first secret (secretHash, "" for none), its allowed scopes, its linked groups
+// and the given single-app groups, bound to it and linked, with events in the same transaction: all or
+// nothing. An empty a.AccessRule means "groups": nobody may sign in until a group is linked or the rule is
+// changed.
+func AddApp(a App, scopes []string, secretHash string, groups []SingleAppGroup, events ...AuditEvent) (App, error) {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return App{}, err
@@ -99,6 +99,9 @@ func AddApp(a App, scopes []string, secretHash string, groups ...SingleAppGroup)
 			return App{}, fmt.Errorf("group %q: %w", g.Key, err)
 		}
 	}
+	if err := writeEvents(tx, appEvents(events, id)); err != nil {
+		return App{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return App{}, err
 	}
@@ -106,7 +109,7 @@ func AddApp(a App, scopes []string, secretHash string, groups ...SingleAppGroup)
 }
 
 // RemoveApp deletes an app. Groups bound to it stay, bound to no app, with the time the app was deleted.
-func RemoveApp(id string) error {
+func RemoveApp(id string, events ...AuditEvent) error {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return err
@@ -119,6 +122,9 @@ func RemoveApp(id string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM app WHERE id = $1`, id); err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()

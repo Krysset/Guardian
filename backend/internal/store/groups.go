@@ -134,7 +134,7 @@ func GetGroup(id string) (Group, error) {
 // CreateGroup makes a new, empty group. The key can never be changed afterwards, because apps match on it.
 // ownerGroupID may be "". With boundAppID the group is a single-app group: bound to that app for good
 // and linked to it.
-func CreateGroup(key, displayName, description, ownerGroupID, boundAppID string) (string, error) {
+func CreateGroup(key, displayName, description, ownerGroupID, boundAppID string, events ...AuditEvent) (string, error) {
 	if ownerGroupID != "" {
 		if owner, err := GetGroup(ownerGroupID); err != nil {
 			return "", ErrInvalidOwner
@@ -160,13 +160,16 @@ func CreateGroup(key, displayName, description, ownerGroupID, boundAppID string)
 			return "", err
 		}
 	}
+	if err := writeEvents(tx, events, "group", id); err != nil {
+		return "", err
+	}
 	return id, tx.Commit()
 }
 
 // CopyGroup makes a new group from another one: the given key, names and owner group, and the source's
 // current members with their expiry dates (memberships that have already expired are left behind). The copy
 // is linked to no app and bound to none; from then on the two groups are unrelated. by is who copied.
-func CopyGroup(sourceID, key, displayName, description, ownerGroupID, by string) (id string, members int, err error) {
+func CopyGroup(sourceID, key, displayName, description, ownerGroupID, by string, events ...AuditEvent) (id string, members int, err error) {
 	if _, err := GetGroup(sourceID); err != nil {
 		return "", 0, err
 	}
@@ -196,13 +199,16 @@ func CopyGroup(sourceID, key, displayName, description, ownerGroupID, by string)
 		return "", 0, err
 	}
 	n, _ := res.RowsAffected()
+	if err := writeEvents(tx, events, "group", id, "members", n); err != nil {
+		return "", 0, err
+	}
 	return id, int(n), tx.Commit()
 }
 
 // BindGroup makes an existing group a single-app group: bound to the app for good, and linked to it. It is
 // refused for built-in groups, for groups that are already bound (a binding never moves) and for groups
 // linked to any other app.
-func BindGroup(groupID, appID string) error {
+func BindGroup(groupID, appID string, events ...AuditEvent) error {
 	if !IsUUID(groupID) {
 		return ErrGroupNotFound
 	}
@@ -212,6 +218,9 @@ func BindGroup(groupID, appID string) error {
 	}
 	defer tx.Rollback()
 	if err := bindGroup(tx, groupID, appID); err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -276,7 +285,7 @@ var ErrHiddenRequestable = errors.New("a hidden group cannot be open to requests
 var ErrOwnerJoinsByDefault = errors.New("a group that new accounts join cannot own groups or apps")
 
 // UpdateGroup changes a group's display name, description or owner. Built-in groups cannot be changed.
-func UpdateGroup(id string, u GroupUpdate) error {
+func UpdateGroup(id string, u GroupUpdate, events ...AuditEvent) error {
 	g, err := GetGroup(id)
 	if err != nil {
 		return err
@@ -313,7 +322,12 @@ func UpdateGroup(id string, u GroupUpdate) error {
 	if hidden && requestable {
 		return ErrHiddenRequestable
 	}
-	_, err = GetDatabaseConnection().Exec(
+	tx, err := GetDatabaseConnection().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(
 		`UPDATE user_group SET
 			display_name    = COALESCE($2, display_name),
 			description     = COALESCE($3, description),
@@ -325,10 +339,16 @@ func UpdateGroup(id string, u GroupUpdate) error {
 		id, u.DisplayName, u.Description, u.OwnerGroupID != nil, deref(u.OwnerGroupID), u.Hidden, u.Requestable, u.JoinByDefault)
 	if err == nil && u.Requestable != nil && !*u.Requestable {
 		// Closing a group to requests withdraws the open ones.
-		_, err = GetDatabaseConnection().Exec(`UPDATE group_request SET decision = 'withdrawn', decided_at = now()
+		_, err = tx.Exec(`UPDATE group_request SET decision = 'withdrawn', decided_at = now()
 			WHERE group_id = $1 AND decision IS NULL`, id)
 	}
-	return err
+	if err == nil {
+		err = writeEvents(tx, events)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func deref(s *string) string {
@@ -339,12 +359,17 @@ func deref(s *string) string {
 }
 
 // DeleteGroup removes a group, its memberships and its app links. Built-in groups cannot be deleted.
-func DeleteGroup(id string) error {
+func DeleteGroup(id string, events ...AuditEvent) error {
 	if !IsUUID(id) {
 		return ErrGroupNotFound
 	}
+	tx, err := GetDatabaseConnection().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var isSystem bool
-	err := GetDatabaseConnection().QueryRow(
+	err = tx.QueryRow(
 		`DELETE FROM user_group WHERE id = $1 AND NOT is_system RETURNING is_system`, id).Scan(&isSystem)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, getErr := GetGroup(id); getErr != nil {
@@ -352,7 +377,13 @@ func DeleteGroup(id string) error {
 		}
 		return ErrSystemGroup
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func ListGroupMembers(groupID string) ([]GroupMember, error) {
@@ -403,7 +434,7 @@ func otherPermanentAdmins(tx *sql.Tx, adminGroupID, accountID string) (int, erro
 
 // AddGroupMember adds an account to a group, or changes the expiry of an existing membership.
 // expiresAt nil means the membership does not expire.
-func AddGroupMember(groupID, accountID, addedBy string, expiresAt *time.Time) error {
+func AddGroupMember(groupID, accountID, addedBy string, expiresAt *time.Time, events ...AuditEvent) error {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return err
@@ -430,11 +461,14 @@ func AddGroupMember(groupID, accountID, addedBy string, expiresAt *time.Time) er
 	if err != nil {
 		return err
 	}
+	if err := writeEvents(tx, events); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // RemoveGroupMember takes an account out of a group. It refuses to remove the last administrator.
-func RemoveGroupMember(groupID, accountID string) error {
+func RemoveGroupMember(groupID, accountID string, events ...AuditEvent) error {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return err
@@ -452,6 +486,9 @@ func RemoveGroupMember(groupID, accountID string) error {
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM group_member WHERE group_id = $1 AND account_id = $2`, groupID, accountID); err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -505,7 +542,7 @@ func OwnsGroup(accountID, groupID string) (ownerKey string, ok bool, err error) 
 // and the complete set of groups linked to it) and, when not nil, its machine API access and whether the
 // machine API gives its members' details. The schema refuses machine API access for an app without a
 // secret. Machine tokens already issued stop working at once: the machine API checks on every request.
-func SetAppAccess(appID, accessRule string, groupIDs []string, machineAPI, memberDetails *bool) error {
+func SetAppAccess(appID, accessRule string, groupIDs []string, machineAPI, memberDetails *bool, events ...AuditEvent) error {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return err
@@ -520,6 +557,9 @@ func SetAppAccess(appID, accessRule string, groupIDs []string, machineAPI, membe
 		return sql.ErrNoRows
 	}
 	if err := linkAppGroups(tx, appID, groupIDs); err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -71,8 +71,14 @@ func (ch change) confirmed(cfg config.Config) error {
 
 // audit records what the command did, with how (the command line) and why (--reason).
 func (ch change) audit(event string, meta map[string]any) {
+	e := ch.event(event, meta)
+	db.Audit(e.Event, "", "", "", e.Meta)
+}
+
+// event is the audit entry for a change the store writes in its own transaction.
+func (ch change) event(event string, meta map[string]any) db.AuditEvent {
 	meta["via"], meta["reason"] = "cli", ch.reason
-	db.Audit(event, "", "", "", meta)
+	return db.Event(event, "", "", "", meta)
 }
 
 // newFlags is a flag set that reports nothing itself: parse errors go through cli.usage.
@@ -82,11 +88,12 @@ func newFlags(name string) *flag.FlagSet {
 	return fs
 }
 
-// connect opens the database (waiting up to 30 s) and sets the keyring from the configuration.
+// connect opens the database (waiting up to 30 s), with the limits for maintenance rather than requests
+// (a backup holds its transaction open while it writes), and sets the keyring from the configuration.
 func connect(cfg config.Config) (*sql.DB, *auth.Keyring, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := db.Open(ctx, cfg.DB)
+	conn, err := db.Open(ctx, cfg.DB.ForMaintenance())
 	if err != nil {
 		return nil, nil, err
 	}

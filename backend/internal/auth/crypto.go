@@ -10,6 +10,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -155,8 +156,8 @@ func gcm(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// ErrUnknownKey means a value was encrypted with a key the keyring does not have.
-var ErrUnknownKey = errors.New("the value is encrypted with a key that is not in the keyring")
+// errUnknownKey means a value was encrypted with a key the keyring does not have.
+var errUnknownKey = errors.New("the value is encrypted with a key that is not in the keyring")
 
 // Encrypt encrypts with the primary key. aad names where the value is stored (see AAD).
 func Encrypt(plain []byte, aad string) (string, error) {
@@ -181,8 +182,8 @@ func encryptWith(id string, key, plain []byte, aad string) (string, error) {
 	return "v1:" + id + ":" + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(aad))), nil
 }
 
-// KeyIDOf returns the id of the key a value is encrypted with, or "" if it is not a keyring value.
-func KeyIDOf(value string) string {
+// keyIDOf returns the id of the key a value is encrypted with, or "" if it is not a keyring value.
+func keyIDOf(value string) string {
 	parts := strings.SplitN(value, ":", 3)
 	if len(parts) != 3 || parts[0] != "v1" {
 		return ""
@@ -207,7 +208,7 @@ func (r *Keyring) decrypt(value, aad string) ([]byte, error) {
 	}
 	k, ok := r.get(parts[1])
 	if !ok {
-		return nil, fmt.Errorf("%w (key id %s)", ErrUnknownKey, parts[1])
+		return nil, fmt.Errorf("%w (key id %s)", errUnknownKey, parts[1])
 	}
 	return decryptWith(k.key, parts[2], aad)
 }
@@ -261,7 +262,7 @@ func Open(kind, sealed string) ([]byte, error) {
 	}
 	key, ok := r.DeriveKey(parts[1], sealPurpose)
 	if !ok {
-		return nil, fmt.Errorf("%w (key id %s)", ErrUnknownKey, parts[1])
+		return nil, fmt.Errorf("%w (key id %s)", errUnknownKey, parts[1])
 	}
 	return decryptWith(key[:32], parts[2], "sealed:"+kind)
 }
@@ -279,4 +280,19 @@ func KeyedHash(purpose, value string) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(purpose + "\x00" + value))
 	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// SealJSON carries a value through the browser, as JSON encrypted and bound to its kind (Seal).
+func SealJSON(kind string, v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return Seal(kind, b)
+}
+
+// OpenJSON reads into v a value SealJSON sealed for kind; false if it is not one, or was tampered with.
+func OpenJSON(kind, sealed string, v any) bool {
+	b, err := Open(kind, sealed)
+	return err == nil && json.Unmarshal(b, v) == nil
 }

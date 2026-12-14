@@ -21,6 +21,7 @@ import (
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/passkey"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 )
 
@@ -91,8 +92,8 @@ func init() {
 // IP address together: by default 5 in 15 minutes block that address for that account, and nobody else. A
 // separate limit counts every failure from one address, whatever the account. Accounts are never locked,
 // so nobody can lock someone else out by guessing their password. The limits are settings
-// (config.LoginLimits), set by Configure.
-var loginLimits = config.DefaultLoginLimits
+// (config.LoginLimits).
+func loginLimits() config.LoginLimits { return settings.Get().LoginLimits }
 
 var wrongLogin = fault.WrongLogin.Message
 
@@ -188,7 +189,7 @@ func renderLogin(w http.ResponseWriter, r *http.Request, page Page, status int) 
 	page.Title, page.CSRF = "Sign in", httpx.CSRFToken(w, r)
 	page.AppName = appSigningIn(page.ReturnTo)
 	if page.PoW == nil && loginNeedsPoW(r) {
-		if p, err := NewPoW(); err != nil {
+		if p, err := newPoW(); err != nil {
 			slog.ErrorContext(r.Context(), "failed to make a proof-of-work puzzle", "error", err)
 		} else {
 			page.PoW = &p
@@ -223,7 +224,7 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	ipKey := "login:ip:" + httpx.LimitAddress(ip)
 	// Counted before it is checked, so attempts sent together cannot all slip under the limit; a passkey
 	// that works gives it back.
-	if n, _ := db.RateLimitHit(ipKey, loginLimits.Window); n > loginLimits.PerIP {
+	if n, _ := db.RateLimitHit(ipKey, loginLimits().Window); n > loginLimits().PerIP {
 		httpx.CountRefused("login")
 		showError(http.StatusTooManyRequests, fault.TooManyFailures.Message)
 		return
@@ -250,7 +251,7 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 		showError(http.StatusUnauthorized, fault.PasskeyUnknown.Message)
 		return
 	}
-	db.RateLimitRefund(ipKey, loginLimits.Window)
+	db.RateLimitRefund(ipKey, loginLimits().Window)
 	finishSignIn(w, r, acct, "passkey", map[string]any{"method": "passkey", "key_name": name}, returnTo, "hwk", "user")
 }
 
@@ -270,7 +271,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		page := Page{Error: msg, ReturnTo: returnTo, Login: login}
 		if powNeeded {
-			if p, err := NewPoW(); err == nil {
+			if p, err := newPoW(); err == nil {
 				page.PoW = &p
 			}
 		}
@@ -309,18 +310,18 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	// Right passwords are limited too, per account: one self-made account signing in over and over would
 	// otherwise keep the password checks busy for everyone.
 	successKey := "login-ok:account:" + acct.ID
-	counts, cerr := db.CountLoginAttempt(ipKey, userKey, successKey, accountKey, loginLimits.PerIP, loginLimits.Window)
+	counts, cerr := db.CountLoginAttempt(ipKey, userKey, successKey, accountKey, loginLimits().PerIP, loginLimits().Window)
 	if cerr != nil {
 		slog.ErrorContext(r.Context(), "failed to count a sign-in attempt", "error", cerr)
 	}
 	ipN := counts.IP
-	if ipN > loginLimits.PerIP || counts.User > loginLimits.PerAccountAndIP {
+	if ipN > loginLimits().PerIP || counts.User > loginLimits().PerAccountAndIP {
 		refuse()
 		return
 	}
 	if err == nil {
 		if counts.Successes >= signInsPerAccount {
-			db.RateLimitRefund(ipKey, loginLimits.Window, userKey)
+			db.RateLimitRefund(ipKey, loginLimits().Window, userKey)
 			httpx.CountRefused("login")
 			showError(http.StatusTooManyRequests, fault.TooManyForAccount.Message)
 			return
@@ -328,7 +329,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	// After a few failures from this address, or many against this account from anywhere, every attempt
 	// must answer a puzzle first. The account is never locked: guessing just gets slow.
-	if ipN-1 >= PoWAfterFailures || counts.AccountFails >= PoWAfterAccountFailures {
+	if ipN-1 >= powAfterFailures || counts.AccountFails >= powAfterAccountFailures {
 		powNeeded = true
 		if r.PostFormValue("pow") == "" {
 			// The form was shown without a puzzle: show it again, with one.
@@ -343,7 +344,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if auth.Busy() {
-		db.RateLimitRefund(ipKey, loginLimits.Window, userKey)
+		db.RateLimitRefund(ipKey, loginLimits().Window, userKey)
 		httpx.CountRefused("busy")
 		showError(http.StatusServiceUnavailable, fault.Busy.Message)
 		return
@@ -362,7 +363,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		auth.DummyVerify(password)
 	}
 	if !valid {
-		db.RateLimitHit(accountKey, loginLimits.Window)
+		db.RateLimitHit(accountKey, loginLimits().Window)
 		loginFailures.WithLabelValues("password", reason).Inc()
 		// What was typed is recorded only when it names an account: an unknown name is sometimes a password
 		// typed into the wrong field.
@@ -376,7 +377,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The right password: the account's owner, so the guessing stops counting against it.
-	db.LoginSucceeded(ipKey, userKey, successKey, accountKey, loginLimits.Window)
+	db.LoginSucceeded(ipKey, userKey, successKey, accountKey, loginLimits().Window)
 	if acct.Status == "pending" {
 		// The right password, but the sign-up waits for its email confirmation.
 		loginFailures.WithLabelValues("password", "email_unconfirmed").Inc()
@@ -389,7 +390,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	next, reason, err := mfaAfterPassword(acct.ID)
 	if err != nil {
-		ServerError(w, r, err)
+		serverError(w, r, err)
 		return
 	}
 	if next != "" {

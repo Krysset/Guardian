@@ -7,8 +7,6 @@
 package mail
 
 import (
-	"guardian/internal/theme"
-
 	"context"
 	"log/slog"
 	"regexp"
@@ -20,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"guardian/internal/theme"
 	"guardian/internal/trace"
 )
 
@@ -81,12 +80,11 @@ type Site struct {
 }
 
 // Configure sets the sender and starts the background queue. A nil sender turns email off: Enabled reports
-// false and Enqueue drops messages.
-func Configure(s Sender, info Site) {
+// false and Enqueue drops messages. What the emails look like is SetSite's.
+func Configure(s Sender) {
 	mu.Lock()
 	defer mu.Unlock()
 	sender = s
-	setSite(info)
 	if s != nil && queue == nil {
 		queue = make(chan queued, queueSize)
 		for i := 0; i < workers; i++ {

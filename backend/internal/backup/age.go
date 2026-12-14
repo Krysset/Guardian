@@ -10,9 +10,9 @@ import (
 	"filippo.io/age"
 )
 
-// Encrypt returns a writer that encrypts everything written to it for the given age public keys (one per
+// encrypt returns a writer that encrypts everything written to it for the given age public keys (one per
 // line, as in an age recipients file) and writes the result to dst. Close it to finish the file.
-func Encrypt(dst io.Writer, recipients string) (io.WriteCloser, error) {
+func encrypt(dst io.Writer, recipients string) (io.WriteCloser, error) {
 	rs, err := age.ParseRecipients(strings.NewReader(recipients))
 	if err != nil {
 		return nil, fmt.Errorf("reading the backup public key: %w", err)
@@ -23,9 +23,9 @@ func Encrypt(dst io.Writer, recipients string) (io.WriteCloser, error) {
 	return age.Encrypt(dst, rs...)
 }
 
-// Decrypt returns a reader of the plaintext of an encrypted backup, using the age private keys (an age
+// decrypt returns a reader of the plaintext of an encrypted backup, using the age private keys (an age
 // identity file).
-func Decrypt(src io.Reader, identities io.Reader) (io.Reader, error) {
+func decrypt(src io.Reader, identities io.Reader) (io.Reader, error) {
 	ids, err := age.ParseIdentities(identities)
 	if err != nil {
 		return nil, fmt.Errorf("reading the backup private key: %w", err)

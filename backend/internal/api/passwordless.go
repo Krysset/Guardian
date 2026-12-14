@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"time"
 
+	"guardian/internal/account"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
 	"guardian/internal/passkey"
 	db "guardian/internal/store"
-	"guardian/internal/web"
 )
 
 // Removing the password (U22). The account signs in with a passkey first, the way it will from now on:
@@ -48,7 +48,7 @@ func finishPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 	}
 	id := httpx.AccountID(r)
 	// Attempts count against the same limit as confirming it's you.
-	if err := web.CountReauthAttempt(id); errors.Is(err, web.ErrTooManyAttempts) {
+	if err := account.CountReauthAttempt(id); errors.Is(err, account.ErrTooManyAttempts) {
 		httpx.Fail(w, r, fault.TooManyAttempts)
 		return
 	} else if err != nil {
@@ -78,7 +78,7 @@ func finishPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	web.ReauthSucceeded(id)
+	account.ReauthSucceeded(id)
 	db.Audit("password.removed", id, "", httpx.ClientIP(r), nil)
 	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
 		mail.Enqueue(r.Context(), mail.PasswordRemoved(acct.Email, time.Now(), acct.Zoneinfo))

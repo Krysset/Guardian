@@ -83,7 +83,8 @@ func TestMain(m *testing.M) {
 		web.PoWMax = 200             // a quick puzzle: the tests solve hundreds
 		httpx.StateMetricsMaxAge = 0 // every scrape reads the database
 		oidc.CORSCacheFor = 0        // every request reads the apps' origins
-		mail.Configure(mailbox, mail.Site{Name: "Test Guardian", Host: "guardian.test"})
+		mail.Configure(mailbox)
+		mail.SetSite(mail.Site{Name: "Test Guardian", Host: "guardian.test"})
 		pubSrv = httptest.NewServer(server.PublicRouter())
 		intSrv = httptest.NewServer(server.InternalRouter())
 	}

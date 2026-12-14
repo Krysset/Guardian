@@ -1,8 +1,6 @@
 package oidc
 
 import (
-	"guardian/internal/logout"
-
 	"net/http"
 	"net/url"
 
@@ -11,6 +9,7 @@ import (
 	"guardian/internal/auth"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
+	"guardian/internal/logout"
 	db "guardian/internal/store"
 	"guardian/internal/web"
 )
@@ -30,7 +29,7 @@ func parseIDTokenHint(hint string) (jwt.MapClaims, bool) {
 		return nil, false // reject access tokens / logout tokens used as hints
 	}
 	claims, ok := tok.Claims.(jwt.MapClaims)
-	if !ok || claims["iss"] != httpx.Issuer {
+	if !ok || claims["iss"] != httpx.Issuer() {
 		return nil, false
 	}
 	return claims, true

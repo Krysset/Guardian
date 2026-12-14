@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"guardian/internal/auth"
+	"guardian/internal/config"
 	db "guardian/internal/store"
 	"guardian/internal/testutil"
 )
@@ -631,7 +632,7 @@ func TestAppRegistrationDefaults(t *testing.T) {
 	}
 	dup := db.App{Name: "billing", PrettyName: "x", ClientType: "public",
 		RedirectURIs: []string{"https://x.test/cb"}, PostLogoutRedirectURIs: []string{}}
-	if _, err := db.AddApp(dup, nil, ""); !db.IsUniqueViolation(err) {
+	if _, err := db.AddApp(dup, nil, "", nil); !db.IsUniqueViolation(err) {
 		t.Errorf("duplicate app name: %v", err)
 	}
 
@@ -1242,8 +1243,7 @@ func TestDeletedAccountsAreErasedAfterTheGracePeriod(t *testing.T) {
 // Covers: A27, A22
 func TestAuditEntriesAndOrphanedSingleAppGroupsGoAfterRetention(t *testing.T) {
 	testutil.Reset(t)
-	defer func(d time.Duration) { db.AuditRetention = d }(db.AuditRetention)
-	db.AuditRetention = 30 * 24 * time.Hour
+	testutil.Settings(t, func(c *config.Config) { c.AuditRetention = 30 * 24 * time.Hour })
 	testutil.Exec(t, `INSERT INTO audit_log (event_type, occurred_at) SELECT 'login.failure', now() - interval '31 days' FROM generate_series(1, 5001)`)
 	testutil.Exec(t, `INSERT INTO audit_log (event_type, occurred_at) VALUES ('login.failure', now() - interval '29 days'), ('login.success', now())`)
 	testutil.Exec(t, `INSERT INTO deletion_log (account_id, erased_at) VALUES (gen_random_uuid(), now() - interval '400 days')`)

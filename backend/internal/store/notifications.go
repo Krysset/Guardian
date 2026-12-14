@@ -15,8 +15,8 @@ const (
 	DeliveryDaily Delivery = "daily" // in the daily summary
 )
 
-// DefaultSummaryHour is when the daily summary comes for an account that has not chosen.
-const DefaultSummaryHour = 8
+// defaultSummaryHour is when the daily summary comes for an account that has not chosen.
+const defaultSummaryHour = 8
 
 // NotificationDelivery returns how the account gets the kind; DeliveryNow when it has not chosen.
 func NotificationDelivery(accountID, kind string) (Delivery, error) {
@@ -48,7 +48,7 @@ func NotificationSettings(accountID string) (map[string]Delivery, int, error) {
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	hour := DefaultSummaryHour
+	hour := defaultSummaryHour
 	err = GetDatabaseConnection().QueryRow(`SELECT summary_hour FROM notification_schedule WHERE account_id = $1`, accountID).Scan(&hour)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, 0, err
@@ -115,7 +115,7 @@ func SummaryCandidates() ([]SummaryCandidate, error) {
 			(SELECT min(p.created_at) FROM notification_pending p WHERE p.account_id = a.id)
 		FROM account a LEFT JOIN notification_schedule s ON s.account_id = a.id
 		WHERE a.status = 'active' AND a.deleted_at IS NULL AND a.email IS NOT NULL
-		  AND EXISTS (SELECT 1 FROM notification_pending p WHERE p.account_id = a.id)`, DefaultSummaryHour)
+		  AND EXISTS (SELECT 1 FROM notification_pending p WHERE p.account_id = a.id)`, defaultSummaryHour)
 	if err != nil {
 		return nil, err
 	}

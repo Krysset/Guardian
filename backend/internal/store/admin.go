@@ -65,7 +65,7 @@ type AccountUpdate struct {
 // UpdateAccount applies u in one transaction. It returns the updated account and, when the account was
 // disabled, the back-channel logouts to send. A missing account is sql.ErrNoRows; a taken username or
 // email is a unique violation.
-func UpdateAccount(id string, u AccountUpdate) (Account, []LogoutNotice, error) {
+func UpdateAccount(id string, u AccountUpdate, events ...AuditEvent) (Account, []LogoutNotice, error) {
 	if !IsUUID(id) {
 		return Account{}, nil, sql.ErrNoRows
 	}
@@ -130,18 +130,32 @@ func UpdateAccount(id string, u AccountUpdate) (Account, []LogoutNotice, error) 
 	if err != nil {
 		return Account{}, nil, err
 	}
+	if err := writeEvents(tx, events); err != nil {
+		return Account{}, nil, err
+	}
 	return acct, notices, tx.Commit()
 }
 
 // CreateAccountWithEmail creates an account for an administrator. A non-empty email counts as verified. The
 // password is the administrator's choice, so the user must choose their own at the first sign-in (A3, U3).
-func CreateAccountWithEmail(username, passwordHash, email string) (Account, error) {
+func CreateAccountWithEmail(username, passwordHash, email string, events ...AuditEvent) (Account, error) {
+	tx, err := GetDatabaseConnection().Begin()
+	if err != nil {
+		return Account{}, err
+	}
+	defer tx.Rollback()
 	var id string
-	err := GetDatabaseConnection().QueryRow(withDefaultGroups(
+	err = tx.QueryRow(withDefaultGroups(
 		`INSERT INTO account (username, password_hash, email, must_change_password)
 		 VALUES ($1, $2, NULLIF($3, ''), true) RETURNING id`),
 		username, passwordHash, email).Scan(&id)
 	if err != nil {
+		return Account{}, err
+	}
+	if err := writeEvents(tx, events, "target", id); err != nil {
+		return Account{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Account{}, err
 	}
 	return GetAccount(id)
@@ -149,7 +163,7 @@ func CreateAccountWithEmail(username, passwordHash, email string) (Account, erro
 
 // SetPasswordByAdmin replaces an account's password, makes the user choose a new one at their next
 // sign-in, and ends all of the account's sessions. It returns the back-channel logouts to send.
-func SetPasswordByAdmin(id, hash string) ([]LogoutNotice, error) {
+func SetPasswordByAdmin(id, hash string, events ...AuditEvent) ([]LogoutNotice, error) {
 	if !IsUUID(id) {
 		return nil, sql.ErrNoRows
 	}
@@ -172,6 +186,9 @@ func SetPasswordByAdmin(id, hash string) ([]LogoutNotice, error) {
 		return nil, err
 	}
 	if _, err := tx.Exec(voidResetLinks, id); err != nil {
+		return nil, err
+	}
+	if err := writeEvents(tx, events); err != nil {
 		return nil, err
 	}
 	return notices, tx.Commit()
@@ -286,7 +303,7 @@ type AppUpdate struct {
 
 // UpdateApp applies u in one transaction. A missing app is sql.ErrNoRows. A nil field keeps its value (SQL
 // NULL, kept by COALESCE); "" clears an optional text field.
-func UpdateApp(id string, u AppUpdate) (App, error) {
+func UpdateApp(id string, u AppUpdate, events ...AuditEvent) (App, error) {
 	if !IsUUID(id) {
 		return App{}, sql.ErrNoRows
 	}
@@ -331,6 +348,9 @@ func UpdateApp(id string, u AppUpdate) (App, error) {
 			return App{}, err
 		}
 	}
+	if err := writeEvents(tx, events); err != nil {
+		return App{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return App{}, err
 	}
@@ -339,7 +359,7 @@ func UpdateApp(id string, u AppUpdate) (App, error) {
 
 // RotateAppSecret adds a new secret for an app. The app's other secrets stop working after grace (at
 // once when grace is 0), so the new secret can be rolled out before the old one ends.
-func RotateAppSecret(appID, secretHash string, grace time.Duration) error {
+func RotateAppSecret(appID, secretHash string, grace time.Duration, events ...AuditEvent) error {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return err
@@ -352,6 +372,9 @@ func RotateAppSecret(appID, secretHash string, grace time.Duration) error {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO app_secret (app_id, secret_hash) VALUES ($1, $2)`, appID, secretHash); err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()

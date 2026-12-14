@@ -10,8 +10,8 @@ import (
 
 // Media are profile pictures and app logos uploaded to Guardian (the media table).
 
-// MediaPath is the address an image is served at, relative to the issuer; "" for none.
-func MediaPath(id string) string {
+// mediaPath is the address an image is served at, relative to the issuer; "" for none.
+func mediaPath(id string) string {
 	if id == "" {
 		return ""
 	}
@@ -63,7 +63,7 @@ func SetImage(owner, ownerID, contentType string, body []byte) (string, error) {
 			return "", err
 		}
 	}
-	return MediaPath(id), tx.Commit()
+	return mediaPath(id), tx.Commit()
 }
 
 // RemoveImage removes the account's picture or the app's logo. It reports whether there was one.

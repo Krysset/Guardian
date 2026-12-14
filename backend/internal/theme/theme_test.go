@@ -68,7 +68,7 @@ func TestTheDefaultsAreTheStylesheetsColours(t *testing.T) {
 // are not part of a theme.
 func TestEveryColourIsWorkedOutFromTheSettings(t *testing.T) {
 	all := map[string]string{}
-	for _, n := range Names {
+	for _, n := range names {
 		all[n] = "#336699"
 	}
 	th, err := Build(Settings{Colors: all})

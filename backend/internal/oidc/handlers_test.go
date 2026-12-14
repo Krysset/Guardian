@@ -9,7 +9,8 @@ import (
 
 	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 
-	"guardian/internal/httpx"
+	"guardian/internal/config"
+	"guardian/internal/testutil"
 )
 
 func call(h http.HandlerFunc, r *http.Request) *httptest.ResponseRecorder {
@@ -19,9 +20,7 @@ func call(h http.HandlerFunc, r *http.Request) *httptest.ResponseRecorder {
 }
 
 func TestDiscoveryDocument(t *testing.T) {
-	oldIssuer := httpx.Issuer
-	httpx.Issuer = "https://auth.test"
-	t.Cleanup(func() { httpx.Issuer = oldIssuer })
+	testutil.Settings(t, func(c *config.Config) { c.IssuerURL = "https://auth.test" })
 
 	fetch := func() map[string]any {
 		rec := call(discovery, httptest.NewRequest("GET", "/.well-known/openid-configuration", nil))

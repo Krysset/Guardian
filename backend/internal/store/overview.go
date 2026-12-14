@@ -1,5 +1,9 @@
 package store
 
+import (
+	"guardian/internal/settings"
+)
+
 // The admin area's start page (AD13) shows figures only: nothing in Overview identifies a person.
 
 // RefusedKeyPrefix starts the rate_limit keys that count refused requests per endpoint and hour
@@ -69,6 +73,6 @@ func GetOverview() (Overview, error) {
 		&o.Groups, &o.Apps.Enabled, &o.Apps.Disabled,
 		&o.LastDay.SignIns, &o.LastDay.FailedSignIns, &o.LastDay.RateLimited, &o.LastDay.HoneypotCaught,
 		&o.Admins.Total, &o.Admins.WithTOTP, &o.Admins.Permanent, &o.Admins.LastSignIn)
-	o.AuditRetentionDays = int(AuditRetention.Hours() / 24)
+	o.AuditRetentionDays = int(settings.Get().AuditRetention.Hours() / 24)
 	return o, err
 }

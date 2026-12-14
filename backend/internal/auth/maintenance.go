@@ -28,8 +28,8 @@ var replicaID = func() string {
 	return "replica-" + id
 }()
 
-// KeyMaintenanceInterval is how often RunKeyMaintenance runs.
-const KeyMaintenanceInterval = time.Minute
+// keyMaintenanceInterval is how often RunKeyMaintenance runs.
+const keyMaintenanceInterval = time.Minute
 
 var keyringValues = promauto.NewGaugeVec(prometheus.GaugeOpts{
 	Namespace: "guardian", Name: "keyring_values",
@@ -54,7 +54,7 @@ func CheckKeyring(r *Keyring) error {
 	}
 	var missing, wrong []string
 	for _, v := range values {
-		id := KeyIDOf(v.Value)
+		id := keyIDOf(v.Value)
 		switch {
 		case id == "":
 			missing = append(missing, "(values in an older format: recreate the database)")
@@ -77,8 +77,8 @@ func CheckKeyring(r *Keyring) error {
 	return nil
 }
 
-// LoadKeyringFile reads a keyring file.
-func LoadKeyringFile(path string) (*Keyring, error) {
+// loadKeyringFile reads a keyring file.
+func loadKeyringFile(path string) (*Keyring, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -124,7 +124,7 @@ func Reencrypt() (int, error) {
 // environment (it cannot change then).
 func MaintainKeys(keys *Keys, schedule db.KeySchedule, keyringFile string) {
 	if keyringFile != "" {
-		if r, err := LoadKeyringFile(keyringFile); err != nil {
+		if r, err := loadKeyringFile(keyringFile); err != nil {
 			slog.Error("reloading the keyring failed; keeping the previous one", "error", err)
 		} else if old := CurrentKeyring(); old != nil && sameKeyring(old, r) {
 			// Unchanged: nothing to check or load.
@@ -190,10 +190,10 @@ func updateKeyringMetric() {
 	}
 }
 
-// RunKeyMaintenance runs MaintainKeys every KeyMaintenanceInterval until ctx ends.
+// RunKeyMaintenance runs MaintainKeys every keyMaintenanceInterval until ctx ends.
 func RunKeyMaintenance(ctx context.Context, keys *Keys, schedule db.KeySchedule, keyringFile string) {
 	go func() {
-		t := time.NewTicker(KeyMaintenanceInterval)
+		t := time.NewTicker(keyMaintenanceInterval)
 		defer t.Stop()
 		for {
 			select {

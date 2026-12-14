@@ -18,8 +18,8 @@ import (
 const (
 	// MaxUpload is the largest file accepted.
 	MaxUpload = 5 << 20
-	// MaxSide is the largest width or height stored; larger images are scaled down to it.
-	MaxSide = 512
+	// maxSide is the largest width or height stored; larger images are scaled down to it.
+	maxSide = 512
 	// maxPixels bounds the decoded size, so a small file cannot claim a huge image (a decompression bomb).
 	maxPixels = 40_000_000
 )
@@ -31,7 +31,7 @@ var (
 	ErrTooLarge = errors.New("the image is too large: up to 5 MB and 40 megapixels")
 )
 
-// Prepare decodes an uploaded image and returns it ready to store: at most MaxSide pixels a side, as PNG
+// Prepare decodes an uploaded image and returns it ready to store: at most maxSide pixels a side, as PNG
 // when it has transparency (logos) and as JPEG otherwise.
 func Prepare(upload []byte) (contentType string, body []byte, err error) {
 	if len(upload) > MaxUpload {
@@ -56,7 +56,7 @@ func Prepare(upload []byte) (contentType string, body []byte, err error) {
 	if err != nil {
 		return "", nil, ErrUnsupported
 	}
-	img := scaleDown(src, MaxSide)
+	img := scaleDown(src, maxSide)
 	var out bytes.Buffer
 	if opaque(img) {
 		err = jpeg.Encode(&out, img, &jpeg.Options{Quality: 85})

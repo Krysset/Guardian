@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"guardian/internal/account"
 	"guardian/internal/fault"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 	"guardian/internal/trace"
 )
@@ -179,7 +181,7 @@ func TestConsentPageListsScopesAndEscapesHiddenRequest(t *testing.T) {
 	body := render(t, "consent", Page{
 		Title: "Allow", CSRF: "tok", Username: "alice", Req: `a=1&b="2"`, ReturnTo: "/authorize?a=1",
 		App:    db.App{PrettyName: "Billing"},
-		Scopes: ScopeLines("Billing", []db.Scope{{Name: "openid"}, {Name: "groups"}, {Name: "custom", Description: "Your invoices"}}),
+		Scopes: account.ScopeLines("Billing", "Guardian", []db.Scope{{Name: "openid"}, {Name: "groups"}, {Name: "custom", Description: "Your invoices"}}),
 	})
 	for _, want := range []string{"Billing wants to use your Guardian account", "Who you are (an id that never changes, not your name)",
 		"Your groups that are linked to Billing", "Your invoices", "alice", ">B<",
@@ -190,17 +192,6 @@ func TestConsentPageListsScopesAndEscapesHiddenRequest(t *testing.T) {
 	}
 	if strings.Contains(body, `value="a=1&b="`) {
 		t.Error("hidden request field is not attribute-escaped")
-	}
-}
-
-func TestScopeLinesPutTheStandardScopesFirst(t *testing.T) {
-	got := ScopeLines("Billing", []db.Scope{{Name: "custom", Description: "Your invoices"}, {Name: "groups"},
-		{Name: "email"}, {Name: "openid"}, {Name: "offline_access"}, {Name: "profile"}})
-	want := []string{"Who you are (an id that never changes, not your name)", "Your name, username, picture, language and time zone",
-		"Your email address", "Your groups that are linked to Billing", "Stay signed in while your Guardian session lasts",
-		"Your invoices"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("got %q", got)
 	}
 }
 
@@ -215,11 +206,14 @@ func TestSignedInPageOffersLogoutForm(t *testing.T) {
 }
 
 func TestFooterLinksAreOptional(t *testing.T) {
-	defer func() { footerLinks.HelpURL, footerLinks.PrivacyURL = "", "" }()
+	saved := *settings.Get()
+	defer settings.Set(saved)
 	if body := render(t, "signedout", Page{}); strings.Contains(body, ">Help<") || strings.Contains(body, ">Privacy<") {
 		t.Error("footer links shown without addresses")
 	}
-	footerLinks.HelpURL, footerLinks.PrivacyURL = "https://example.com/help", "https://example.com/privacy"
+	withLinks := saved
+	withLinks.HelpURL, withLinks.PrivacyURL = "https://example.com/help", "https://example.com/privacy"
+	settings.Set(withLinks)
 	body := render(t, "signedout", Page{})
 	if !strings.Contains(body, `href="https://example.com/help"`) || !strings.Contains(body, `href="https://example.com/privacy"`) {
 		t.Error("footer links missing")

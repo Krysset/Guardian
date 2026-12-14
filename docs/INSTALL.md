@@ -147,6 +147,16 @@ value it does not know, so a misspelt or moved setting fails the install instead
   each pod (replicas take turns under a lock; with nothing to apply it takes a moment).
 - `backend.autoscaling.enabled` scales the backend on CPU. Keep `maxReplicas` times `database.maxConnsPerPod`
   below Postgres' `max_connections`.
+- `database.timeouts` bound each statement of a request (`statement`, 15s), each wait for a lock (`lock`, 5s)
+  and a transaction left idle (`idleInTransaction`, 1m), so a held lock or a slow query fails that request
+  instead of holding the pod's few connections until every request waits. `0s` is no limit. Migrations,
+  backups, restores and the other `guardian` commands only bound lock waits (30s).
+- `backend.spreadAcrossNodes` and `frontend.spreadAcrossNodes` (default `ScheduleAnyway`) ask Kubernetes to put
+  the replicas on different nodes, so one node going down does not take them all; `DoNotSchedule` requires
+  it (a replica then waits for a free node), `""` turns it off, and `topologySpreadConstraints` replaces it
+  with your own.
+- `config.extraEnv` sets what Guardian reads that the chart has no value for (such as
+  `ALLOW_INSECURE_ISSUER`). A variable the chart sets itself is refused: set its value instead.
 - `networkPolicy` (on by default) lets anything reach the public port and the UI, only this namespace and
   `networkPolicy.metricsFrom` reach `/metrics`, and only Guardian's own pods reach the bundled Postgres.
 - `serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor; set `serviceMonitor.labels` to what your

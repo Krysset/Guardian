@@ -30,7 +30,7 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(enc, "PRIVATE") || !strings.HasPrefix(enc, "v1:k1:") || KeyIDOf(enc) != "k1" {
+	if strings.Contains(enc, "PRIVATE") || !strings.HasPrefix(enc, "v1:k1:") || keyIDOf(enc) != "k1" {
 		t.Fatalf("value = %s", enc)
 	}
 	got, err := Decrypt(enc, AAD("signing_key", "private_key_encrypted", "abc"))
@@ -53,12 +53,12 @@ func TestRotatingTheKeyring(t *testing.T) {
 
 	// Step 1: the new key is added at the end; it decrypts only, the old one still encrypts.
 	useRing(t, "k1:"+keyB64(1)+", k2:"+keyB64(2))
-	if v, _ := Encrypt([]byte("secret"), "x"); KeyIDOf(v) != "k1" {
+	if v, _ := Encrypt([]byte("secret"), "x"); keyIDOf(v) != "k1" {
 		t.Error("a key added at the end must not encrypt yet")
 	}
 	// Step 2: promoted to the front, it encrypts; old values still decrypt.
 	useRing(t, "k2:"+keyB64(2)+"\nk1:"+keyB64(1))
-	if v, _ := Encrypt([]byte("secret"), "x"); KeyIDOf(v) != "k2" {
+	if v, _ := Encrypt([]byte("secret"), "x"); keyIDOf(v) != "k2" {
 		t.Error("the first key must encrypt")
 	}
 	if got, err := Decrypt(old, "x"); err != nil || string(got) != "secret" {
@@ -66,7 +66,7 @@ func TestRotatingTheKeyring(t *testing.T) {
 	}
 	// Step 3: without the old key, old values fail with a clear error.
 	useRing(t, "k2:"+keyB64(2))
-	if _, err := Decrypt(old, "x"); !errors.Is(err, ErrUnknownKey) {
+	if _, err := Decrypt(old, "x"); !errors.Is(err, errUnknownKey) {
 		t.Errorf("a value under a removed key: %v", err)
 	}
 	// The same id with other key material fails too.

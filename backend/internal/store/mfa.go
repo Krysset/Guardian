@@ -3,8 +3,9 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"sync/atomic"
 	"time"
+
+	"guardian/internal/settings"
 )
 
 // Two-factor: one authenticator app (TOTP) per account, security keys and passkeys (webauthn.go), and the
@@ -89,16 +90,9 @@ func roleFlags(adminKey string) string {
 	        WHERE m.account_id = $1 AND ` + activeMember + `)`
 }
 
-// roleMFA is REQUIRE_ROLE_MFA: whether administrators, group owners and app admins must use two-factor.
-var roleMFA atomic.Bool
-
-func init() { roleMFA.Store(true) }
-
-// SetRoleMFA sets whether the roles require two-factor (REQUIRE_ROLE_MFA; on until set).
-func SetRoleMFA(required bool) { roleMFA.Store(required) }
-
-// RoleMFA reports whether administrators, group owners and app admins must use two-factor.
-func RoleMFA() bool { return roleMFA.Load() }
+// RoleMFA reports whether administrators, group owners and app admins must use two-factor
+// (REQUIRE_ROLE_MFA).
+func RoleMFA() bool { return settings.Get().RequireRoleMFA }
 
 // requirementReason says why roles require two-factor ("" if they do not, or if REQUIRE_ROLE_MFA is off).
 func requirementReason(admin, owner, appAdmin bool) string {
@@ -225,15 +219,26 @@ func UseRecoveryCode(accountID, codeHash string) (bool, int, error) {
 
 // RemoveMFA removes every two-factor method of the account and returns how many there were. It also ends
 // the account's unused reset links: without two-factor, a link alone would take the account.
-func RemoveMFA(accountID string) (int, error) {
-	res, err := GetDatabaseConnection().Exec(`WITH void AS (`+voidResetLinks+`)
+func RemoveMFA(accountID string, events ...AuditEvent) (int, error) {
+	tx, err := GetDatabaseConnection().Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`WITH void AS (`+voidResetLinks+`)
 		DELETE FROM account_mfa WHERE account_id = $1
 		  AND EXISTS (SELECT 1 FROM account WHERE id = $1 AND password_hash IS NOT NULL)`, accountID)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	return int(n), nil
+	if n == 0 {
+		return 0, nil // nothing removed, so nothing to record
+	}
+	if err := writeEvents(tx, events, "factors_removed", n); err != nil {
+		return 0, err
+	}
+	return int(n), tx.Commit()
 }
 
 // StepUpSession records that the session's user has just passed two-factor: method ("otp" for a code,

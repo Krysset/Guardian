@@ -68,7 +68,7 @@ func introspect(app db.App, token string) (map[string]any, error) {
 	}
 	return map[string]any{
 		"active": true, "token_type": "refresh_token", "client_id": app.ClientID, "sub": rt.AccountID,
-		"scope": strings.Join(scopes, " "), "iss": httpx.Issuer, "sid": rt.SessionID,
+		"scope": strings.Join(scopes, " "), "iss": httpx.Issuer(), "sid": rt.SessionID,
 	}, nil
 }
 
@@ -81,7 +81,7 @@ func introspectAccessToken(app db.App, token string) (map[string]any, error) {
 		return inactive, nil
 	}
 	answer := map[string]any{"active": true, "token_type": "access_token", "client_id": app.ClientID,
-		"iss": httpx.Issuer, "sub": claims["sub"], "aud": claims["aud"], "exp": claims["exp"], "iat": claims["iat"]}
+		"iss": httpx.Issuer(), "sub": claims["sub"], "aud": claims["aud"], "exp": claims["exp"], "iat": claims["iat"]}
 	// The app's own token (client_credentials) holds while it has not expired, the app is enabled (which
 	// authenticating it has just shown) and may still use the machine API.
 	sid, _ := claims["sid"].(string)

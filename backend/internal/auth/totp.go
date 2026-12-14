@@ -52,8 +52,8 @@ func TOTPCode(secret string, step int64) (string, error) {
 	return fmt.Sprintf("%06d", n%1_000_000), nil
 }
 
-// NormalizeCode removes the spaces people type into codes ("482 913").
-func NormalizeCode(code string) string {
+// normalizeCode removes the spaces people type into codes ("482 913").
+func normalizeCode(code string) string {
 	return strings.Map(func(r rune) rune {
 		if r == ' ' || r == '-' {
 			return -1
@@ -65,7 +65,7 @@ func NormalizeCode(code string) string {
 // VerifyTOTP checks a code against the steps around now (one step of clock drift either way) and returns
 // the step it matched. A step at or before lastStep is refused, so a code works only once.
 func VerifyTOTP(secret, code string, now time.Time, lastStep int64) (int64, bool) {
-	code = NormalizeCode(code)
+	code = normalizeCode(code)
 	if len(code) != totpDigits {
 		return 0, false
 	}
@@ -102,12 +102,12 @@ func GroupSecret(secret string) string {
 // Recovery codes: 8 characters from an alphabet without look-alikes (no i, l, o, u), written xxxx-xxxx.
 const recoveryAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 
-// RecoveryCodeCount is how many recovery codes an account gets.
-const RecoveryCodeCount = 10
+// recoveryCodeCount is how many recovery codes an account gets.
+const recoveryCodeCount = 10
 
-// NewRecoveryCodes returns RecoveryCodeCount new codes.
+// NewRecoveryCodes returns recoveryCodeCount new codes.
 func NewRecoveryCodes() ([]string, error) {
-	codes := make([]string, RecoveryCodeCount)
+	codes := make([]string, recoveryCodeCount)
 	for i := range codes {
 		b := make([]byte, 8)
 		if _, err := rand.Read(b); err != nil {
@@ -124,7 +124,7 @@ func NewRecoveryCodes() ([]string, error) {
 // NormalizeRecoveryCode turns what someone typed into the stored form: lower case, no spaces or dashes,
 // and the look-alikes mapped (i and l to 1, o to 0).
 func NormalizeRecoveryCode(code string) string {
-	code = strings.ToLower(NormalizeCode(code))
+	code = strings.ToLower(normalizeCode(code))
 	return strings.NewReplacer("i", "1", "l", "1", "o", "0", "u", "v").Replace(code)
 }
 

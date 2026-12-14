@@ -81,6 +81,24 @@ guardian.dev/database-client: "true"
 {{/* The environment of `guardian migrate` in the backend's init container: the database as the migration
      role, the role to grant to, the issuer, the keyring file, the TLS policy and config.extraEnv, which the
      command checks the same way the server does. Not the ConfigMap: migrating needs none of the rest. */}}
+{{/* Where the database is, as environment variables (name: value), the same for the backend, its migrations
+     and backups. The role (DB_USER) differs, so it is not here. */}}
+{{- define "guardian.dbConnection" -}}
+{{- if eq .Values.database.mode "bundled" }}
+DB_HOST: {{ include "guardian.postgresName" . | quote }}
+DB_PORT: "5432"
+DB_SSLMODE: {{ include "guardian.pgSSLMode" . | quote }}
+{{- else }}
+DB_HOST: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
+DB_PORT: {{ .Values.database.external.port | quote }}
+DB_SSLMODE: {{ .Values.database.external.sslMode | quote }}
+{{- end }}
+DB_NAME: {{ .Values.database.name | quote }}
+{{- if include "guardian.dbCA" . }}
+DB_SSLROOTCERT: {{ include "guardian.dbCAPath" . | quote }}
+{{- end }}
+{{- end -}}
+
 {{- define "guardian.migrateEnv" -}}
 - name: ISSUER_URL
   value: {{ trimSuffix "/" .Values.issuerURL | quote }}
@@ -94,37 +112,12 @@ guardian.dev/database-client: "true"
   value: {{ .Values.config.log.format | quote }}
 - name: KEY_ENCRYPTION_KEYS_FILE
   value: /etc/guardian/keyring/keys
-{{- if eq .Values.database.mode "bundled" }}
-- name: DB_HOST
-  value: {{ include "guardian.postgresName" . | quote }}
-- name: DB_PORT
-  value: "5432"
+{{- range $name, $value := include "guardian.dbConnection" . | fromYaml }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
 - name: DB_USER
   value: {{ include "guardian.migrationUser" . | quote }}
-- name: DB_NAME
-  value: {{ .Values.database.name | quote }}
-- name: DB_SSLMODE
-  value: {{ include "guardian.pgSSLMode" . }}
-{{- if include "guardian.dbCA" . }}
-- name: DB_SSLROOTCERT
-  value: {{ include "guardian.dbCAPath" . | quote }}
-{{- end }}
-{{- else }}
-- name: DB_HOST
-  value: {{ required "database.external.host is required when database.mode is external" .Values.database.external.host | quote }}
-- name: DB_PORT
-  value: {{ .Values.database.external.port | quote }}
-- name: DB_USER
-  value: {{ include "guardian.migrationUser" . | quote }}
-- name: DB_NAME
-  value: {{ .Values.database.name | quote }}
-- name: DB_SSLMODE
-  value: {{ .Values.database.external.sslMode | quote }}
-{{- if include "guardian.dbCA" . }}
-- name: DB_SSLROOTCERT
-  value: {{ include "guardian.dbCAPath" . | quote }}
-{{- end }}
-{{- end }}
 - name: DB_MAX_CONNS
   value: "2"
 {{- if eq (include "guardian.migrationUser" .) (include "guardian.dbUser" .) }}
@@ -144,7 +137,6 @@ guardian.dev/database-client: "true"
 {{- end }}
 {{- end -}}
 
-{{/* The keyring volume, shared by every pod that runs the guardian binary. */}}
 {{/* The database's certificate authority: an external database's database.external.caSecret, or the
      bundled Postgres' own (tls.mode generate or secret). */}}
 {{- define "guardian.dbCA" -}}
@@ -224,6 +216,7 @@ checksum/postgres-tls: {{ .Values.__guardianPgTLS.crt | sha256sum | quote }}
 {{- end -}}
 {{- end -}}
 
+{{/* The keyring volume, shared by every pod that runs the guardian binary. */}}
 {{- define "guardian.keyringVolume" -}}
 - name: keyring
   secret:
@@ -232,4 +225,21 @@ checksum/postgres-tls: {{ .Values.__guardianPgTLS.crt | sha256sum | quote }}
     items:
       - key: {{ .Values.secrets.keys.keyEncryptionKeys }}
         path: keys
+{{- end -}}
+
+{{/* topologySpreadConstraints for a Deployment's pods: the values' own, or one spreading them over nodes.
+     Call with (dict "pod" <the pod's values> "selector" <its selector labels>). */}}
+{{- define "guardian.spread" -}}
+{{- if .pod.topologySpreadConstraints }}
+topologySpreadConstraints:
+  {{- toYaml .pod.topologySpreadConstraints | nindent 2 }}
+{{- else if .pod.spreadAcrossNodes }}
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: {{ .pod.spreadAcrossNodes }}
+    labelSelector:
+      matchLabels:
+        {{- .selector | nindent 8 }}
+{{- end }}
 {{- end -}}

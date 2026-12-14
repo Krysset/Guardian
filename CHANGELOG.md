@@ -79,6 +79,20 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - Account deletion with a grace period and erasure, a data download, audit retention, and minimal data
   (`docs/DATA-PROTECTION.md`).
 
+### Full review (2026-12-14)
+- Database timeouts: each statement of a request may take 15s (`DB_STATEMENT_TIMEOUT`), each lock wait 5s
+  (`DB_LOCK_TIMEOUT`), an idle open transaction 1m (`DB_IDLE_IN_TRANSACTION_TIMEOUT`); chart
+  `database.timeouts`. A held lock or a slow query fails that request instead of tying up the pool.
+  Migrations, backups, restores and the other commands only bound lock waits (30s).
+- Every change to who may sign in or do what writes its audit entry in the same transaction: if the entry
+  cannot be written, the change is not made. Other audit entries that fail are counted in
+  `guardian_audit_write_failures_total`.
+- The chart spreads the backend's and the UI's replicas over nodes by default (`spreadAcrossNodes`), and
+  refuses `config.extraEnv` names it sets itself.
+- `/api/v1` answers 503 instead of 401 when the session cannot be read because the database is down.
+- The log line while waiting for the schema says "waiting for the database schema to be applied (guardian
+  migrate)".
+
 ### The chart's values
 - Reorganized in the order of an install, with Guardian's real defaults shown. Moved: the backend's pod settings
   to `backend.*` (`image`, `replicaCount`, `autoscaling`, `resources`, `podDisruptionBudget`, `podAnnotations`,

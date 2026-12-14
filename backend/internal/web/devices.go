@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"guardian/internal/account"
 	"guardian/internal/auth"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
@@ -20,8 +21,6 @@ import (
 const (
 	deviceCookie    = "guardian_device"
 	deviceCookieAge = 400 * 24 * time.Hour
-	// KindNewSignIn is the notification setting of the new-sign-in email.
-	KindNewSignIn = "new_sign_in"
 )
 
 // deviceHash returns the hash of the browser's device cookie, setting a new cookie if it has none.
@@ -57,7 +56,7 @@ func rememberDevice(w http.ResponseWriter, r *http.Request, acct db.Account, not
 		return
 	}
 	browser, ip, when := httpx.DescribeUserAgent(r.UserAgent()), httpx.ClientIP(r), time.Now()
-	notify(r.Context(), acct, "", KindNewSignIn, "New sign-in from "+browser, httpx.Issuer+"/account/sessions", func() mail.Message {
-		return mail.NewSignIn(acct.Email, browser, ip, httpx.Issuer+"/account/sessions", NotificationsURL(), when, acct.Zoneinfo)
+	account.Notify(r.Context(), acct, "", account.KindNewSignIn, "New sign-in from "+browser, httpx.Issuer()+"/account/sessions", func() mail.Message {
+		return mail.NewSignIn(acct.Email, browser, ip, httpx.Issuer()+"/account/sessions", account.NotificationsURL(), when, acct.Zoneinfo)
 	})
 }

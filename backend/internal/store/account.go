@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"guardian/internal/settings"
 )
 
 const accountColumns = `id, username, COALESCE(display_name, ''), COALESCE(given_name, ''), COALESCE(family_name, ''),
@@ -117,16 +119,12 @@ func TouchLogin(id string) {
 	GetDatabaseConnection().Exec(`UPDATE account SET last_login_at = now() WHERE id = $1`, id)
 }
 
-// DeletionGrace is how long a deleted account waits before it is erased (DELETION_GRACE_PERIOD). An
-// administrator can restore it until then.
-var DeletionGrace = 30 * 24 * time.Hour
-
 // SoftDeleteAccount deletes an account: it is disabled at once, its sessions and refresh tokens end, and
-// it is erased after DeletionGrace. Its group memberships are taken away (a deleted account must not
+// it is erased after DELETION_GRACE_PERIOD. Its group memberships are taken away (a deleted account must not
 // count as a member, for example as an administrator) and kept with the account, to be given back if it
 // is restored. by is who deleted it. It returns the back-channel logouts to send, so apps that support
 // them drop the user at once, and refuses to delete the last administrator (ErrLastAdmin).
-func SoftDeleteAccount(id, by string) ([]LogoutNotice, error) {
+func SoftDeleteAccount(id, by string, events ...AuditEvent) ([]LogoutNotice, error) {
 	tx, err := GetDatabaseConnection().Begin()
 	if err != nil {
 		return nil, err
@@ -156,7 +154,7 @@ func SoftDeleteAccount(id, by string) ([]LogoutNotice, error) {
 			erase_after = now() + make_interval(secs => $3),
 			held_memberships = (SELECT COALESCE(jsonb_agg(jsonb_build_object('group_id', m.group_id, 'added_by', m.added_by,
 				'added_at', m.added_at, 'expires_at', m.expires_at)), '[]') FROM group_member m WHERE m.account_id = $1)
-		 WHERE id = $1 AND deleted_at IS NULL`, id, by, DeletionGrace.Seconds())
+		 WHERE id = $1 AND deleted_at IS NULL`, id, by, settings.Get().DeletionGrace.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +172,13 @@ func SoftDeleteAccount(id, by string) ([]LogoutNotice, error) {
 	// Notifications waiting for others' daily summaries that name it (its requests) go: they would mail
 	// the name of someone who left.
 	if _, err := tx.Exec(`DELETE FROM notification_pending WHERE about = $1`, id); err != nil {
+		return nil, err
+	}
+	var eraseAfter time.Time
+	if err := tx.QueryRow(`SELECT erase_after FROM account WHERE id = $1`, id).Scan(&eraseAfter); err != nil {
+		return nil, err
+	}
+	if err := writeEvents(tx, events, "erase_after", eraseAfter); err != nil {
 		return nil, err
 	}
 	return notices, tx.Commit()

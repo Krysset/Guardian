@@ -8,16 +8,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"guardian/internal/settings"
 )
 
 // ClientIP returns the caller's address. Behind an ingress/load balancer the TCP peer is the proxy, so
 // with TRUSTED_PROXY_HOPS=n the address is taken n entries from the RIGHT of X-Forwarded-For (the entries
 // appended by your own proxies; anything further left is client-supplied and spoofable).
 func ClientIP(r *http.Request) string {
-	if trustedProxyHops > 0 && fromTrustedProxy(r) {
+	if hops := settings.Get().TrustedProxyHops; hops > 0 && fromTrustedProxy(r) {
 		parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-		if n := len(parts); n >= trustedProxyHops {
-			if ip := net.ParseIP(strings.TrimSpace(parts[n-trustedProxyHops])); ip != nil {
+		if n := len(parts); n >= hops {
+			if ip := net.ParseIP(strings.TrimSpace(parts[n-hops])); ip != nil {
 				return ip.String()
 			}
 		}
@@ -32,7 +34,8 @@ func ClientIP(r *http.Request) string {
 // fromTrustedProxy reports whether the request's TCP peer is one of TRUSTED_PROXY_CIDRS (or any peer when
 // the list is empty).
 func fromTrustedProxy(r *http.Request) bool {
-	if len(trustedProxies) == 0 {
+	trusted := settings.Get().TrustedProxies
+	if len(trusted) == 0 {
 		return true
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -44,7 +47,7 @@ func fromTrustedProxy(r *http.Request) bool {
 		return false
 	}
 	addr = addr.Unmap()
-	for _, p := range trustedProxies {
+	for _, p := range trusted {
 		if p.Contains(addr) {
 			return true
 		}

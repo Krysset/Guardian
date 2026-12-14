@@ -3,7 +3,6 @@ package api
 import (
 	"database/sql"
 	"errors"
-	"guardian/internal/logout"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -11,10 +10,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/account"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
+	"guardian/internal/logout"
 	db "guardian/internal/store"
-	"guardian/internal/web"
 )
 
 // Groups: administrators (members of guardian-admins) may do everything. A group's owners, the members
@@ -104,7 +104,9 @@ func createGroup(w http.ResponseWriter, r *http.Request) {
 	if req.OwnerGroupID != "" && !httpx.RequireReauth(w, r) {
 		return
 	}
-	id, err := db.CreateGroup(req.Key, req.DisplayName, req.Description, req.OwnerGroupID, req.BoundAppID)
+	id, err := db.CreateGroup(req.Key, req.DisplayName, req.Description, req.OwnerGroupID, req.BoundAppID,
+		db.Event("group.created", httpx.AccountID(r), req.BoundAppID, httpx.ClientIP(r),
+			map[string]any{"key": req.Key, "owner_group": req.OwnerGroupID, "bound_app": req.BoundAppID}))
 	if err != nil {
 		groupFail(w, r, err)
 		return
@@ -115,8 +117,6 @@ func createGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	db.Audit("group.created", httpx.AccountID(r), req.BoundAppID, httpx.ClientIP(r),
-		map[string]any{"group": id, "key": req.Key, "owner_group": req.OwnerGroupID, "bound_app": req.BoundAppID})
 	group, err := db.GetGroup(id)
 	if err != nil {
 		groupFail(w, r, err)
@@ -149,13 +149,13 @@ func copyGroup(w http.ResponseWriter, r *http.Request) {
 	if req.OwnerGroupID != "" && !httpx.RequireReauth(w, r) {
 		return
 	}
-	id, n, err := db.CopyGroup(source, req.Key, req.DisplayName, req.Description, req.OwnerGroupID, httpx.AccountID(r))
+	id, _, err := db.CopyGroup(source, req.Key, req.DisplayName, req.Description, req.OwnerGroupID, httpx.AccountID(r),
+		db.Event("group.copied", httpx.AccountID(r), "", httpx.ClientIP(r),
+			map[string]any{"key": req.Key, "from": source, "owner_group": req.OwnerGroupID}))
 	if err != nil {
 		groupFail(w, r, err)
 		return
 	}
-	db.Audit("group.copied", httpx.AccountID(r), "", httpx.ClientIP(r),
-		map[string]any{"group": id, "key": req.Key, "from": source, "members": n, "owner_group": req.OwnerGroupID})
 	group, err := db.GetGroup(id)
 	if err != nil {
 		groupFail(w, r, err)
@@ -187,11 +187,10 @@ func bindGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "group")
-	if err := db.BindGroup(id, req.AppID); err != nil {
+	if err := db.BindGroup(id, req.AppID, db.Event("group.bound", httpx.AccountID(r), req.AppID, httpx.ClientIP(r), map[string]any{"group": id})); err != nil {
 		groupFail(w, r, err)
 		return
 	}
-	db.Audit("group.bound", httpx.AccountID(r), req.AppID, httpx.ClientIP(r), map[string]any{"group": id})
 	group, err := db.GetGroup(id)
 	if err != nil {
 		groupFail(w, r, err)
@@ -243,12 +242,6 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := db.UpdateGroup(id, db.GroupUpdate{DisplayName: req.DisplayName, Description: req.Description, OwnerGroupID: req.OwnerGroupID,
-		Hidden: req.Hidden, Requestable: req.Requestable, JoinByDefault: req.JoinByDefault})
-	if err != nil {
-		groupFail(w, r, err)
-		return
-	}
 	detail := map[string]any{"group": id}
 	if req.OwnerGroupID != nil {
 		detail["owner_group"] = *req.OwnerGroupID
@@ -258,7 +251,13 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 			detail[k] = *v
 		}
 	}
-	db.Audit("group.updated", httpx.AccountID(r), "", httpx.ClientIP(r), detail)
+	err := db.UpdateGroup(id, db.GroupUpdate{DisplayName: req.DisplayName, Description: req.Description, OwnerGroupID: req.OwnerGroupID,
+		Hidden: req.Hidden, Requestable: req.Requestable, JoinByDefault: req.JoinByDefault},
+		db.Event("group.updated", httpx.AccountID(r), "", httpx.ClientIP(r), detail))
+	if err != nil {
+		groupFail(w, r, err)
+		return
+	}
 	group, err := db.GetGroup(id)
 	if err != nil {
 		groupFail(w, r, err)
@@ -274,13 +273,12 @@ func deleteGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	group, err := db.GetGroup(id)
 	if err == nil {
-		err = db.DeleteGroup(id)
+		err = db.DeleteGroup(id, db.Event("group.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"group": id, "key": group.Key}))
 	}
 	if err != nil {
 		groupFail(w, r, err)
 		return
 	}
-	db.Audit("group.deleted", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"group": id, "key": group.Key})
 	httpx.NoContent(w)
 }
 
@@ -326,12 +324,12 @@ func addGroupMember(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.AccountGone)
 		return
 	}
-	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt); err != nil {
+	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt,
+		db.Event("group.member_added", httpx.AccountID(r), "", httpx.ClientIP(r),
+			map[string]any{"group": group.ID, "key": group.Key, "account": member.ID, "via": via, "expires_at": req.ExpiresAt})); err != nil {
 		groupFail(w, r, err)
 		return
 	}
-	db.Audit("group.member_added", httpx.AccountID(r), "", httpx.ClientIP(r),
-		map[string]any{"group": group.ID, "key": group.Key, "account": member.ID, "via": via, "expires_at": req.ExpiresAt})
 	httpx.NoContent(w)
 }
 
@@ -348,19 +346,19 @@ func removeGroupMember(w http.ResponseWriter, r *http.Request) {
 	if !rightsReauth(w, r, group) {
 		return
 	}
-	if err := db.RemoveGroupMember(group.ID, member); err != nil {
-		groupFail(w, r, err)
-		return
-	}
 	// Apps linked to this group are told to drop what they hold for the user, so the change reaches apps
-	// with back-channel logout at once instead of at their next refresh.
+	// with back-channel logout at once instead of at their next refresh. Which apps does not depend on the
+	// membership, so they are looked up first and the audit entry can say how many.
 	notices, err := db.GroupChangeLogoutNotices(member, group.ID)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to look up apps to notify about a group change", "error", err)
 	}
+	if err := db.RemoveGroupMember(group.ID, member, db.Event("group.member_removed", httpx.AccountID(r), "", httpx.ClientIP(r),
+		map[string]any{"group": group.ID, "key": group.Key, "account": member, "via": via, "apps_notified": len(notices)})); err != nil {
+		groupFail(w, r, err)
+		return
+	}
 	logout.Send(r.Context(), notices)
-	db.Audit("group.member_removed", httpx.AccountID(r), "", httpx.ClientIP(r),
-		map[string]any{"group": group.ID, "key": group.Key, "account": member, "via": via, "apps_notified": len(notices)})
 	httpx.NoContent(w)
 }
 
@@ -403,7 +401,7 @@ func decideGroupRequest(w http.ResponseWriter, r *http.Request) {
 	if *req.Approve && !rightsReauth(w, r, group) {
 		return
 	}
-	q, err := web.DecideRequest(r, group.ID, chi.URLParam(r, "request"), via, *req.Approve, req.ExpiresAt)
+	q, err := account.DecideRequest(r, group.ID, chi.URLParam(r, "request"), via, *req.Approve, req.ExpiresAt)
 	if errors.Is(err, db.ErrRequestNotOpen) {
 		httpx.Fail(w, r, fault.RequestNotOpen)
 		return

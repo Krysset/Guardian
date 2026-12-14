@@ -198,7 +198,7 @@ func ConnectedApps(accountID string) ([]ConnectedApp, error) {
 // RemoveAppAccess forgets that the account used the app: its consent, the app's refresh tokens for the
 // account, and the record that the app may look the account up (app_user). It returns the back-channel
 // logouts to send for the account's live sessions with the app; sql.ErrNoRows when the account never used it.
-func RemoveAppAccess(accountID, appID string) ([]LogoutNotice, error) {
+func RemoveAppAccess(accountID, appID string, events ...AuditEvent) ([]LogoutNotice, error) {
 	if !IsUUID(appID) {
 		return nil, sql.ErrNoRows
 	}
@@ -234,6 +234,9 @@ func RemoveAppAccess(accountID, appID string) ([]LogoutNotice, error) {
 	}
 	if _, err := tx.Exec(`DELETE FROM session_app
 		 WHERE app_id = $2 AND session_id IN (SELECT id FROM session WHERE account_id = $1)`, accountID, appID); err != nil {
+		return nil, err
+	}
+	if err := writeEvents(tx, events, "apps_notified", len(notices)); err != nil {
 		return nil, err
 	}
 	return notices, tx.Commit()

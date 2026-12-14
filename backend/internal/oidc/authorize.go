@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"guardian/internal/account"
 	"guardian/internal/auth"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
@@ -194,7 +195,7 @@ func answerApp(w http.ResponseWriter, r *http.Request, req *authRequest, params 
 	if req.State != "" {
 		params.Set("state", req.State)
 	}
-	params.Set("iss", httpx.Issuer)
+	params.Set("iss", httpx.Issuer())
 	w.Header().Set("Cache-Control", "no-store")
 	if req.ResponseMode == "form_post" {
 		fields := make([]web.Field, 0, len(params))
@@ -496,7 +497,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		if needConsent {
 			scopes, _ := db.GetScopes(req.Scopes)
-			page.Scopes = web.ScopeLines(req.App.PrettyName, scopes)
+			page.Scopes = account.ScopeLines(req.App.PrettyName, web.Title(), scopes)
 		} else {
 			page.Title, page.Confirm = "Continue to "+req.App.PrettyName+"?", true
 		}
@@ -607,7 +608,7 @@ func continueAs(w http.ResponseWriter, r *http.Request, req *authRequest, sess d
 
 // onlyMFA reports whether acr_values accepts two-factor and not a password alone.
 func (req *authRequest) onlyMFA() bool {
-	return slices.Contains(req.ACRValues, ACRMFA) && !slices.Contains(req.ACRValues, ACRPassword)
+	return slices.Contains(req.ACRValues, acrMFA) && !slices.Contains(req.ACRValues, acrPassword)
 }
 
 // requestObjectDelivery reads response_mode and state from a request object's payload, unverified, so that

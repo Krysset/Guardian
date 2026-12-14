@@ -21,8 +21,9 @@ import (
 )
 
 func TestEveryEmailRendersBothPartsAndEscapes(t *testing.T) {
-	Configure(nil, Site{Name: `Hyrule <Guardian>`, Host: "auth.test"})
-	t.Cleanup(func() { Configure(nil, Site{}) })
+	Configure(nil)
+	SetSite(Site{Name: `Hyrule <Guardian>`, Host: "auth.test"})
+	t.Cleanup(func() { Configure(nil); SetSite(Site{}) })
 	when := time.Date(2026, 11, 15, 13, 2, 0, 0, time.UTC)
 	link := "https://auth.test/confirm?token=abc&x=<y>"
 	for name, m := range map[string]Message{
@@ -90,7 +91,7 @@ func TestEveryEmailRendersBothPartsAndEscapes(t *testing.T) {
 
 func TestMask(t *testing.T) {
 	for in, want := range map[string]string{"alice@example.com": "a•••@example.com", "ö@x.se": "ö•••@x.se", "nonsense": "•••", "@x": "•••"} {
-		if got := Mask(in); got != want {
+		if got := mask(in); got != want {
 			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -98,7 +99,7 @@ func TestMask(t *testing.T) {
 
 func TestComposeIsAValidMultipartMessage(t *testing.T) {
 	from := mail.Address{Name: "Hyrule Guardian", Address: "no-reply@auth.test"}
-	raw := Compose(from, Message{To: "a@b.test", Subject: "Ändrat lösenord", Text: "Hej\nlong " + strings.Repeat("x", 200), HTML: "<p>Hej</p>"}, time.Now())
+	raw := compose(from, Message{To: "a@b.test", Subject: "Ändrat lösenord", Text: "Hej\nlong " + strings.Repeat("x", 200), HTML: "<p>Hej</p>"}, time.Now())
 	msg, err := mail.ReadMessage(strings.NewReader(string(raw)))
 	if err != nil {
 		t.Fatal(err)
@@ -212,8 +213,9 @@ func TestSMTPSendsAndStartTLSIsRequired(t *testing.T) {
 
 func TestQueueDeliversInTheBackground(t *testing.T) {
 	c := &Capture{}
-	Configure(c, Site{})
-	t.Cleanup(func() { Configure(nil, Site{}) })
+	Configure(c)
+	SetSite(Site{})
+	t.Cleanup(func() { Configure(nil); SetSite(Site{}) })
 	if !Enabled() {
 		t.Fatal("not enabled with a sender")
 	}
@@ -221,7 +223,8 @@ func TestQueueDeliversInTheBackground(t *testing.T) {
 	if _, ok := c.WaitFor("a@b.test", "One"); !ok {
 		t.Fatal("the queued message was not sent")
 	}
-	Configure(nil, Site{})
+	Configure(nil)
+	SetSite(Site{})
 	Enqueue(context.Background(), Message{To: "a@b.test", Subject: "Two"})
 	time.Sleep(50 * time.Millisecond)
 	if len(c.Messages()) != 1 || Enabled() {
@@ -277,15 +280,17 @@ func TestEmailsAreCountedByStatusAndTraced(t *testing.T) {
 	slog.SetDefault(slog.New(trace.LogHandler{Handler: slog.NewJSONHandler(&logged, nil)}))
 	previousDelays := retryDelays
 	retryDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { slog.SetDefault(old); retryDelays = previousDelays; Configure(nil, Site{}) })
+	t.Cleanup(func() { slog.SetDefault(old); retryDelays = previousDelays; Configure(nil); SetSite(Site{}) })
 	count := func(s string) float64 { return promtest.ToFloat64(emails.WithLabelValues(s)) }
 	queued, sentBefore, failed := count("queued"), count("sent"), count("failed")
 
 	c := &Capture{}
-	Configure(c, Site{})
+	Configure(c)
+	SetSite(Site{})
 	Enqueue(context.Background(), Message{To: "a@b.test", Subject: "One"})
 	c.WaitFor("a@b.test", "One")
-	Configure(failing{}, Site{})
+	Configure(failing{})
+	SetSite(Site{})
 	Enqueue(trace.With(context.Background(), "4bf92f3577b34da6a3ce929d0e0e4736"), Message{To: "a@b.test", Subject: "Two"})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

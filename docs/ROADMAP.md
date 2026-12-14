@@ -516,6 +516,12 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - [x] No secrets or personal data in logs. The images run as non-root with read-only root filesystems. (2026-11-21; see 1.0 above.)
 - [ ] All docs listed above are current, including the recreated app-to-Guardian communication diagrams: a
       documentation review before 1.0 (owner, 2026-12-11), as the chart had.
+- [ ] When freezing `00001_init.sql`: reword `ErrSchemaRevision` (it says the first migration is still
+      edited in place, and to recreate the database) into "this database is from another Guardian", and
+      keep the fingerprint check (review, 2026-12-14).
+- [ ] Before 1.1 (the first release that must upgrade in place): a CI job that applies the new release's
+      migrations to a database of the previous minor while that minor's end-to-end tests run against it,
+      as "Versioning" above promises (review, 2026-12-14).
 - [ ] Once the release workflow has published the images, the chart defaults `backend.image.repository` and
       `frontend.image.repository` to `ghcr.io/krysset/guardian-backend` and `-frontend` (owner, 2026-12-11), so
       only `issuerURL`, the Secret and a route remain required.
@@ -647,6 +653,26 @@ for post-quantum alone. Decided (owner, 2026-12-09):
   administrator account cannot turn it off. No warning when off (owner: a conscious choice); the metric
   `guardian_admins_without_second_factor` stays. An app's own "Require two-factor" is unaffected. **Done
   2026-12-10** (P10).
+
+### Full review (2026-12-14)
+A review of the chart, code, tests and structure. All 379 tests passed; coverage 80.5% of statements.
+Decided (owner): fix these now, in one patch:
+- **Database timeouts** (15s statement, 5s lock, 1m idle in transaction, adjustable): no store function
+  took a context and nothing bounded a query, so one held lock could hold the pool's connections without
+  end (shown with a test). Maintenance pools (migrations, CLI) bound only lock waits. The test harness's
+  advisory lock opts out. Passing request contexts through the store stays a possible later change.
+- **Audit entries in the change's transaction** for rights changes (A35): store functions take
+  `events ...AuditEvent` and write them before committing, adding what only they know (new ids, the
+  erasure date); other entries stay best-effort and are counted.
+- **Chart:** replicas spread over nodes; one helper for the database connection settings; `extraEnv`
+  refuses chart-set names (a test keeps the list equal to the templates); stale text fixed.
+- **Tests:** a sweep of the handler-checked group and app routes against outsiders, owners of other groups
+  and admins of other apps; the emergency CLI commands and the scheduled backup run end to end; CI runs
+  govulncheck (also weekly and before releases) and shuffles test order.
+- Then, as two more patches: the shared account rules moved out of `web` into `internal/account` (owner:
+  now), and a settings snapshot replaced the package-level copies of settings and the `Configure` functions
+  that set them (owner: the cheap option, a read-only `config.Config` set once, rather than handing each
+  package its settings): `internal/settings`. `api` no longer imports `web`. Both done 2026-12-14.
 
 ### The chart's values, reviewed (owner, 2026-12-11)
 A review for naming, structure and clarity. Decided:
@@ -824,6 +850,7 @@ it, with the public key published in the repository and the release notes.
 - 2026-12-10: two-factor for the roles can be turned off at install time (`REQUIRE_ROLE_MFA`, default on). Next: build-time customization of Guardian's look, to be discussed first.
 - 2026-12-10: the look can be set at run time (chart `theme`, `THEME_*`): title, nine colours, background, logo, favicon; theming leaves the not-planned list.
 - 2026-12-10: database roles, step 1: the bundled Postgres' superuser is `postgres`, Guardian's role owns its database and nothing more, all passwords from the Secret; a warning when Guardian runs as a superuser. Step 2 (migrations before start, as their own role) next.
+- 2026-12-14: full review (chart, code, tests, structure): database timeouts, rights changes audited in their transaction, replicas spread over nodes, a route sweep and CLI tests, govulncheck in CI; then the `account` package and the settings snapshot.
 - 2026-12-03: hosted logos and profile pictures and passkey-only accounts moved into 1.0 (owner); hosted images built.
 - 2026-12-03: passkey-only accounts built (U22).
 - 2026-12-03: hardening from the 1.x list built (new-sign-in emails, the administrator metric, `login_after` bound to its request, sliding rate limits, signed backups, TLS to the bundled Postgres, reset reasons from a list); `/metrics` within the namespace accepted.

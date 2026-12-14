@@ -118,11 +118,10 @@ func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string
 		fmt.Fprintln(c.stderr, ".")
 		return 0
 	}
-	app, secret, err := api.Register(reg)
+	app, secret, err := api.Register(reg, ch.event("app.created", map[string]any{"name": reg.AppName(), "groups": len(reg.Groups)}))
 	if err != nil {
 		return c.fail(err)
 	}
-	ch.audit("app.created", map[string]any{"name": app.Name, "app": app.ID, "groups": len(reg.Groups)})
 	if credentials != "" {
 		content := "CLIENT_ID=" + app.ClientID + "\n"
 		if secret != "" {

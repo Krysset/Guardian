@@ -1,8 +1,6 @@
 package main
 
 import (
-	"guardian/internal/theme"
-
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +16,7 @@ import (
 	"guardian/internal/config"
 	"guardian/internal/mail"
 	db "guardian/internal/store"
+	"guardian/internal/theme"
 )
 
 // The runbook commands for keys (docs/INSTALL.md, "Keys"):
@@ -230,7 +229,8 @@ func resetAllTOTP(c cli, ch change, cfg config.Config) int {
 		from, look := *m.From, theme.EmailFor(cfg.Theme)
 		from.Name = look.Title
 		mail.Configure(mail.SMTP{Host: m.Host, Port: m.Port, Username: m.Username, Password: m.Password,
-			Security: m.Security, From: from}, mail.Site{Name: look.Title, Host: backup.IssuerHost(cfg.IssuerURL), Colors: look.Email})
+			Security: m.Security, From: from})
+		mail.SetSite(mail.Site{Name: look.Title, Host: backup.IssuerHost(cfg.IssuerURL), Colors: look.Email})
 	}
 	n, err := db.RemoveAllTOTP()
 	if err != nil {

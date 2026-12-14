@@ -13,17 +13,17 @@ import (
 	"mime"
 	"net/http"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
-	"guardian/internal/config"
+	"guardian/internal/account"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	"guardian/internal/mail"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 	"guardian/internal/theme"
 )
@@ -114,26 +114,6 @@ type Link struct{ Label, Href string }
 
 // field is the data of the "password" template.
 type field struct{ ID, Autocomplete, Error, Hint string }
-
-// footerLinks are the optional Help and Privacy links in the footer of every page.
-var footerLinks struct{ HelpURL, PrivacyURL string }
-
-// requireEmail makes an email address mandatory at sign-up (REQUIRE_EMAIL).
-var requireEmail bool
-
-// Configure must be called once at startup, before serving. The configuration is already validated.
-func Configure(cfg config.Config) {
-	footerLinks.HelpURL = cfg.HelpURL
-	footerLinks.PrivacyURL = cfg.PrivacyURL
-	requireEmail = cfg.Mail.RequireEmail
-	loginLimits = config.DefaultLoginLimits
-	if l := cfg.LoginLimits; l.Window > 0 && l.PerAccountAndIP > 0 && l.PerIP > 0 {
-		loginLimits = l
-	}
-}
-
-// RequireEmail reports whether sign-up needs an email address.
-func RequireEmail() bool { return requireEmail && mail.Enabled() }
 
 // asset is a static file as served: its bytes (the stylesheet with its links versioned), a gzipped copy when
 // that is smaller (text formats), its version (a hash of the bytes) and its type.
@@ -272,10 +252,12 @@ var funcs = template.FuncMap{
 		}
 		return "/static/" + t.t.AppleIcon + "?v=" + t.files[t.t.AppleIcon].version
 	},
-	"footer": func() any { return footerLinks },
+	"footer": func() any {
+		return struct{ HelpURL, PrivacyURL string }{settings.Get().HelpURL, settings.Get().PrivacyURL}
+	},
 	// mail reports whether Guardian sends email: the email field, "Forgot password?" and resets need it.
 	"mail":         mail.Enabled,
-	"requireEmail": RequireEmail,
+	"requireEmail": account.RequireEmail,
 	"field": func(id, autocomplete, errText, hint string) field {
 		return field{ID: id, Autocomplete: autocomplete, Error: errText, Hint: hint}
 	},
@@ -316,7 +298,7 @@ const contentSecurityPolicy = "default-src 'none'; style-src 'self'; script-src 
 // Render writes the named page with the headers every sign-in page needs.
 func Render(w http.ResponseWriter, status int, name string, data Page) {
 	if (name == "signup" || (name == "forgot" && !data.Sent)) && data.PoW == nil {
-		if p, err := NewPoW(); err != nil {
+		if p, err := newPoW(); err != nil {
 			slog.Error("failed to make a proof-of-work puzzle", "error", err)
 		} else {
 			data.PoW = &p
@@ -395,8 +377,8 @@ func failPage(w http.ResponseWriter, r *http.Request, p *fault.Problem) {
 	Render(w, p.Status, "error", page)
 }
 
-// ServerError is Fail for a server error with its cause.
-func ServerError(w http.ResponseWriter, r *http.Request, err error) {
+// serverError is Fail for a server error with its cause.
+func serverError(w http.ResponseWriter, r *http.Request, err error) {
 	Fail(w, r, fault.Internal.From(err))
 }
 
@@ -407,41 +389,6 @@ func init() {
 
 // NotFoundHandler answers unknown addresses with the "Page not found" page.
 func NotFoundHandler(w http.ResponseWriter, r *http.Request) { Fail(w, r, fault.PageNotFound) }
-
-// ScopeLines describes what an app will get for each scope, one line each, in the words of the consent page.
-// The standard scopes come first, in a fixed order; others follow in the order given.
-func ScopeLines(appName string, scopes []db.Scope) []string {
-	order := map[string]int{"openid": 1, "profile": 2, "email": 3, "groups": 4, "offline_access": 5}
-	scopes = slices.Clone(scopes)
-	slices.SortStableFunc(scopes, func(a, b db.Scope) int {
-		ra, rb := order[a.Name], order[b.Name]
-		if ra == 0 {
-			ra = 99
-		}
-		if rb == 0 {
-			rb = 99
-		}
-		return ra - rb
-	})
-	lines := make([]string, 0, len(scopes))
-	for _, s := range scopes {
-		switch s.Name {
-		case "openid":
-			lines = append(lines, "Who you are (an id that never changes, not your name)")
-		case "profile":
-			lines = append(lines, "Your name, username, picture, language and time zone")
-		case "email":
-			lines = append(lines, "Your email address")
-		case "groups":
-			lines = append(lines, "Your groups that are linked to "+appName)
-		case "offline_access":
-			lines = append(lines, "Stay signed in while your "+Title()+" session lasts")
-		default:
-			lines = append(lines, s.Description)
-		}
-	}
-	return lines
-}
 
 // serveStatic serves the files under static/. Requests with the current ?v= are cached for a year; others
 // for an hour, with an ETag. Text formats go gzipped to browsers that accept it.

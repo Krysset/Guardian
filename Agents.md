@@ -43,14 +43,23 @@ current: they are the hand-off between sessions.
     golang/go `go1.27.4` tag with Go 1.26, owner approved; it unpacks to `go/`) and put its `bin` first on
     `PATH`. The repo needs Go 1.27 (`crypto/mldsa`).
   - **Owner's PC shell** (`device_bash`, a Linux VM with the repo at `$HOME/mnt/Guardian`): git, python3, tar,
-    gcc. No Go, Postgres, Docker or network.
+    gcc, node 22. No Postgres or Docker. Since 2026-12-13 it reaches **github.com** (not proxy.golang.org, not
+    golang.org vanity paths), and the Go 1.27 tarball in `.tools` runs there (unpack to `$HOME/gt`).
   - **Docker runs only on the owner's PC.** The owner checks the image, compose and the Grafana flow.
-- **Go modules** come from `backend/vendor/` (git-ignored; the owner runs `go mod vendor` on Windows). Tar it in
-  the VM and unpack it in the cloud copy. When dependencies change, write the code that imports them first, then
-  the owner runs `go get`, `go mod tidy` and `go mod vendor` in `backend`. Access to the owner's Go module cache
-  was denied by policy; do not ask again.
-- **Build and test in the cloud:** `GOFLAGS=-mod=vendor GOPROXY=off GOTOOLCHAIN=local`, and for database tests
-  `GUARDIAN_TEST_DB=1 DB_HOST=127.0.0.1 DB_USER=postgres DB_NAME=guardian_test`; run with `-race -p 1`.
+- **Go modules (since 2026-12-13):** fetched in the PC VM from their GitHub mirrors. Copy `backend` to
+  `$HOME/bk`, append `replace` lines for the vanity paths (`golang.org/x/crypto => github.com/golang/crypto
+  v0.58.0`, likewise `x/sync`, `x/sys`, `x/text`, `x/term`; `filippo.io/age => github.com/FiloSottile/age`,
+  `filippo.io/hpke => github.com/FiloSottile/hpke`, `go.uber.org/multierr => github.com/uber-go/multierr`,
+  `go.uber.org/mock => github.com/uber-go/mock`, `google.golang.org/protobuf =>
+  github.com/protocolbuffers/protobuf-go`, `rsc.io/qr => github.com/rsc/qr`, each at the go.mod version), then
+  `GOFLAGS=-mod=mod GOPROXY=direct GOSUMDB=off GOPRIVATE=* go mod tidy -e && go mod vendor`. Tar `go.mod`,
+  `go.sum` and `vendor` (that go.mod has the replaces, so it is a scratch copy, never the repo's) and stage it.
+  In the cloud keep it outside the repo and build with `-modfile=<scratch go.mod>`, the vendor dir symlinked
+  into `backend/` (listed in `.git/info/exclude`). `.tools/cloud-setup/` on the PC holds `env.sh` (Go, Postgres
+  and test settings), `minihelm.tar.gz` and the chart checks. New dependencies: still the owner's `go get`.
+- **Build and test in the cloud:** `. env.sh` (from `.tools/cloud-setup`): `GOFLAGS="-mod=vendor
+  -modfile=..."`, `GOPROXY=off GOTOOLCHAIN=local`, and `GUARDIAN_TEST_DB=1 DB_HOST=127.0.0.1 DB_USER=postgres
+  DB_NAME=guardian_test`. Test packages take turns through an advisory lock, so `-p 1` is not needed.
 - **Moving files:**
   - PC to cloud: `git archive` (or `tar`) into a file in the repo, `device_stage_files` it, delete it afterwards.
   - Cloud to PC: `git diff --no-renames --binary` into `/mnt/user-data/outputs/`, `device_commit_files`, check
@@ -73,8 +82,9 @@ current: they are the hand-off between sessions.
   the image comes from the owner's own registry (no publishing until 0.5); staging uses a Gateway API HTTPRoute
   and the bundled Postgres.
   - **Part 1, the chart.** `charts/guardian` (see `docs/INSTALL.md`). There is no `helm` in
-    either workspace: templates were checked with a scratch renderer (Go templates plus the few sprig functions
-    the chart uses; not in the repo), the schema with Python `jsonschema`. `.github/workflows/chart.yml` runs
+    either workspace: templates are checked with a scratch renderer (since 2026-12-14 Go text/template with the
+    real sprig v3.2.3, fetched from GitHub; `.tools/cloud-setup/minihelm.tar.gz`, `render.sh`, `check.py`;
+    not in the repo), the schema with Python `jsonschema`. `.github/workflows/chart.yml` runs
     the real `helm lint`, `helm template` and kubeconform. Keep the chart to the functions it uses now, or check
     new ones carefully.
   - **Part 2, backup and restore.** `internal/backup` (format, dump, restore, verify,
@@ -127,8 +137,8 @@ current: they are the hand-off between sessions.
   tokens `rt1.<id>.<seq>.<HMAC>` under `key_sealed` (keyring AAD `refresh_token.key_sealed:<id>`, in
   encryptedValues/ReplaceEncryptedValue), row lock, seq/rotated_at; grace by the DB clock; older genuine token
   revokes the sign-in, made-up = invalid_grant;
-  `token.reuse_detected`, reason `refresh_token_reused`); `oidc.RefreshReuseGrace` from `REFRESH_REUSE_GRACE`
-  (0 to 5m, chart `config.refreshReuseGrace`). Revoke by family. `httpx.ValidAppRedirectURI(raw, native)` and
+  `token.reuse_detected`, reason `refresh_token_reused`); `settings.Get().RefreshReuseGrace` (`REFRESH_REUSE_GRACE`,
+  0 to 5m, chart `config.tokens.refreshReuseGrace`). Revoke by family. `httpx.ValidAppRedirectURI(raw, native)` and
   `httpx.RedirectURIMatches` (loopback IP any port). `oidc/cors.go`: discovery/JWKS `*`, token/userinfo/revoke
   for redirect origins (`corsApps`, narrowed per app by `corsForApp`), never credentials.
   `backchannel_logout_uris TEXT[]` (max 10, admin-only), notices unnest it. Tests: `e2e/publicapps_test.go`.
@@ -225,7 +235,7 @@ current: they are the hand-off between sessions.
   machineAPI/memberDetails pointers), REF3 (UpdateApp/UpdateAccount one COALESCE UPDATE), REF5 (no
   `email_verified_at`; UpdateProfile/UpdateUsername gone, tests use `testutil.SetProfile`).
   O5b done: api `delegated`/`listDelegated` (api.go), `appSettings.problem(public, creating)` + `deref`,
-  web `CountReauthAttempt`/`ReauthPasswordOK`/`ReauthSucceeded` (one ReauthLimit/Window), `refuseSilently`
+  web `CountReauthAttempt`/`ReauthPasswordOK`/`ReauthSucceeded` (one `reauthLimit`/`ReauthAttemptWindow`, now in `account`), `refuseSilently`
   in authorize, finishSignIn one tail, `web.SetOwnPassword`. Skipped from REF8: a generic store.Limit type
   (little gain).
   O5c done: `internal/logout` (Send, SetKeys via oidc.SetKeys; web injection gone; RevokeSession returns
@@ -312,7 +322,7 @@ current: they are the hand-off between sessions.
   (developers) + `Cause` (logged only); `Reason.With(detail)`, `.From(err)`; both are a `fault.Failure`.
   API: `httpx.Fail(w, r, failure)` writes `{error, message, detail, trace_id}` and logs 5xx with cause, route,
   stack (`httpx.LogProblem`, `fault.Stack`); `httpx.Error/ErrorCode/StatusCode` are gone. Pages: `web.Fail(w,
-  r, failure)` / `web.ServerError(w, r, err)` render error.html with heading (`errorHeadings` by code),
+  r, failure)` / `web.serverError(w, r, err)` render error.html with heading (`errorHeadings` by code),
   message, Reference, and Detail only for `broken_link` (`authError.Detail` names the redirect_uri / client).
   Sign-in page texts are `fault.X.Message`. `internal/trace`: ids, `With/ID`, `FromParent/Parent`
   (traceparent), `LogHandler` (adds trace_id to records logged with a context; main and e2e wrap their
@@ -405,6 +415,28 @@ current: they are the hand-off between sessions.
   `continueas.html` (S8b) when signed in.
   - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
     forever on a WaitForFirstConsumer claim: the CI upgrade step timed out).
+- **Exports (2026-12-14, owner: "only export what is necessary or intended as a public interface").** 65
+  package-level names that no other package used (66 with `tlspolicy.Mode`) became unexported, with a type-checked tool (scratch
+  `unexport`: go/types over every package and its tests; a name stays exported when another package or test
+  uses it, or when it is in the API of something that stays exported). **Keep it that way: export a name only
+  when another package needs it.** Methods and struct fields were not part of it (JSON, templates and
+  interfaces need many of them); going through them one by one is for later (owner: no hurry). No CI
+  check for exports (owner: not necessary). `tlspolicy.Mode` followed by hand (its variable became `current`).
+- **Full review (2026-12-14), patch 1 of 3.** See ROADMAP "Full review". Database timeouts:
+  `config.DBTimeouts` (`DB_STATEMENT_TIMEOUT` 15s, `DB_LOCK_TIMEOUT` 5s, `DB_IDLE_IN_TRANSACTION_TIMEOUT` 1m,
+  chart `database.timeouts`) set as runtime params in `store.openPool`; `cfg.DB.ForMaintenance()` (lock 30s only)
+  for migrations (own pool in `initializeDB`), `guardian migrate` and every CLI `connect`; testutil's advisory-lock
+  session sets both to 0. Audit: `store.AuditEvent`/`db.Event(...)`; rights-changing store functions take
+  `events ...AuditEvent` and call `writeEvents(tx, events, key, value...)` before commit (A35,
+  `store/audit_tx_db_test.go`); `db.Audit` stays for the rest and counts failures
+  (`guardian_audit_write_failures_total`). **A new rights change passes its event to the store, not db.Audit.**
+  Chart: `guardian.dbConnection` helper, `guardian.spread` (`spreadAcrossNodes`), `extraEnv` refuses chart-set
+  names (`TestExtraEnvRefusesWhatTheChartSets`). `httpx.lookupSession` tells a DB error from no session (503).
+  `web.ReauthAttemptWindow` (was `ReauthWindow`, clashing with httpx's). Tests: `e2e/route_rights_test.go`
+  (handler-checked routes vs outsiders), `cmd/guardian/commands_test.go` (keys, mfa reset, scheduled backup).
+  CI: govulncheck job (weekly too), `-shuffle=on`. Patch 2 (done): `internal/account` (see the layout below),
+  moved mechanically (declarations with their docs; `auth.SealJSON`/`OpenJSON` replace web's seal/unseal).
+  Patch 3 (done): `internal/settings` (see the layout below); `api` no longer imports `web`.
 - **Chart values reviewed (2026-12-11, P14).** New layout in install order (see ROADMAP "The chart's values,
   reviewed"): `backend.*` for the backend pods, `proxies.*`, `config.{sessions,accounts,loginLimits,tokens,mail,log}`,
   `database.{name,user,migrationUser}` shared, secrets set where used (SMTP at `config.mail.passwordKey`). Real
@@ -444,8 +476,8 @@ current: they are the hand-off between sessions.
   **Open: remind the owner to try some colours (`THEME_COLORS` in `.env`) to see how well the worked-out
   palette adjusts (asked 2026-12-10).**
 - **Role two-factor optional (2026-12-10):** `REQUIRE_ROLE_MFA` / chart `config.accounts.requireTwoFactorForRoles` (default true,
-  owner: one setting for admins, owners and app admins; install time only; silent when off). `store.SetRoleMFA`
-  (set by `httpx.Configure`) makes `requirementReason` return ""; role routes use `httpx.RequireRoleMFASession`
+  owner: one setting for admins, owners and app admins; install time only; silent when off). `store.RoleMFA()`
+  (`settings.Get().RequireRoleMFA`) false makes `requirementReason` return ""; role routes use `httpx.RequireRoleMFASession`
   (AdminOnly, `delegated` and `listDelegated` in `api/api.go`). `factorGuard` keeps
   `RequireMFASession` on purpose. Tests: `e2e/rolemfa_test.go`, `TestRoleMFAIsOnUnlessTurnedOff`. The dev compose sets
   `REQUIRE_ROLE_MFA: "false"` (owner, 2026-12-10). **Next:
@@ -574,8 +606,8 @@ current: they are the hand-off between sessions.
   - **Part 6, abuse protection: committed (`20fd053`).** `web/login.go`: the account is looked up first;
     failures count under `login:account:<id or lowercased login>:ip:<ip>` (5 per 15 minutes) and `login:ip:<ip>`
     (50); a refusal runs `auth.DummyVerify`. The numbers are `config.LoginLimits` (`LOGIN_FAILURE_WINDOW`,
-    `LOGIN_MAX_FAILURES_PER_ACCOUNT_IP`, `LOGIN_MAX_FAILURES_PER_IP`; chart `config.loginLimits`), applied by
-    `web.Configure`; a zero value keeps `config.DefaultLoginLimits`. `honeypotHit(r, form)` in `web/signup.go` (audit `honeypot`, metric
+    `LOGIN_MAX_FAILURES_PER_ACCOUNT_IP`, `LOGIN_MAX_FAILURES_PER_IP`; chart `config.loginLimits`), read from
+    `settings.Get().LoginLimits` (`config.Defaults()` holds the defaults). `honeypotHit(r, form)` in `web/signup.go` (audit `honeypot`, metric
     label `honeypot`), used by sign-up and `/forgot`. e2e: `TRUSTED_PROXY_HOPS=1`, and `browser.ip` is sent as
     `X-Forwarded-For` to act from another address.
   - **Part 5, keys: committed (`c453ea7`).** `auth/crypto.go` is the keyring (`ParseKeyring`, `SetKeyring`,
@@ -600,7 +632,7 @@ current: they are the hand-off between sessions.
     password (5 failures per 15 minutes per account) and moves `auth_time` (`db.Reauthenticate`). Protected
     today: username (`PATCH /me` only when `username` is in the body), email, password. **Every new protected
     change (two-factor, recovery codes, sessions, connected apps, deletion) must call `RequireReauth`.**
-- Tests: 379 (2026-12-11), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
+- Tests: 387 (2026-12-14), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
 
 ## Repository map
 - `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
@@ -618,16 +650,30 @@ current: they are the hand-off between sessions.
   - `internal/config/` — every environment variable in one place, validated at startup; all problems reported
     at once. `backend/.env.example` lists them.
   - `internal/server/` — wiring: database, keys, the two routers, both listeners, clean shutdown.
-    `server.Configure(cfg, keys)` configures `httpx`, `web` and `oidc`; the e2e tests call it too.
+    `server.Configure(cfg, keys)` sets the settings snapshot (`settings.Set`) and builds the passkey relying
+    party and the signing keys; the e2e tests call it too.
+  - `internal/settings/` — the configuration as one read-only snapshot (2026-12-14, review patch 3):
+    `settings.Set(cfg)` once at startup (server, and the CLI's `loadConfig`), `settings.Get()` wherever a value
+    is needed, `settings.Title()`. Until set it holds `config.Defaults()`. **No package keeps its own copy of a
+    setting; tests change one with `testutil.Settings(t, func(c *config.Config){...})`** (httpx's own tests
+    have `withSettings`). Built state stays with its package: `mail.Configure(sender)` + `mail.SetSite`,
+    `passkey.Configure`, `tlspolicy.Configure`, keys, `web.SetTheme`. `httpx.Issuer()` is a function now.
     - Public `:3001`: Home, sign-in pages, OIDC, `/api/v1`, `/static/`. Unknown paths get the HTML 404 page.
     - Internal `:3002`: `/metrics`, `/healthz`, `/readyz`.
-  - HTTP packages; dependencies point one way: `httpx` <- `web` <- `oidc` <- `api`; `internalapi` uses only
-    `httpx`.
+  - HTTP packages; dependencies point one way: `httpx` <- `account` <- `web` <- `oidc` <- `api`, and `api`
+    uses `account` directly (since 2026-12-14 it does not import `web`); everything reads `settings`;
+    `internalapi` uses only `httpx`.
+    - `internal/account/` — the account rules the sign-in pages and the API share (2026-12-14, review): names
+      and passwords and sign-up (`account.go`), the second factor and its setup (`secondfactor.go`), confirming
+      it's you (`reauth.go`), confirmation emails (`email.go`), group requests (`requests.go`), notifications and
+      summaries (`notifications.go`), `ScopeLines`. Renders nothing; `doc.go` says what belongs there. **A rule
+      both web and api need goes here, never in web.**
     - `internal/httpx/` — settings (`Issuer`, session timeouts, cookie names), JSON responses and errors
       (`Fail`, `LogProblem`, `Recover`, `Trace`, `DecodeJSON`), `ClientIP`, `SafeReturnTo` (only `/authorize?...`),
       `ValidRedirectURI`, session cookie and CSRF helpers, `Authenticate`, `AdminOnly`, `RequireSameOrigin`,
       request metrics, `RateLimited`.
-    - `internal/web/` — Home and the sign-in pages (see "Sign-in pages" below).
+    - `internal/web/` — Home and the sign-in pages, as pages (see "Sign-in pages" below); `oidc` renders its
+      consent and logout pages through it.
     - `internal/oidc/` — `oidc.go` (discovery, JWKS), `authorize.go` (authorize, consent, no-access, the
       temporary-password check), `token.go` (`/token`, `issueTokens` — the one place that decides whether a user
       may have tokens — `/revoke`), `userinfo.go`, `client.go` (client_credentials), `logout.go` (RP-initiated
@@ -698,7 +744,7 @@ current: they are the hand-off between sessions.
   an in-memory background queue with retries (`Enqueue`; lost on restart, by decision), `Capture` for tests.
   The emails (E1 confirm, E2 reset, E3 password changed, E5 email changing) render from one `email` value
   through `templates/email.html` and `email.txt`; inline styles, light colours. Times in the account's
-  `zoneinfo` (`time/tzdata` is in the binary). `Mask` hides addresses (`a•••@example.com`).
+  `zoneinfo` (`time/tzdata` is in the binary). `mail.mask` hides addresses (`a•••@example.com`).
 - Config: `SMTP_HOST` (empty = email off), `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_SECURITY`,
   `MAIL_FROM` (its name is the site name in emails), `REQUIRE_EMAIL`. Compose sends to Mailpit (port 3003 UI).
 - `internal/web/email.go`: S2b `/signup/inbox` (resend, change address), S12 `/confirm`, S10 `/forgot`, S11

@@ -107,8 +107,8 @@ type RefreshKeys struct {
 	Open func(sealed, aad string) ([]byte, error)
 }
 
-// RefreshKeyAAD binds a sign-in's sealed key to its row, as keyring values are.
-func RefreshKeyAAD(id string) string { return "refresh_token.key_sealed:" + id }
+// refreshKeyAAD binds a sign-in's sealed key to its row, as keyring values are.
+func refreshKeyAAD(id string) string { return "refresh_token.key_sealed:" + id }
 
 // rotatingToken is token number seq of the sign-in id, under its key.
 func rotatingToken(id string, seq int, key []byte) string {
@@ -151,7 +151,7 @@ func NewRotatingRefresh(familyID, appID, accountID, sessionID string, scopes []s
 	if _, err := rand.Read(key); err != nil {
 		return "", err
 	}
-	sealed, err := keys.Seal(key, RefreshKeyAAD(familyID))
+	sealed, err := keys.Seal(key, refreshKeyAAD(familyID))
 	if err != nil {
 		return "", err
 	}
@@ -230,7 +230,7 @@ func RotateRefreshToken(token, appID string, grace time.Duration, keys RefreshKe
 	if !sealed.Valid || seq > current {
 		return Rotation{}, ErrInvalidGrant
 	}
-	key, err := keys.Open(sealed.String, RefreshKeyAAD(id))
+	key, err := keys.Open(sealed.String, refreshKeyAAD(id))
 	if err != nil {
 		return Rotation{}, err
 	}
@@ -288,7 +288,7 @@ func RevokeRefreshToken(token, tokenHash, appID string, keys RefreshKeys) (bool,
 	if err != nil || !sealed.Valid || seq > current {
 		return false, err
 	}
-	key, err := keys.Open(sealed.String, RefreshKeyAAD(id))
+	key, err := keys.Open(sealed.String, refreshKeyAAD(id))
 	if err != nil {
 		return false, err
 	}

@@ -17,7 +17,7 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         app.kubernetes.io/component: backend
-        guardian.dev/database-client: "true"
+        {{- include "guardian.databaseClient" . | nindent 8 }}
       annotations:
         # kubectl logs and exec mean the backend unless told otherwise (not the migrate init container).
         kubectl.kubernetes.io/default-container: backend
@@ -147,4 +147,7 @@ spec:
       {{- with .Values.backend.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "guardian.spread" (dict "pod" .Values.backend "selector" (include "guardian.backendSelector" .)) | trim }}
+      {{- . | nindent 6 }}
       {{- end }}

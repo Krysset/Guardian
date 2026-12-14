@@ -100,12 +100,11 @@ func createApp(w http.ResponseWriter, r *http.Request) {
 	if !httpx.RequireReauth(w, r) {
 		return
 	}
-	app, secret, err := req.add()
+	app, secret, err := req.add(nil, db.Event("app.created", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"name": req.Name}))
 	if err != nil {
 		appFail(w, r, err)
 		return
 	}
-	db.Audit("app.created", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"name": app.Name})
 
 	resp := map[string]any{"app": app}
 	if secret != "" {
@@ -158,7 +157,7 @@ func (req *createAppRequest) prepare() *fault.Problem {
 
 // add creates the prepared app with its single-app groups, all or nothing, and returns its secret for an
 // app with one ("" otherwise).
-func (req createAppRequest) add(groups ...db.SingleAppGroup) (db.App, string, error) {
+func (req createAppRequest) add(groups []db.SingleAppGroup, events ...db.AuditEvent) (db.App, string, error) {
 	secret, secretHash := "", ""
 	if req.ClientType == "confidential" {
 		var err error
@@ -176,7 +175,7 @@ func (req createAppRequest) add(groups ...db.SingleAppGroup) (db.App, string, er
 		GroupIDs: req.GroupIDs, RequireMFA: deref(req.RequireMFA), SigningAlg: deref(req.SigningAlg),
 		RequirePKCE:  req.RequirePKCE == nil || *req.RequirePKCE,
 		OwnerGroupID: deref(req.OwnerGroupID),
-	}, *req.Scopes, secretHash, groups...)
+	}, *req.Scopes, secretHash, groups, events...)
 	return app, secret, err
 }
 
@@ -246,7 +245,10 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	switch err := db.SetAppAccess(id, req.AccessRule, req.GroupIDs, req.MachineAPI, req.MemberDetails); {
+	switch err := db.SetAppAccess(id, req.AccessRule, req.GroupIDs, req.MachineAPI, req.MemberDetails,
+		db.Event("app.access_changed", httpx.AccountID(r), id, httpx.ClientIP(r),
+			map[string]any{"access_rule": req.AccessRule, "groups": req.GroupIDs, "machine_api": req.MachineAPI,
+				"member_details": req.MemberDetails, "via": via})); {
 	case errors.Is(err, sql.ErrNoRows):
 		httpx.Fail(w, r, fault.AppNotFound)
 		return
@@ -257,9 +259,6 @@ func setAppAccess(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Internal.From(err).With("failed to update the app"))
 		return
 	}
-	db.Audit("app.access_changed", httpx.AccountID(r), id, httpx.ClientIP(r),
-		map[string]any{"access_rule": req.AccessRule, "groups": req.GroupIDs, "machine_api": req.MachineAPI,
-			"member_details": req.MemberDetails, "via": via})
 	app, err := db.GetApp(id)
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err).With("failed to load the app"))
@@ -303,11 +302,10 @@ func deleteApp(w http.ResponseWriter, r *http.Request) {
 	if !httpx.RequireReauth(w, r) {
 		return
 	}
-	if err := db.RemoveApp(app.ID); err != nil {
+	if err := db.RemoveApp(app.ID, db.Event("app.removed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"app": app.ID, "name": app.Name})); err != nil {
 		appFail(w, r, err)
 		return
 	}
-	db.Audit("app.removed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"app": app.ID, "name": app.Name})
 	httpx.NoContent(w)
 }
 
@@ -439,19 +437,7 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	if req.OwnerGroupID != nil && !validOwnerGroup(w, r, *req.OwnerGroupID) {
 		return
 	}
-	app, err := db.UpdateApp(current.ID, db.AppUpdate{
-		PrettyName: req.PrettyName, Description: req.Description, HomepageURL: req.HomepageURL,
-		BackchannelLogoutURIs: req.BackchannelLogoutURIs, RefreshMode: req.RefreshMode, RedirectURIs: req.RedirectURIs,
-		PostLogoutRedirectURIs: req.PostLogoutRedirectURIs, Scopes: req.Scopes,
-		IsFirstParty: req.IsFirstParty, Enabled: req.Enabled, AccessTokenTTL: req.AccessTokenTTLSeconds,
-		RequireMFA: req.RequireMFA, SigningAlg: req.SigningAlg, OwnerGroupID: req.OwnerGroupID,
-		RequirePKCE: req.RequirePKCE,
-	})
-	if err != nil {
-		appFail(w, r, err)
-		return
-	}
-	detail := map[string]any{"app": app.ID, "via": via}
+	detail := map[string]any{"app": current.ID, "via": via}
 	if req.OwnerGroupID != nil {
 		detail["owner_group"] = *req.OwnerGroupID
 	}
@@ -467,7 +453,18 @@ func updateApp(w http.ResponseWriter, r *http.Request) {
 	if req.RequirePKCE != nil {
 		detail["require_pkce"] = *req.RequirePKCE
 	}
-	db.Audit("app.updated", httpx.AccountID(r), app.ID, httpx.ClientIP(r), detail)
+	app, err := db.UpdateApp(current.ID, db.AppUpdate{
+		PrettyName: req.PrettyName, Description: req.Description, HomepageURL: req.HomepageURL,
+		BackchannelLogoutURIs: req.BackchannelLogoutURIs, RefreshMode: req.RefreshMode, RedirectURIs: req.RedirectURIs,
+		PostLogoutRedirectURIs: req.PostLogoutRedirectURIs, Scopes: req.Scopes,
+		IsFirstParty: req.IsFirstParty, Enabled: req.Enabled, AccessTokenTTL: req.AccessTokenTTLSeconds,
+		RequireMFA: req.RequireMFA, SigningAlg: req.SigningAlg, OwnerGroupID: req.OwnerGroupID,
+		RequirePKCE: req.RequirePKCE,
+	}, db.Event("app.updated", httpx.AccountID(r), current.ID, httpx.ClientIP(r), detail))
+	if err != nil {
+		appFail(w, r, err)
+		return
+	}
 	httpx.JSON(w, http.StatusOK, app)
 }
 
@@ -501,11 +498,11 @@ func rotateAppSecret(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
-	if err := db.RotateAppSecret(app.ID, auth.HashToken(secret), time.Duration(req.GraceSeconds)*time.Second); err != nil {
+	if err := db.RotateAppSecret(app.ID, auth.HashToken(secret), time.Duration(req.GraceSeconds)*time.Second,
+		db.Event("app.secret_rotated", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"grace_seconds": req.GraceSeconds, "via": via})); err != nil {
 		appFail(w, r, err)
 		return
 	}
-	db.Audit("app.secret_rotated", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"grace_seconds": req.GraceSeconds, "via": via})
 	httpx.JSON(w, http.StatusCreated, map[string]any{"client_secret": secret}) // shown once; only the hash is stored
 }
 

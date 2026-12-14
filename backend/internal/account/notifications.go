@@ -1,8 +1,4 @@
-package web
-
-// Notifications that are not about security (U19): each kind can come as an email each time, in a daily
-// summary, or not at all, chosen per account under Account → Notifications. Security emails are not here:
-// they always come.
+package account
 
 import (
 	"context"
@@ -16,6 +12,10 @@ import (
 	"guardian/internal/trace"
 )
 
+// Notifications that are not about security (U19): each kind can come as an email each time, in a daily
+// summary, or not at all, chosen per account under Account → Notifications. Security emails are not here:
+// they always come.
+
 // NotificationKind is one kind of notification an account can choose how to get.
 type NotificationKind struct {
 	Key   string `json:"kind"`
@@ -25,15 +25,17 @@ type NotificationKind struct {
 }
 
 const (
-	KindGroupRequest        = "group_request"
-	KindGroupRequestUnowned = "group_request_unowned"
+	// KindNewSignIn is the notification setting of the new-sign-in email.
+	KindNewSignIn           = "new_sign_in"
+	kindGroupRequest        = "group_request"
+	kindGroupRequestUnowned = "group_request_unowned"
 )
 
-// NotificationKinds are every kind, in the order the account area shows them.
-var NotificationKinds = []NotificationKind{
+// notificationKinds are every kind, in the order the account area shows them.
+var notificationKinds = []NotificationKind{
 	{KindNewSignIn, "security", "Sign-ins from a new browser or device", "An email when your account is signed in to from a browser it has not used before."},
-	{KindGroupRequest, "owner", "Requests to join your groups", "When someone asks to join a group you own."},
-	{KindGroupRequestUnowned, "admin", "Requests to join groups without owners", "Guardian administrators decide these."},
+	{kindGroupRequest, "owner", "Requests to join your groups", "When someone asks to join a group you own."},
+	{kindGroupRequestUnowned, "admin", "Requests to join groups without owners", "Guardian administrators decide these."},
 }
 
 // NotificationKindsFor returns the kinds the account can receive: everyone the security kinds, group owners
@@ -48,7 +50,7 @@ func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
 		return nil, err
 	}
 	var out []NotificationKind
-	for _, k := range NotificationKinds {
+	for _, k := range notificationKinds {
 		if k.Panel == "security" || (k.Panel == "owner" && owner) || (k.Panel == "admin" && admin) {
 			out = append(out, k)
 		}
@@ -57,12 +59,12 @@ func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
 }
 
 // NotificationsURL is the account-area page with the choices, linked from every email that has them.
-func NotificationsURL() string { return httpx.Issuer + "/account/notifications" }
+func NotificationsURL() string { return httpx.Issuer() + "/account/notifications" }
 
 // notify sends one notification as the account chose: compose builds the email for "now", and title and
 // link are its line in the daily summary. about is the account the notification names, or "" (see
 // db.QueueNotification).
-func notify(ctx context.Context, acct db.Account, about, kind, title, link string, compose func() mail.Message) {
+func Notify(ctx context.Context, acct db.Account, about, kind, title, link string, compose func() mail.Message) {
 	d, err := db.NotificationDelivery(acct.ID, kind)
 	if err != nil {
 		slog.Error("failed to read a notification setting", "error", err)
@@ -109,14 +111,14 @@ func WaitBackground(ctx context.Context) error {
 	}
 }
 
-// SummaryInterval is how often the daily summaries are checked for.
-var SummaryInterval = 10 * time.Minute
+// summaryInterval is how often the daily summaries are checked for.
+var summaryInterval = 10 * time.Minute
 
 // StartSummaries sends the daily summaries until ctx ends. Every replica runs it, but each round runs on
 // one replica only (db.RunAlone); each summary goes out once anyway (db.TakeSummary).
 func StartSummaries(ctx context.Context) {
 	go func() {
-		t := time.NewTicker(SummaryInterval)
+		t := time.NewTicker(summaryInterval)
 		defer t.Stop()
 		for {
 			select {

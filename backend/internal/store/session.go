@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -202,18 +201,16 @@ func SaveConsent(accountID, appID string, scopes []string) error {
 	return err
 }
 
-// Audit appends to audit_log. Failures are logged, never returned: auditing must not break a request.
+// Audit appends to audit_log on its own, for events that are not a change to who may sign in or do what:
+// sign-ins, refusals, a user's own password, email or second factor. Failures are logged and counted
+// (AuditFailures), never returned: such auditing must not break a request. A change to who may sign in or
+// do what (A35) writes its entry in the change's own transaction instead (AuditEvent), so the two commit
+// together or not at all.
 func Audit(eventType, accountID, appID, ip string, meta map[string]any) {
-	if meta == nil {
-		meta = map[string]any{}
-	}
-	b, _ := json.Marshal(meta)
-	_, err := GetDatabaseConnection().Exec(
-		`INSERT INTO audit_log (event_type, actor_account_id, actor_app_id, ip_address, metadata)
-		 VALUES ($1, NULLIF($2, '')::uuid, NULLIF($3, '')::uuid, NULLIF($4, '')::inet, $5::jsonb)`,
-		eventType, accountID, appID, ip, string(b))
-	if err != nil {
-		slog.Error("failed to write the audit log", "error", err)
+	e := AuditEvent{Event: eventType, Actor: accountID, App: appID, IP: ip, Meta: meta}
+	if err := e.write(GetDatabaseConnection()); err != nil {
+		auditFailures.Add(1)
+		slog.Error("failed to write the audit log", "event", eventType, "error", err)
 	}
 }
 

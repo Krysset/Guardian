@@ -167,6 +167,27 @@
           "type": "string",
           "pattern": "^[a-z_][a-z0-9_]{0,62}$",
           "description": "A plain lowercase Postgres name (with the bundled Postgres, not postgres)."
+        },
+        "timeouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "statement": {
+              "type": "string",
+              "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|h))+)$",
+              "description": "A Go duration such as 15s, or 0s for no limit."
+            },
+            "lock": {
+              "type": "string",
+              "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|h))+)$",
+              "description": "A Go duration such as 15s, or 0s for no limit."
+            },
+            "idleInTransaction": {
+              "type": "string",
+              "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|h))+)$",
+              "description": "A Go duration such as 15s, or 0s for no limit."
+            }
+          }
         }
       },
       "if": {
@@ -252,6 +273,71 @@
       "properties": {
         "extraEnv": {
           "type": "object",
+          "description": "Settings Guardian reads that the chart has no value for. A name the chart sets itself is refused: set its value instead (a second copy would make which one applies unclear).",
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "ADMIN_INITIAL_PASSWORD",
+                "AUDIT_RETENTION",
+                "BACKUP_S3_ACCESS_KEY_ID",
+                "BACKUP_S3_BUCKET",
+                "BACKUP_S3_CA_FILE",
+                "BACKUP_S3_ENDPOINT",
+                "BACKUP_S3_NAME",
+                "BACKUP_S3_PATH_STYLE",
+                "BACKUP_S3_PREFIX",
+                "BACKUP_S3_REGION",
+                "BACKUP_S3_SECRET_ACCESS_KEY",
+                "BACKUP_S3_STORAGE_CLASS",
+                "DB_HOST",
+                "DB_IDLE_IN_TRANSACTION_TIMEOUT",
+                "DB_LOCK_TIMEOUT",
+                "DB_MAX_CONNS",
+                "DB_MIGRATE",
+                "DB_MIGRATE_GRANT_TO",
+                "DB_NAME",
+                "DB_PASSWORD",
+                "DB_PORT",
+                "DB_SSLMODE",
+                "DB_SSLROOTCERT",
+                "DB_STATEMENT_TIMEOUT",
+                "DB_USER",
+                "DELETION_GRACE_PERIOD",
+                "HELP_URL",
+                "INTERNAL_ADDR",
+                "ISSUER_URL",
+                "KEY_ENCRYPTION_KEYS_FILE",
+                "LOGIN_FAILURE_WINDOW",
+                "LOGIN_MAX_FAILURES_PER_ACCOUNT_IP",
+                "LOGIN_MAX_FAILURES_PER_IP",
+                "LOG_FORMAT",
+                "LOG_LEVEL",
+                "MAIL_FROM",
+                "PRIVACY_URL",
+                "PUBLIC_ADDR",
+                "REFRESH_REUSE_GRACE",
+                "REQUIRE_EMAIL",
+                "REQUIRE_ROLE_MFA",
+                "SESSION_IDLE_TIMEOUT",
+                "SESSION_MAX_LIFETIME",
+                "SIGNING_KEY_LIFETIME",
+                "SMTP_HOST",
+                "SMTP_PASSWORD",
+                "SMTP_PORT",
+                "SMTP_SECURITY",
+                "SMTP_USERNAME",
+                "THEME_BACKGROUND_COLOR",
+                "THEME_BACKGROUND_IMAGE",
+                "THEME_COLORS",
+                "THEME_FAVICON",
+                "THEME_LOGO",
+                "THEME_TITLE",
+                "TLS_POST_QUANTUM",
+                "TRUSTED_PROXY_CIDRS",
+                "TRUSTED_PROXY_HOPS"
+              ]
+            }
+          },
           "additionalProperties": {
             "type": "string"
           }
@@ -485,6 +571,21 @@
         "replicaCount": {
           "type": "integer",
           "minimum": 1
+        },
+        "spreadAcrossNodes": {
+          "type": "string",
+          "enum": [
+            "",
+            "ScheduleAnyway",
+            "DoNotSchedule"
+          ],
+          "description": "Spread the replicas over nodes: ScheduleAnyway (prefer), DoNotSchedule (require), or \"\" (off)."
+        },
+        "topologySpreadConstraints": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "if": {
@@ -814,6 +915,21 @@
         },
         "affinity": {
           "type": "object"
+        },
+        "spreadAcrossNodes": {
+          "type": "string",
+          "enum": [
+            "",
+            "ScheduleAnyway",
+            "DoNotSchedule"
+          ],
+          "description": "Spread the replicas over nodes: ScheduleAnyway (prefer), DoNotSchedule (require), or \"\" (off)."
+        },
+        "topologySpreadConstraints": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },

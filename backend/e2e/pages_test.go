@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"guardian/internal/config"
+	"guardian/internal/settings"
 	"guardian/internal/testutil"
-	"guardian/internal/web"
 )
 
 // The sign-in pages of 0.1 (docs/PAGES.md S1-S9), driven like a browser without JavaScript.
@@ -401,14 +401,13 @@ func TestE2EAbuseProtection(t *testing.T) {
 	newTestEnv(t)
 	// A lower per-address limit than the default 50: every failure costs a full password check, which the
 	// race detector makes slow, and the rule is the same at any number.
-	limited := testConfig
-	limited.LoginLimits = config.LoginLimits{Window: 15 * time.Minute, PerAccountAndIP: 5, PerIP: 8}
-	web.Configure(limited)
-	t.Cleanup(func() { web.Configure(testConfig) })
+	testutil.Settings(t, func(c *config.Config) {
+		c.LoginLimits = config.LoginLimits{Window: 15 * time.Minute, PerAccountAndIP: 5, PerIP: 8}
+	})
 	testutil.CreateAccount(t, "kass")
 	bot := newBrowser(t)
 	bot.ip = "198.51.100.7"
-	for i := 0; i < limited.LoginLimits.PerIP; i++ {
+	for i := 0; i < settings.Get().LoginLimits.PerIP; i++ {
 		resp := bot.login(fmt.Sprintf("guess%d", i), "wrong-password-1", "")
 		drain(resp)
 		if resp.StatusCode != http.StatusUnauthorized {

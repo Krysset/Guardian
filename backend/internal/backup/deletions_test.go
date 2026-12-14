@@ -21,7 +21,7 @@ func signedLog(t *testing.T, ids ...string) string {
 		entries = append(entries, d)
 	}
 	var b bytes.Buffer
-	if err := WriteDeletions(&b, testRing, entries); err != nil {
+	if err := writeDeletions(&b, testRing, entries); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()
@@ -84,7 +84,7 @@ func TestDeletionLogsMustBeSigned(t *testing.T) {
 			t.Errorf("%s: SplitDeletions accepted", name) // there, what follows the signature is the backup
 		}
 	}
-	if _, err := ReadDeletions(strings.NewReader(forgedEntry), testRing); !errors.Is(err, ErrUnsigned) {
+	if _, err := ReadDeletions(strings.NewReader(forgedEntry), testRing); !errors.Is(err, errUnsigned) {
 		t.Errorf("a changed entry: %v, want ErrUnsigned", err)
 	}
 	// --allow-unsigned (a nil keyring) takes a changed log, but not a malformed one.
@@ -101,7 +101,7 @@ func signedLogWith(t *testing.T, ring *auth.Keyring, id string) string {
 	var d db.Deletion
 	d.AccountID = id
 	var b bytes.Buffer
-	if err := WriteDeletions(&b, ring, []db.Deletion{d}); err != nil {
+	if err := writeDeletions(&b, ring, []db.Deletion{d}); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()

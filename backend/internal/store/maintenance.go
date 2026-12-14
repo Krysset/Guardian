@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"strconv"
 	"time"
+
+	"guardian/internal/settings"
 )
 
 // StartMaintenance deletes expired rows (tokens, codes, sessions, counters) every hour until ctx ends.
@@ -68,10 +70,7 @@ func cleanup() {
 		slog.Error("removing single-app groups of deleted apps failed", "error", err)
 	}
 	// Deleted accounts whose grace period has ended.
-	erased, err := EraseDueAccounts()
-	for _, id := range erased {
-		Audit("account.erased", "", "", "", map[string]any{"target": id, "by": "schedule"})
-	}
+	erased, err := EraseDueAccounts() // each audited in its own transaction
 	if err != nil {
 		slog.Error("erasing deleted accounts failed", "error", err)
 	}
@@ -101,13 +100,10 @@ func LastBackupTimes() (map[string]time.Time, error) {
 	return out, rows.Err()
 }
 
-// AuditRetention is how long audit entries are kept (AUDIT_RETENTION, about six months by default).
-var AuditRetention = 183 * 24 * time.Hour
-
 // auditPruneBatch keeps each delete short, so a large first clean-up never holds locks for long.
 const auditPruneBatch = 5000
 
-// PruneAudit deletes audit entries older than AuditRetention, oldest first and in batches, and returns how
+// PruneAudit deletes audit entries older than AUDIT_RETENTION, oldest first and in batches, and returns how
 // many it deleted. The deletion log is separate and is never pruned: restores need it.
 func PruneAudit() (int64, error) {
 	var total int64
@@ -115,7 +111,7 @@ func PruneAudit() (int64, error) {
 		res, err := GetDatabaseConnection().Exec(
 			`DELETE FROM audit_log WHERE id IN (
 				SELECT id FROM audit_log WHERE occurred_at < now() - make_interval(secs => $1) LIMIT $2)`,
-			AuditRetention.Seconds(), auditPruneBatch)
+			settings.Get().AuditRetention.Seconds(), auditPruneBatch)
 		if err != nil {
 			return total, err
 		}
@@ -131,11 +127,11 @@ func PruneAudit() (int64, error) {
 type RemovedGroup struct{ ID, Key string }
 
 // RemoveOrphanedSingleAppGroups deletes single-app groups whose app was deleted longer ago than
-// AuditRetention (A27): by then no audit entry refers to the group's history any more.
+// AUDIT_RETENTION (A27): by then no audit entry refers to the group's history any more.
 func RemoveOrphanedSingleAppGroups() ([]RemovedGroup, error) {
 	rows, err := GetDatabaseConnection().Query(
 		`DELETE FROM user_group WHERE bound_app_deleted_at < now() - make_interval(secs => $1) AND NOT is_system
-		 RETURNING id, key`, AuditRetention.Seconds())
+		 RETURNING id, key`, settings.Get().AuditRetention.Seconds())
 	if err != nil {
 		return nil, err
 	}

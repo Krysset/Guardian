@@ -1,7 +1,5 @@
 package e2e
 
-// What apps without a secret need, native and in the browser (the Mastro requirements, M3 to M7).
-
 import (
 	"html"
 	"net/http"
@@ -11,10 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"guardian/internal/oidc"
+	"guardian/internal/config"
 	db "guardian/internal/store"
 	"guardian/internal/testutil"
 )
+
+// What apps without a secret need, native and in the browser (the Mastro requirements, M3 to M7).
 
 // Every refresh replaces the refresh token. A retry with the old one within the grace period gets the same
 // new one; after it, the old one ends the sign-in's whole chain, the copy the app holds included.
@@ -67,9 +67,7 @@ func TestE2ERotatingRefreshTokens(t *testing.T) {
 	}
 
 	// Past the grace period, the old token is a copy someone else holds: everything from this sign-in ends.
-	saved := oidc.RefreshReuseGrace
-	oidc.RefreshReuseGrace = 0
-	t.Cleanup(func() { oidc.RefreshReuseGrace = saved })
+	testutil.Settings(t, func(c *config.Config) { c.RefreshReuseGrace = 0 })
 	time.Sleep(10 * time.Millisecond)
 	if status, body := refresh(r1); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Fatalf("an old token after the grace period: %d %v", status, body)

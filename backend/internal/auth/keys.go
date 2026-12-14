@@ -132,7 +132,7 @@ func algOf(pub crypto.PublicKey) string {
 		}
 	case *mldsa.PublicKey:
 		if p.Parameters() == mldsa.MLDSA87() {
-			return MLDSA87
+			return mldsa87
 		}
 	}
 	return ""
@@ -142,7 +142,7 @@ func algOf(pub crypto.PublicKey) string {
 var signingMethods = map[string]jwt.SigningMethod{
 	"RS256": jwt.SigningMethodRS256,
 	"ES256": jwt.SigningMethodES256,
-	MLDSA87: signingMethodMLDSA87{},
+	mldsa87: signingMethodMLDSA87{},
 }
 
 func signingKeyAAD(kid string) string { return AAD("signing_key", "private_key_encrypted", kid) }
@@ -191,7 +191,7 @@ func NewSigningKey(alg string) (db.SigningKey, error) {
 		priv, err = rsa.GenerateKey(rand.Reader, 2048)
 	case "ES256":
 		priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	case MLDSA87:
+	case mldsa87:
 		priv, err = mldsa.GenerateKey(mldsa.MLDSA87())
 	default:
 		return db.SigningKey{}, fmt.Errorf("unknown signing algorithm %q", alg)
@@ -271,7 +271,7 @@ func jwkToPublicKey(raw []byte) (crypto.PublicKey, error) {
 		}
 		return pub, nil
 	case "AKP":
-		if j.Alg != MLDSA87 {
+		if j.Alg != mldsa87 {
 			return nil, fmt.Errorf("unsupported algorithm %q", j.Alg)
 		}
 		pub, err := dec(j.Pub)

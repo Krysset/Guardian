@@ -17,8 +17,8 @@ var (
 	ErrNoPassword = errors.New("the account has no password")
 	// ErrLastPasskey: the key is the last one of an account without a password.
 	ErrLastPasskey = errors.New("the last passkey of an account without a password")
-	// ErrPasswordless: the account signs in with passkeys only, so its keys cannot all be removed.
-	ErrPasswordless = errors.New("the account signs in with passkeys only")
+	// errPasswordless: the account signs in with passkeys only, so its keys cannot all be removed.
+	errPasswordless = errors.New("the account signs in with passkeys only")
 )
 
 // RemovePassword removes the account's password. The caller has checked that one of its passkeys signs in

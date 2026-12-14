@@ -1,15 +1,5 @@
 package web
 
-// Proof of work (ALTCHA-style). A form that bots like carries a puzzle: a salt and the SHA-256 of the salt
-// followed by a secret number from 0 to PoWMax. The browser's script finds the number by trying them all
-// (about half a second), and sends it with the form. A person barely notices; a bot pays for every
-// attempt. The puzzle travels sealed with the keyring, so every replica can check it, and each one is
-// accepted once.
-//
-// Where: always on sign-up (the page and /api/v1/signup) and forgot-password, and on sign-in once an
-// address has failed PoWAfterFailures times. Without JavaScript the puzzle cannot be solved, so those
-// forms explain that; signing in stays possible until an address fails repeatedly.
-
 import (
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,21 +14,32 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"guardian/internal/auth"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
 )
+
+// Proof of work (ALTCHA-style). A form that bots like carries a puzzle: a salt and the SHA-256 of the salt
+// followed by a secret number from 0 to PoWMax. The browser's script finds the number by trying them all
+// (about half a second), and sends it with the form. A person barely notices; a bot pays for every
+// attempt. The puzzle travels sealed with the keyring, so every replica can check it, and each one is
+// accepted once.
+//
+// Where: always on sign-up (the page and /api/v1/signup) and forgot-password, and on sign-in once an
+// address has failed powAfterFailures times. Without JavaScript the puzzle cannot be solved, so those
+// forms explain that; signing in stays possible until an address fails repeatedly.
 
 var (
 	// PoWMax is the largest secret number. The browser tries half of them on average: about a third of a
 	// second on a laptop, a second or two on an older phone, and it starts when the page opens. Tests set it
 	// low.
 	PoWMax = 50000
-	// PoWAfterFailures is how many failed sign-ins from an address make its sign-in form carry a puzzle.
-	PoWAfterFailures = 3
-	// PoWAfterAccountFailures is how many failed sign-ins to one account, from any addresses, make every
+	// powAfterFailures is how many failed sign-ins from an address make its sign-in form carry a puzzle.
+	powAfterFailures = 3
+	// powAfterAccountFailures is how many failed sign-ins to one account, from any addresses, make every
 	// sign-in to it answer a puzzle. It slows guessing spread over many addresses without locking anyone out.
-	PoWAfterAccountFailures = 10
+	powAfterAccountFailures = 10
 )
 
 // powLifetime is how long a puzzle may be answered: long enough to fill in a form slowly.
@@ -59,8 +60,8 @@ type sealedPoW struct {
 	Expires   int64  `json:"e"`
 }
 
-// NewPoW makes a puzzle.
-func NewPoW() (PoW, error) {
+// newPoW makes a puzzle.
+func newPoW() (PoW, error) {
 	salt := make([]byte, 12)
 	if _, err := rand.Read(salt); err != nil {
 		return PoW{}, err
@@ -71,7 +72,7 @@ func NewPoW() (PoW, error) {
 	}
 	p := PoW{Algorithm: "SHA-256", Salt: hex.EncodeToString(salt), Max: PoWMax}
 	p.Challenge = powHash(p.Salt, n.String())
-	if p.Token, err = seal("pow", sealedPoW{p.Salt, p.Challenge, time.Now().Add(powLifetime).Unix()}); err != nil {
+	if p.Token, err = auth.SealJSON("pow", sealedPoW{p.Salt, p.Challenge, time.Now().Add(powLifetime).Unix()}); err != nil {
 		return PoW{}, err
 	}
 	return p, nil
@@ -83,10 +84,10 @@ func powHash(salt, number string) string {
 }
 
 var (
-	// ErrPoWMissing: no answer came with the form, as from a browser without JavaScript.
-	ErrPoWMissing = errors.New("the form came without the answer to its puzzle")
-	// ErrPoWInvalid: a wrong, expired or already used answer.
-	ErrPoWInvalid = errors.New("the answer to the form's puzzle is wrong, expired or used already")
+	// errPoWMissing: no answer came with the form, as from a browser without JavaScript.
+	errPoWMissing = errors.New("the form came without the answer to its puzzle")
+	// errPoWInvalid: a wrong, expired or already used answer.
+	errPoWInvalid = errors.New("the answer to the form's puzzle is wrong, expired or used already")
 )
 
 var powChecks = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -103,25 +104,25 @@ func init() {
 	}
 }
 
-// CheckPoW checks the answer to a puzzle: the sealed token and the number found. form names the form for
+// checkPoW checks the answer to a puzzle: the sealed token and the number found. form names the form for
 // the metric.
-func CheckPoW(form, token, number string) error {
+func checkPoW(form, token, number string) error {
 	result := "invalid"
 	defer func() { powChecks.WithLabelValues(form, result).Inc() }()
 	if token == "" || number == "" {
 		result = "missing"
-		return ErrPoWMissing
+		return errPoWMissing
 	}
 	var p sealedPoW
-	if len(number) > 12 || !unseal("pow", token, &p) || time.Now().Unix() > p.Expires {
-		return ErrPoWInvalid
+	if len(number) > 12 || !auth.OpenJSON("pow", token, &p) || time.Now().Unix() > p.Expires {
+		return errPoWInvalid
 	}
 	if _, err := strconv.ParseUint(number, 10, 64); err != nil || powHash(p.Salt, number) != p.Challenge {
-		return ErrPoWInvalid
+		return errPoWInvalid
 	}
 	fresh, err := db.UseChallenge("pow:"+p.Challenge, time.Unix(p.Expires, 0))
 	if err != nil || !fresh {
-		return ErrPoWInvalid
+		return errPoWInvalid
 	}
 	result = "passed"
 	return nil
@@ -130,10 +131,10 @@ func CheckPoW(form, token, number string) error {
 // checkFormPoW checks a form's puzzle (fields pow and pow_number) and returns the message to show when it
 // fails, or "".
 func checkFormPoW(r *http.Request, form string) string {
-	switch err := CheckPoW(form, r.PostFormValue("pow"), strings.TrimSpace(r.PostFormValue("pow_number"))); {
+	switch err := checkPoW(form, r.PostFormValue("pow"), strings.TrimSpace(r.PostFormValue("pow_number"))); {
 	case err == nil:
 		return ""
-	case errors.Is(err, ErrPoWMissing):
+	case errors.Is(err, errPoWMissing):
 		return fault.NeedsJavaScript.Message
 	default:
 		return fault.CheckFailed.Message
@@ -142,6 +143,6 @@ func checkFormPoW(r *http.Request, form string) string {
 
 // loginNeedsPoW reports whether sign-in from this request's address must answer a puzzle.
 func loginNeedsPoW(r *http.Request) bool {
-	n, err := db.RateLimitCount("login:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), loginLimits.Window)
-	return err == nil && n >= PoWAfterFailures
+	n, err := db.RateLimitCount("login:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), loginLimits().Window)
+	return err == nil && n >= powAfterFailures
 }

@@ -27,6 +27,7 @@ import (
 
 	"guardian/internal/auth"
 	"guardian/internal/config"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 	"guardian/migrations"
 )
@@ -79,6 +80,12 @@ func Setup() error {
 			return
 		}
 		if lockConn, err = conn.Conn(ctx); err != nil {
+			setupErr = err
+			return
+		}
+		// Waiting for the other test processes is the point, so this one session waits without
+		// DB_LOCK_TIMEOUT (it would give up after a few seconds) and without a statement timeout.
+		if _, err = lockConn.ExecContext(ctx, `SET lock_timeout = 0; SET statement_timeout = 0`); err != nil {
 			setupErr = err
 			return
 		}
@@ -252,7 +259,7 @@ func CreateApp(t testing.TB, name string, o AppOptions) (db.App, string) {
 		RedirectURIs: o.RedirectURIs, PostLogoutRedirectURIs: o.PostLogoutURIs, RefreshMode: o.RefreshMode, OwnerGroupID: o.OwnerGroupID,
 		BackchannelLogoutURIs: backchannel, IsFirstParty: o.FirstParty, AccessTokenTTL: o.TTLSeconds,
 		AccessRule: o.AccessRule, GroupIDs: o.GroupIDs, SigningAlg: o.SigningAlg, RequirePKCE: !o.NoPKCE,
-	}, o.Scopes, secretHash)
+	}, o.Scopes, secretHash, nil)
 	if err != nil {
 		t.Fatalf("create app %s: %v", name, err)
 	}
@@ -397,4 +404,15 @@ func SetProfile(t testing.TB, accountID, displayName, email string) {
 	if _, _, err := db.UpdateAccount(accountID, u); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Settings changes the settings (package settings) for the rest of the test: change gets a copy to edit,
+// and the settings before are put back when the test ends.
+func Settings(t testing.TB, change func(*config.Config)) {
+	t.Helper()
+	before := *settings.Get()
+	c := before
+	change(&c)
+	settings.Set(c)
+	t.Cleanup(func() { settings.Set(before) })
 }

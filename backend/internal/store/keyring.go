@@ -133,25 +133,25 @@ func RemoveAllTOTP() (int, error) {
 	return int(n), tx.Commit()
 }
 
-// ReplicaStaleAfter is how long a replica that stopped reporting still counts for ReportPrimaryKey.
-const ReplicaStaleAfter = 3 * time.Minute
+// replicaStaleAfter is how long a replica that stopped reporting still counts for ReportPrimaryKey.
+const replicaStaleAfter = 3 * time.Minute
 
 // ReportPrimaryKey records that replica encrypts with keyID, and reports whether every replica seen within
-// ReplicaStaleAfter encrypts with that same key, so values may be moved to it.
+// replicaStaleAfter encrypts with that same key, so values may be moved to it.
 func ReportPrimaryKey(replica, keyID string) (agreed bool, err error) {
 	if _, err := GetDatabaseConnection().Exec(`INSERT INTO keyring_replica (replica, primary_key, seen_at) VALUES ($1, $2, now())
 		ON CONFLICT (replica) DO UPDATE SET primary_key = EXCLUDED.primary_key, seen_at = now()`, replica, keyID); err != nil {
 		return false, err
 	}
 	err = GetDatabaseConnection().QueryRow(`SELECT NOT EXISTS (SELECT 1 FROM keyring_replica
-		WHERE primary_key <> $1 AND seen_at > now() - make_interval(secs => $2))`, keyID, ReplicaStaleAfter.Seconds()).Scan(&agreed)
+		WHERE primary_key <> $1 AND seen_at > now() - make_interval(secs => $2))`, keyID, replicaStaleAfter.Seconds()).Scan(&agreed)
 	return agreed, err
 }
 
-// ReplicaPrimaryKeys returns the keyring key each replica seen within ReplicaStaleAfter encrypts with.
+// ReplicaPrimaryKeys returns the keyring key each replica seen within replicaStaleAfter encrypts with.
 func ReplicaPrimaryKeys() (map[string]string, error) {
 	rows, err := GetDatabaseConnection().Query(`SELECT replica, primary_key FROM keyring_replica
-		WHERE seen_at > now() - make_interval(secs => $1) ORDER BY replica`, ReplicaStaleAfter.Seconds())
+		WHERE seen_at > now() - make_interval(secs => $1) ORDER BY replica`, replicaStaleAfter.Seconds())
 	if err != nil {
 		return nil, err
 	}

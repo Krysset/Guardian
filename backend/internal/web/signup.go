@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"guardian/internal/account"
 	"guardian/internal/auth"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
@@ -67,17 +68,17 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		show(http.StatusBadRequest)
 		return
 	}
-	if !ValidUsername(username) {
+	if !account.ValidUsername(username) {
 		page.FieldErrors["username"] = fault.UsernameRule.Message
 	}
-	if email == "" && RequireEmail() {
+	if email == "" && account.RequireEmail() {
 		page.FieldErrors["email"] = fault.EmailMissing.Message
 	} else if email != "" {
 		if msg := emailProblem(email); msg != "" {
 			page.FieldErrors["email"] = msg
 		}
 	}
-	if msg := PasswordProblem(password, username); msg != "" {
+	if msg := account.PasswordProblem(password, username); msg != "" {
 		page.FieldErrors["password"] = msg
 	} else if password != password2 {
 		page.FieldErrors["password2"] = fault.PasswordsDiffer.Message
@@ -87,19 +88,19 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	acct, err := CreateAccount(r, username, password, email != "")
+	acct, err := account.CreateAccount(r, username, password, email != "")
 	switch {
-	case errors.Is(err, ErrUsernameTaken):
+	case errors.Is(err, account.ErrUsernameTaken):
 		page.FieldErrors["username"] = fault.UsernameTaken.Message
 		show(http.StatusConflict)
 		return
-	case errors.Is(err, ErrBusy):
+	case errors.Is(err, account.ErrBusy):
 		page.Error = fault.BusySignup.Message
 		show(http.StatusServiceUnavailable)
 		return
-	case errors.Is(err, ErrTooManySignups):
+	case errors.Is(err, account.ErrTooManySignups):
 		page.Error = fault.TooManySignups.Message
-		w.Header().Set("Retry-After", strconv.Itoa(int(SignupWindow.Seconds())))
+		w.Header().Set("Retry-After", strconv.Itoa(int(account.SignupWindow.Seconds())))
 		show(http.StatusTooManyRequests)
 		return
 	case err != nil:
@@ -112,7 +113,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		// address, and be signed in by the link.
 		cookie, err := auth.RandomToken(32)
 		if err == nil {
-			err = SendConfirmation(r.Context(), acct, email, true, auth.HashToken(cookie), returnTo)
+			err = account.SendConfirmation(r.Context(), acct, email, true, auth.HashToken(cookie), returnTo)
 		}
 		if err != nil {
 			Fail(w, r, fault.Internal.From(err).With("failed to send the sign-up confirmation"))

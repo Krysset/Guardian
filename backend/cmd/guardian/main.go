@@ -28,6 +28,7 @@ import (
 
 	"guardian/internal/config"
 	"guardian/internal/server"
+	"guardian/internal/settings"
 	"guardian/internal/tlspolicy"
 	"guardian/internal/trace"
 )
@@ -142,6 +143,8 @@ func flatten(errs []error) []error {
 func loadConfig() (config.Config, error) {
 	cfg, err := config.Load()
 	if err == nil {
+		// Every command runs with the installation's settings (the issuer in emails' links, retention, ...).
+		settings.Set(cfg)
 		err = tlspolicy.Configure(cfg.PostQuantumTLS)
 	}
 	return cfg, err

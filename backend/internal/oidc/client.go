@@ -17,7 +17,7 @@ import (
 // (whose audience is the app) is never accepted where a client token is expected, and the other way round.
 
 // clientTokenAudience is the audience of client tokens: they are for Guardian's own API.
-func clientTokenAudience() string { return httpx.Issuer }
+func clientTokenAudience() string { return httpx.Issuer() }
 
 // issueClientToken answers a client_credentials request.
 func issueClientToken(w http.ResponseWriter, r *http.Request, app db.App) {
@@ -34,7 +34,7 @@ func issueClientToken(w http.ResponseWriter, r *http.Request, app db.App) {
 	now := time.Now()
 	ttl := time.Duration(app.AccessTokenTTL) * time.Second
 	token, err := signingKeys.Sign(app.SigningAlg, jwt.MapClaims{
-		"iss": httpx.Issuer, "sub": app.ClientID, "aud": clientTokenAudience(), "client_id": app.ClientID,
+		"iss": httpx.Issuer(), "sub": app.ClientID, "aud": clientTokenAudience(), "client_id": app.ClientID,
 		"iat": now.Unix(), "exp": now.Add(ttl).Unix(), "jti": jti,
 	}, accessTokenType)
 	if err != nil {
@@ -59,7 +59,7 @@ func VerifyClientToken(authorization string) (clientID string, ok bool) {
 	}
 	claims := jwt.MapClaims{}
 	tok, err := jwt.ParseWithClaims(strings.TrimSpace(authorization[7:]), claims, signingKeys.Keyfunc,
-		jwt.WithValidMethods(auth.Algorithms), jwt.WithIssuer(httpx.Issuer), jwt.WithAudience(clientTokenAudience()),
+		jwt.WithValidMethods(auth.Algorithms), jwt.WithIssuer(httpx.Issuer()), jwt.WithAudience(clientTokenAudience()),
 		jwt.WithExpirationRequired())
 	if err != nil || !tok.Valid {
 		return "", false

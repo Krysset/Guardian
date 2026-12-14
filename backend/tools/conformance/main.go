@@ -76,7 +76,7 @@ func main() {
 			RedirectURIs: []string{base + "/callback"}, PostLogoutRedirectURIs: []string{base + "/post_logout_redirect"},
 			BackchannelLogoutURIs: bcl, IsFirstParty: true, AccessRule: "anyone",
 			RequirePKCE: false,
-		}, []string{"openid", "profile", "email", "groups", "offline_access"}, auth.HashToken(secret))
+		}, []string{"openid", "profile", "email", "groups", "offline_access"}, auth.HashToken(secret), nil)
 		if err != nil {
 			log.Fatal(err)
 		}

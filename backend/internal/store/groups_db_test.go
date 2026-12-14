@@ -146,7 +146,7 @@ func TestAppAccessRule(t *testing.T) {
 
 	// an app created without saying anything is closed
 	closed, err := db.AddApp(db.App{Name: "closed", PrettyName: "Closed", Description: "d", ClientType: "public",
-		RedirectURIs: []string{"https://closed.test/cb"}}, []string{"openid"}, "")
+		RedirectURIs: []string{"https://closed.test/cb"}}, []string{"openid"}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestAppAccessRule(t *testing.T) {
 		t.Errorf("unknown app: %v, want sql.ErrNoRows", err)
 	}
 	if _, err := db.AddApp(db.App{Name: "typo", PrettyName: "Typo", Description: "d", ClientType: "public",
-		RedirectURIs: []string{"https://typo.test/cb"}, GroupIDs: []string{unknown}}, []string{"openid"}, ""); !errors.Is(err, db.ErrGroupNotFound) {
+		RedirectURIs: []string{"https://typo.test/cb"}, GroupIDs: []string{unknown}}, []string{"openid"}, "", nil); !errors.Is(err, db.ErrGroupNotFound) {
 		t.Errorf("creating an app with an unknown group: %v, want ErrGroupNotFound", err)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM app WHERE name = 'typo'`); n != 0 {
@@ -481,7 +481,7 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 		t.Errorf("linking a bound group to another app: %v", err)
 	}
 	if _, err := db.AddApp(db.App{Name: "other", PrettyName: "Other", ClientType: "public", RedirectURIs: []string{"https://o.test/cb"},
-		GroupIDs: []string{bound}}, nil, ""); !errors.Is(err, db.ErrGroupBound) {
+		GroupIDs: []string{bound}}, nil, "", nil); !errors.Is(err, db.ErrGroupBound) {
 		t.Errorf("a new app linked to a bound group: %v", err)
 	}
 	// its own app may unlink and link it again

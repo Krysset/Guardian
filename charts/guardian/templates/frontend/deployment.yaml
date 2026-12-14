@@ -73,4 +73,7 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "guardian.spread" (dict "pod" $fe "selector" (include "guardian.frontendSelector" .)) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
 {{- end }}

@@ -1,9 +1,9 @@
 package web
 
 import (
-	"context"
 	"net/http"
 
+	"guardian/internal/account"
 	"guardian/internal/auth"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
@@ -60,7 +60,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, err := db.GetAccount(accountID)
 	if err != nil {
-		ServerError(w, r, err)
+		serverError(w, r, err)
 		return
 	}
 	if !acct.MustChangePassword {
@@ -75,7 +75,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password, password2 := r.PostFormValue("password"), r.PostFormValue("password2")
-	if msg := PasswordProblem(password, acct.Username); msg != "" {
+	if msg := account.PasswordProblem(password, acct.Username); msg != "" {
 		page.FieldErrors["password"] = msg
 	} else if password != password2 {
 		page.FieldErrors["password2"] = fault.PasswordsDiffer.Message
@@ -86,7 +86,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		show(http.StatusBadRequest)
 		return
 	}
-	if err := SetOwnPassword(r.Context(), acct, password, httpx.ClientIP(r), map[string]any{"replaced_temporary": true}); err != nil {
+	if err := account.SetOwnPassword(r.Context(), acct, password, httpx.ClientIP(r), map[string]any{"replaced_temporary": true}); err != nil {
 		Fail(w, r, fault.Internal.From(err).With("failed to save a new password"))
 		return
 	}
@@ -97,20 +97,4 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
-}
-
-// SetOwnPassword saves a new password the account chose itself, already checked against the rules: hashed,
-// stored (which ends a temporary password and unused reset links), audited with detail, and the account
-// told by email.
-func SetOwnPassword(ctx context.Context, acct db.Account, password, ip string, detail map[string]any) error {
-	hash, err := auth.HashPassword(password)
-	if err == nil {
-		err = db.UpdatePasswordHash(acct.ID, hash)
-	}
-	if err != nil {
-		return err
-	}
-	db.Audit("password.changed", acct.ID, "", ip, detail)
-	NotifyPasswordChanged(ctx, acct)
-	return nil
 }

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"guardian/internal/httpx"
+	"guardian/internal/config"
 	db "guardian/internal/store"
 	"guardian/internal/testutil"
 )
@@ -12,10 +12,7 @@ import (
 // withoutRoleMFA runs the rest of the test with REQUIRE_ROLE_MFA=false.
 func withoutRoleMFA(t *testing.T) {
 	t.Helper()
-	off := testConfig
-	off.RequireRoleMFA = false
-	httpx.Configure(off)
-	t.Cleanup(func() { httpx.Configure(testConfig) })
+	testutil.Settings(t, func(c *config.Config) { c.RequireRoleMFA = false })
 }
 
 // Covers: P10, O4, A24

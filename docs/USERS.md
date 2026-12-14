@@ -138,6 +138,7 @@ which Guardian admins choose (A32). Guardian admins can do all of these for ever
 | A20 | Disable and re-enable the app. | 0.1 / 0.4 | done |
 | A21 | Copy what is needed to configure the app: discovery URL, client id, redirect URIs. | 0.4 | done |
 | A22 | Read the audit log: Guardian admins all of it, app admins the entries about their app (without IP addresses). | 0.1 / 0.4 | done |
+| A35 | Every change to who may sign in or do what (accounts created, changed, deleted, restored or erased; group members, owners, requests and bindings; apps, their access rules and secrets; a second factor reset) is recorded in the audit log in the same transaction: if the entry cannot be written, the change is not made. | 1.0 | done |
 | A24 | Two-factor is required for them, unless the operator turns that off (P10). | 0.3 | done |
 
 ## Guardian admin
@@ -210,6 +211,7 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | P12 | Guardian's database role is not a superuser: the bundled Postgres makes its own superuser (`postgres`, reachable only from inside its pod) apart from Guardian's role and a role for migrations, all with passwords from the Secret. Guardian logs a warning when it runs as a superuser. | 1.0 | done |
 | P13 | Migrations run before Guardian starts, as their own role: an init container runs `guardian migrate` as the migration role, which owns the database and its tables and grants Guardian's role reading and writing rows, emptying tables and using sequences. Guardian's own role cannot create, change or drop tables. External databases get the same two roles (or one, if the operator chooses). | 1.0 | done |
 | P14 | Install with the Helm chart, whose values follow an install (what must be set, how Guardian is reached, the database, its settings, backups, the pods, the cluster) and show Guardian's real defaults; each secret is set where it is used. A value the chart does not know is refused. | 1.0 | done |
+| P15 | A held lock or a slow query fails the request it holds up instead of tying up the pool: each statement of a request, each wait for a lock and each idle open transaction has a limit (`DB_STATEMENT_TIMEOUT` 15s, `DB_LOCK_TIMEOUT` 5s, `DB_IDLE_IN_TRANSACTION_TIMEOUT` 1m; chart `database.timeouts`). Migrations and the operator's commands only bound lock waits. | 1.0 | done |
 
 ## App (machine)
 
@@ -232,6 +234,7 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 ## Change log
 
 - 2026-12-11: P14, the chart's values reorganized after a review (owner: a backend section like the frontend's, secrets with their topic, real defaults, `frontend` keeps its name).
+- 2026-12-14: P15, database timeouts; A35, every change to who may sign in or do what is audited in its own transaction (review).
 - 2026-12-10: P13, migrations before Guardian starts, as their own role (owner: an init container rather than the Job; Guardian's role only reads and writes rows; external databases make both roles).
 - 2026-12-10: P12, Guardian's database role is not a superuser (owner: every password from the Secret, a warning rather than a refusal; migrations as their own role is the next step).
 - 2026-12-10: P11, the look is set at install time (owner: chart values and mounted files, all at run time; nine colours with the rest worked out; links optional; the title also names the emails).

@@ -3,17 +3,18 @@ package api
 import (
 	"database/sql"
 	"errors"
-	"guardian/internal/logout"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/account"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
+	"guardian/internal/logout"
 	"guardian/internal/mail"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
-	"guardian/internal/web"
 )
 
 // The routes behind Home and the account area (0.4): the user's sessions, connected apps, groups and email
@@ -38,7 +39,7 @@ func cancelPendingEmail(w http.ResponseWriter, r *http.Request) {
 // removeMyEmail removes the account's address. A protected change; refused when sign-up requires an
 // address (REQUIRE_EMAIL), since the account would then be one that could not be created.
 func removeMyEmail(w http.ResponseWriter, r *http.Request) {
-	if web.RequireEmail() {
+	if account.RequireEmail() {
 		httpx.Fail(w, r, fault.EmailRequired)
 		return
 	}
@@ -63,7 +64,7 @@ type mySession struct {
 }
 
 func listMySessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := db.ListLiveSessions(httpx.AccountID(r), httpx.SessionIdleTimeout)
+	sessions, err := db.ListLiveSessions(httpx.AccountID(r), settings.Get().SessionIdleTimeout)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -134,7 +135,7 @@ func listMyApps(w http.ResponseWriter, r *http.Request) {
 			accountFail(w, r, err)
 			return
 		}
-		out = append(out, connectedApp{ConnectedApp: a, Sees: web.ScopeLines(a.DisplayName, scopes)})
+		out = append(out, connectedApp{ConnectedApp: a, Sees: account.ScopeLines(a.DisplayName, settings.Title(), scopes)})
 	}
 	httpx.JSON(w, http.StatusOK, list(out))
 }
@@ -147,7 +148,7 @@ func removeMyApp(w http.ResponseWriter, r *http.Request) {
 	}
 	id := httpx.AccountID(r)
 	appID := chi.URLParam(r, "app")
-	notices, err := db.RemoveAppAccess(id, appID)
+	notices, err := db.RemoveAppAccess(id, appID, db.Event("app.access_removed", id, appID, httpx.ClientIP(r), nil))
 	if errors.Is(err, sql.ErrNoRows) {
 		httpx.Fail(w, r, fault.NotUsedApp)
 		return
@@ -157,7 +158,6 @@ func removeMyApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logout.Send(r.Context(), notices)
-	db.Audit("app.access_removed", id, appID, httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
 	httpx.NoContent(w)
 }
 
@@ -206,12 +206,12 @@ func listMyGroups(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"member_of": member, "manages": managed})
 }
 
-// addGroupMemberByLogin adds the account with this exact username or email address. Owners use it: they
-// never search accounts, so the only answers are "added" and "No account has that username or email
-// address". Misses are limited per owner (lookupMisses an hour), so it cannot be used to test addresses.
 // lookupMisses is how many logins that match no account an owner may try in an hour.
 const lookupMisses = 20
 
+// addGroupMemberByLogin adds the account with this exact username or email address. Owners use it: they
+// never search accounts, so the only answers are "added" and "No account has that username or email
+// address". Misses are limited per owner (lookupMisses an hour), so it cannot be used to test addresses.
 func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 	group, via, ok := groupAccess(w, r)
 	if !ok {
@@ -263,12 +263,12 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.NoSuchLogin)
 		return
 	}
-	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt); err != nil {
+	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt,
+		db.Event("group.member_added", httpx.AccountID(r), "", httpx.ClientIP(r),
+			map[string]any{"group": group.ID, "key": group.Key, "account": member.ID, "via": via, "expires_at": req.ExpiresAt})); err != nil {
 		groupFail(w, r, err)
 		return
 	}
-	db.Audit("group.member_added", httpx.AccountID(r), "", httpx.ClientIP(r),
-		map[string]any{"group": group.ID, "key": group.Key, "account": member.ID, "via": via, "expires_at": req.ExpiresAt})
 	httpx.JSON(w, http.StatusOK, map[string]string{"account_id": member.ID, "username": member.Username})
 }
 
@@ -298,17 +298,17 @@ func askToJoinGroup(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	if len([]rune(req.Message)) > web.MaxRequestMessage {
+	if len([]rune(req.Message)) > account.MaxRequestMessage {
 		httpx.Fail(w, r, fault.Invalid.With("message may be up to 500 characters"))
 		return
 	}
-	q, err := web.AskToJoin(r, httpx.AccountID(r), req.GroupID, req.Message)
+	q, err := account.AskToJoin(r, httpx.AccountID(r), req.GroupID, req.Message)
 	switch {
 	case errors.Is(err, db.ErrNotRequestable):
 		httpx.Fail(w, r, fault.NotRequestable)
 	case errors.Is(err, db.ErrAlreadyRequested):
 		httpx.Fail(w, r, fault.AlreadyRequested)
-	case errors.Is(err, web.ErrTooManyRequests):
+	case errors.Is(err, account.ErrTooManyRequests):
 		httpx.Fail(w, r, fault.TooManyRequests)
 	case err != nil:
 		accountFail(w, r, err)

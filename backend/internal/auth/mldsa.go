@@ -7,9 +7,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// MLDSA87 is the post-quantum signature algorithm of CNSA 2.0 (FIPS 204, ML-DSA-87), as JOSE names it
+// mldsa87 is the post-quantum signature algorithm of CNSA 2.0 (FIPS 204, ML-DSA-87), as JOSE names it
 // (RFC 9964). Signatures are 4,627 bytes, so tokens signed with it are about 6 KB larger than with ES256.
-const MLDSA87 = "ML-DSA-87"
+const mldsa87 = "ML-DSA-87"
 
 // signingMethodMLDSA87 signs and verifies JWTs with ML-DSA-87. RFC 9964 signs the JWS signing input
 // directly (no pre-hash) with an empty context.
@@ -17,7 +17,7 @@ type signingMethodMLDSA87 struct{}
 
 var errNotMLDSA87 = errors.New("not an ML-DSA-87 key")
 
-func (signingMethodMLDSA87) Alg() string { return MLDSA87 }
+func (signingMethodMLDSA87) Alg() string { return mldsa87 }
 
 func (signingMethodMLDSA87) Sign(signingString string, key any) ([]byte, error) {
 	sk, ok := key.(*mldsa.PrivateKey)
@@ -39,5 +39,5 @@ func (signingMethodMLDSA87) Verify(signingString string, sig []byte, key any) er
 }
 
 func init() {
-	jwt.RegisterSigningMethod(MLDSA87, func() jwt.SigningMethod { return signingMethodMLDSA87{} })
+	jwt.RegisterSigningMethod(mldsa87, func() jwt.SigningMethod { return signingMethodMLDSA87{} })
 }

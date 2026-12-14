@@ -48,7 +48,7 @@ type RestoreOptions struct {
 	Identities io.Reader
 	// AllowOtherIssuer restores a backup taken under another issuer URL.
 	AllowOtherIssuer bool
-	// AllowUnsigned restores a backup without checking its signature (ErrUnsigned), for one whose keyring
+	// AllowUnsigned restores a backup without checking its signature (errUnsigned), for one whose keyring
 	// key is lost but whose secrets do not need it. Recorded in the audit log.
 	AllowUnsigned bool
 	// Deletions is a deletion log newer than the backup (ReadDeletions): the accounts in it that the backup
@@ -65,8 +65,8 @@ func OlderThanItsName(signed, named time.Time) bool {
 	return !named.IsZero() && signed.Before(named.Add(-time.Minute))
 }
 
-// RecipientList returns the recipients without blank lines and comments.
-func RecipientList(text string) []string {
+// recipientList returns the recipients without blank lines and comments.
+func recipientList(text string) []string {
 	var out []string
 	for _, l := range strings.Split(text, "\n") {
 		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
@@ -79,12 +79,12 @@ func RecipientList(text string) []string {
 // Backup writes a backup to out and a summary to report. Without Execute it only counts the rows and
 // checks the recipients: nothing is written to out and nothing is audited.
 func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.Writer) error {
-	recipients := RecipientList(opt.Recipients)
+	recipients := recipientList(opt.Recipients)
 	if len(recipients) == 0 {
 		return errors.New("no recipient: give the age public key to encrypt the backup to (--recipient or --recipients-file)")
 	}
 	// Encrypting nothing checks that every recipient is a valid public key, before any work is done.
-	if w, err := Encrypt(io.Discard, opt.Recipients); err != nil {
+	if w, err := encrypt(io.Discard, opt.Recipients); err != nil {
 		return err
 	} else if err := w.Close(); err != nil {
 		return err
@@ -93,7 +93,7 @@ func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.W
 		return errors.New("--reason is required with --execute: say why this backup is taken (it goes into the audit log)")
 	}
 
-	snap, err := OpenSnapshot(ctx, db, opt.WithAudit)
+	snap, err := openSnapshot(ctx, db, opt.WithAudit)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.W
 		SchemaRevision:   migrations.InitFingerprint,
 		CreatedAt:        time.Now().UTC().Truncate(time.Second),
 		Issuer:           opt.Issuer,
-		Encryption:       EncryptionAge,
+		Encryption:       encryptionAge,
 		Recipients:       recipients,
 		AuditLogIncluded: opt.WithAudit,
 		Tables:           snap.Counts,
@@ -130,7 +130,7 @@ func Backup(ctx context.Context, db *sql.DB, opt BackupOptions, out, report io.W
 	if err != nil {
 		return err
 	}
-	enc, err := Encrypt(w, opt.Recipients)
+	enc, err := encrypt(w, opt.Recipients)
 	if err != nil {
 		return err
 	}
@@ -189,7 +189,7 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 		}()
 	}
 
-	r, err := NewReader(in)
+	r, err := newReader(in)
 	if err != nil {
 		return err
 	}
@@ -208,16 +208,16 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 		return fmt.Errorf("the backup was taken at %s, this installation is %s: apps would see a new issuer. "+
 			"Add --allow-other-issuer if that is intended", m.Issuer, opt.Issuer)
 	}
-	if err := CheckFresh(ctx, db); err != nil {
+	if err := checkFresh(ctx, db); err != nil {
 		return err
 	}
 
 	payload := io.Reader(r)
-	if m.Encryption == EncryptionAge {
+	if m.Encryption == encryptionAge {
 		if opt.Identities == nil {
 			return errors.New("the backup is encrypted: give the private key with --identity-file, or decrypt it first with `guardian backup decrypt`")
 		}
-		if payload, err = Decrypt(r, opt.Identities); err != nil {
+		if payload, err = decrypt(r, opt.Identities); err != nil {
 			return err
 		}
 	}
@@ -240,7 +240,7 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 		return fmt.Errorf("apply the deletion log: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, payload); err != nil {
-		return fmt.Errorf("%w: %v", ErrDamaged, err)
+		return fmt.Errorf("%w: %v", errDamaged, err)
 	}
 	if err := r.Check(); err != nil {
 		return err
@@ -276,7 +276,7 @@ func Restore(ctx context.Context, db *sql.DB, opt RestoreOptions, in io.Reader, 
 // With identities (or for a decrypted backup) it also decrypts the payload and counts the rows against the
 // manifest, which proves the private key opens it.
 func Verify(in io.Reader, identities io.Reader, report io.Writer) (Manifest, error) {
-	r, err := NewReader(in)
+	r, err := newReader(in)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -284,8 +284,8 @@ func Verify(in io.Reader, identities io.Reader, report io.Writer) (Manifest, err
 	opened := m.Encryption == EncryptionNone || identities != nil
 	if opened {
 		payload := io.Reader(r)
-		if m.Encryption == EncryptionAge {
-			if payload, err = Decrypt(r, identities); err != nil {
+		if m.Encryption == encryptionAge {
+			if payload, err = decrypt(r, identities); err != nil {
 				return m, err
 			}
 		}
@@ -293,7 +293,7 @@ func Verify(in io.Reader, identities io.Reader, report io.Writer) (Manifest, err
 			return m, err
 		}
 		if _, err := io.Copy(io.Discard, payload); err != nil {
-			return m, fmt.Errorf("%w: %v", ErrDamaged, err)
+			return m, fmt.Errorf("%w: %v", errDamaged, err)
 		}
 	}
 	if err := r.Check(); err != nil {
@@ -317,14 +317,14 @@ func Verify(in io.Reader, identities io.Reader, report io.Writer) (Manifest, err
 // DecryptFile turns an encrypted backup into a decrypted one, for a restore inside the cluster that must not
 // see the private key. The output has no trailer if the input turns out to be damaged.
 func DecryptFile(in io.Reader, identities io.Reader, out io.Writer) error {
-	r, err := NewReader(in)
+	r, err := newReader(in)
 	if err != nil {
 		return err
 	}
-	if r.Manifest.Encryption != EncryptionAge {
+	if r.Manifest.Encryption != encryptionAge {
 		return errors.New("the backup is not encrypted")
 	}
-	plain, err := Decrypt(r, identities)
+	plain, err := decrypt(r, identities)
 	if err != nil {
 		return err
 	}
@@ -335,7 +335,7 @@ func DecryptFile(in io.Reader, identities io.Reader, out io.Writer) error {
 		return err
 	}
 	if _, err := io.Copy(w, plain); err != nil {
-		return fmt.Errorf("%w: %v", ErrDamaged, err)
+		return fmt.Errorf("%w: %v", errDamaged, err)
 	}
 	if err := r.Check(); err != nil {
 		return err
@@ -347,7 +347,7 @@ func DecryptFile(in io.Reader, identities io.Reader, out io.Writer) error {
 func countRows(payload io.Reader, m Manifest) error {
 	gz, err := gzip.NewReader(payload)
 	if err != nil {
-		return fmt.Errorf("%w: the payload is not compressed data: %v", ErrDamaged, err)
+		return fmt.Errorf("%w: the payload is not compressed data: %v", errDamaged, err)
 	}
 	got := map[string]int64{}
 	rows, _ := newRowReader(gz, m, nil) // the operator's machine has no keyring: the restore checks the signature
@@ -361,16 +361,16 @@ func countRows(payload io.Reader, m Manifest) error {
 		got[l.Table]++
 	}
 	if err := gz.Close(); err != nil {
-		return fmt.Errorf("%w: %v", ErrDamaged, err)
+		return fmt.Errorf("%w: %v", errDamaged, err)
 	}
 	for _, t := range m.Tables {
 		if got[t.Name] != t.Rows {
-			return fmt.Errorf("%w: %s has %d rows, the manifest says %d", ErrDamaged, t.Name, got[t.Name], t.Rows)
+			return fmt.Errorf("%w: %s has %d rows, the manifest says %d", errDamaged, t.Name, got[t.Name], t.Rows)
 		}
 		delete(got, t.Name)
 	}
 	for name := range got {
-		return fmt.Errorf("%w: rows of %s, which the manifest does not list", ErrDamaged, name)
+		return fmt.Errorf("%w: rows of %s, which the manifest does not list", errDamaged, name)
 	}
 	return nil
 }

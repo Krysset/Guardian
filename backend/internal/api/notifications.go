@@ -4,10 +4,10 @@ import (
 	"net/http"
 	"slices"
 
+	"guardian/internal/account"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
 	db "guardian/internal/store"
-	"guardian/internal/web"
 )
 
 // notificationsView is AC9: where emails go, and how each kind of notification the account can receive
@@ -19,7 +19,7 @@ type notificationsView struct {
 }
 
 type notificationSetting struct {
-	web.NotificationKind
+	account.NotificationKind
 	Delivery db.Delivery `json:"delivery"`
 }
 
@@ -32,7 +32,7 @@ func notificationsOf(w http.ResponseWriter, r *http.Request, accountID string) (
 	if err != nil {
 		return fail(err)
 	}
-	kinds, err := web.NotificationKindsFor(accountID)
+	kinds, err := account.NotificationKindsFor(accountID)
 	if err != nil {
 		return fail(err)
 	}
@@ -78,13 +78,13 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := httpx.AccountID(r)
-	kinds, err := web.NotificationKindsFor(id)
+	kinds, err := account.NotificationKindsFor(id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
 	for k, d := range req.Settings {
-		i := slices.IndexFunc(kinds, func(n web.NotificationKind) bool { return n.Key == k })
+		i := slices.IndexFunc(kinds, func(n account.NotificationKind) bool { return n.Key == k })
 		if i < 0 {
 			httpx.Fail(w, r, fault.Invalid.With("No notification "+k+" for this account"))
 			return

@@ -28,7 +28,7 @@ func writeFile(t *testing.T, payload []byte) []byte {
 }
 
 func readFile(r io.Reader) (Manifest, []byte, error) {
-	br, err := NewReader(r)
+	br, err := newReader(r)
 	if err != nil {
 		return Manifest{}, nil, err
 	}
@@ -58,7 +58,7 @@ func TestFormatRoundTripsAndHoldsBackTheTrailer(t *testing.T) {
 			if !bytes.Equal(got, payload) {
 				t.Fatalf("size %d, %s: payload differs (got %d bytes)", size, name, len(got))
 			}
-			if n, _ := m.Rows("account"); n != 3 || m.Issuer != "https://auth.test" || m.Format != FormatVersion {
+			if n, _ := m.Rows("account"); n != 3 || m.Issuer != "https://auth.test" || m.Format != formatVersion {
 				t.Fatalf("manifest = %+v", m)
 			}
 		}
@@ -79,7 +79,7 @@ func TestFormatDetectsDamage(t *testing.T) {
 		"bytes added":              append(bytes.Clone(file[:header]), append([]byte("extra"), file[header:]...)...),
 	}
 	for name, f := range cases {
-		if _, _, err := readFile(bytes.NewReader(f)); !errors.Is(err, ErrDamaged) {
+		if _, _, err := readFile(bytes.NewReader(f)); !errors.Is(err, errDamaged) {
 			t.Errorf("%s: err = %v, want ErrDamaged", name, err)
 		}
 	}
@@ -93,18 +93,18 @@ func TestFormatRefusesOtherFiles(t *testing.T) {
 		"bad manifest":   "GUARDIAN-BACKUP 1\nnot json\n",
 		"bad encryption": "GUARDIAN-BACKUP 1\n{\"format\":1,\"encryption\":\"rot13\"}\n",
 	} {
-		if _, err := NewReader(strings.NewReader(f)); err == nil {
+		if _, err := newReader(strings.NewReader(f)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	_, err := NewReader(strings.NewReader("GUARDIAN-BACKUP 2\n{}\n"))
+	_, err := newReader(strings.NewReader("GUARDIAN-BACKUP 2\n{}\n"))
 	if err == nil || !strings.Contains(err.Error(), `format "2"`) {
 		t.Errorf("a newer format should say so: %v", err)
 	}
 }
 
 func TestRecipientListSkipsCommentsAndBlankLines(t *testing.T) {
-	got := RecipientList("# Bitwarden: Guardian backup\nage1abc\n\n  age1def  \n")
+	got := recipientList("# Bitwarden: Guardian backup\nage1abc\n\n  age1def  \n")
 	if strings.Join(got, ",") != "age1abc,age1def" {
 		t.Errorf("got %q", got)
 	}

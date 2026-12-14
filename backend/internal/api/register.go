@@ -58,12 +58,12 @@ func ParseRegistration(data []byte) (Registration, error) {
 	return reg, nil
 }
 
-// Register creates the app of a parsed registration and its groups, all or nothing. It returns the app
-// (with the groups linked) and its secret ("" for an app without one).
-func Register(reg Registration) (db.App, string, error) {
+// Register creates the app of a parsed registration and its groups, all or nothing, with events in the
+// same transaction. It returns the app (with the groups linked) and its secret ("" for an app without one).
+func Register(reg Registration, events ...db.AuditEvent) (db.App, string, error) {
 	groups := make([]db.SingleAppGroup, len(reg.Groups))
 	for i, g := range reg.Groups {
 		groups[i] = db.SingleAppGroup{Key: g.Key, DisplayName: g.DisplayName, Description: g.Description}
 	}
-	return reg.add(groups...)
+	return reg.add(groups, events...)
 }

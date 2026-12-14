@@ -2,7 +2,9 @@ package config
 
 import (
 	"bufio"
+	"encoding/json"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,6 +69,9 @@ func TestTheChartShowsGuardiansOwnDefaults(t *testing.T) {
 		"config.tokens.refreshReuseGrace":     cfg.RefreshReuseGrace,
 		"config.auditRetention":               cfg.AuditRetention,
 		"config.loginLimits.window":           cfg.LoginLimits.Window,
+		"database.timeouts.statement":         cfg.DB.Timeouts.Statement,
+		"database.timeouts.lock":              cfg.DB.Timeouts.Lock,
+		"database.timeouts.idleInTransaction": cfg.DB.Timeouts.IdleInTransaction,
 	}
 	for key, want := range durations {
 		got, err := time.ParseDuration(v[key])
@@ -91,6 +96,58 @@ func TestTheChartShowsGuardiansOwnDefaults(t *testing.T) {
 	} {
 		if v[key] != want {
 			t.Errorf("values.yaml %s = %q, Guardian's default is %q", key, v[key], want)
+		}
+	}
+}
+
+// Covers: P14
+// config.extraEnv refuses every variable the chart sets itself (values.schema.json), so a setting cannot be
+// given twice. The list in the schema is exactly the variables the backend's templates write.
+func TestExtraEnvRefusesWhatTheChartSets(t *testing.T) {
+	const chart = "../../../charts/guardian/"
+	set := map[string]bool{}
+	name := regexp.MustCompile(`(?m)^\s*([A-Z][A-Z0-9_]+):\s|- name: ([A-Z][A-Z0-9_]+)`)
+	for _, f := range []string{"templates/backend/configmap.yaml", "templates/backend/deployment.yaml", "templates/_helpers.tpl", "templates/_backup.tpl"} {
+		b, err := os.ReadFile(chart + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range name.FindAllStringSubmatch(string(b), -1) {
+			set[m[1]+m[2]] = true
+		}
+	}
+	b, err := os.ReadFile(chart + "values.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties struct {
+			Config struct {
+				Properties struct {
+					ExtraEnv struct {
+						PropertyNames struct {
+							Not struct {
+								Enum []string `json:"enum"`
+							} `json:"not"`
+						} `json:"propertyNames"`
+					} `json:"extraEnv"`
+				} `json:"properties"`
+			} `json:"config"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(b, &schema); err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]bool{}
+	for _, n := range schema.Properties.Config.Properties.ExtraEnv.PropertyNames.Not.Enum {
+		refused[n] = true
+		if !set[n] {
+			t.Errorf("the schema refuses %s in config.extraEnv, but no template sets it", n)
+		}
+	}
+	for n := range set {
+		if !refused[n] {
+			t.Errorf("the chart sets %s, but the schema lets config.extraEnv set it too", n)
 		}
 	}
 }

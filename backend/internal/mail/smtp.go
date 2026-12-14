@@ -78,7 +78,7 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 	if err != nil {
 		return err
 	}
-	if _, err := w.Write(Compose(s.From, m, time.Now())); err != nil {
+	if _, err := w.Write(compose(s.From, m, time.Now())); err != nil {
 		return err
 	}
 	if err := w.Close(); err != nil {
@@ -87,8 +87,8 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 	return c.Quit()
 }
 
-// Compose builds the message: headers, then a plain-text and an HTML part, both quoted-printable.
-func Compose(from mail.Address, m Message, now time.Time) []byte {
+// compose builds the message: headers, then a plain-text and an HTML part, both quoted-printable.
+func compose(from mail.Address, m Message, now time.Time) []byte {
 	var b bytes.Buffer
 	boundary := randomHex(12)
 	domain := "guardian.invalid"

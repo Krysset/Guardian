@@ -88,7 +88,7 @@ would let revoked access through.
 flowchart LR
   B[Browser] -->|HTTPS| I[Ingress / Gateway]
   subgraph K[Kubernetes cluster]
-    I -->|"/ (exactly), /account, /admin, /_app"| F["Frontend pods<br/>(0.4, nginx planned)"]
+    I -->|"/ (exactly), /account, /admin, /_app"| F["Frontend pods<br/>(nginx, static files)"]
     I -->|everything else| P
     subgraph G[Guardian backend pods]
       P["public :3001<br/>OIDC, sign-in pages, /api/v1"]
@@ -228,10 +228,13 @@ erDiagram
 
 ## Kubernetes notes
 
-The Helm chart (`charts/guardian`, `docs/INSTALL.md`) creates these; the NetworkPolicy comes in 0.5. The shape
-matters more than the details:
+The Helm chart (`charts/guardian`, `docs/INSTALL.md`) creates these. The shape matters more than the details:
 
 - The ingress or Gateway points only at port 3001. Port 3002 is exposed by a separate ClusterIP Service.
-- A NetworkPolicy lets only the ingress controller reach 3001 (its namespace is a chart value) and only
-  Prometheus and the kubelet reach 3002.
+- NetworkPolicies (on by default) let anything reach 3001, or only `networkPolicy.publicFrom` when it is set
+  (apps inside the cluster call it too); only this namespace and `networkPolicy.metricsFrom` reach 3002; only
+  Guardian's own pods (the backend, its migrations, backups) reach the bundled Postgres.
+- Each backend pod first runs `guardian migrate` in an init container, as the migration role, under a lock
+  so replicas take turns; the backend then runs as its own role, which can read and write rows but not
+  change the schema.
 - Every replica is the same; nothing is stored per pod or per cluster.

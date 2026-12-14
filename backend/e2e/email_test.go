@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"guardian/internal/config"
 	"guardian/internal/mail"
 	"guardian/internal/testutil"
-	"guardian/internal/web"
 )
 
 // The pages behind Guardian's emails (0.3): sign-up with an address (S2, S2b, S12), password reset (S10,
@@ -375,8 +375,8 @@ func TestE2EEmailOffAndEmailRequired(t *testing.T) {
 	newTestEnv(t)
 	br := newBrowser(t)
 
-	mail.Configure(nil, mail.Site{})
-	t.Cleanup(func() { mail.Configure(mailbox, mail.Site{Name: "Test Guardian", Host: "guardian.test"}) })
+	mail.Configure(nil)
+	t.Cleanup(func() { mail.Configure(mailbox); mail.SetSite(mail.Site{Name: "Test Guardian", Host: "guardian.test"}) })
 	if page := readBody(t, br.get("/signup")); strings.Contains(page, `name="email"`) {
 		t.Error("the sign-up page asks for an address although Guardian sends no email")
 	}
@@ -387,11 +387,9 @@ func TestE2EEmailOffAndEmailRequired(t *testing.T) {
 	wantStatus(t, resp, http.StatusNotFound)
 	drain(resp)
 
-	mail.Configure(mailbox, mail.Site{Name: "Test Guardian", Host: "guardian.test"})
-	required := testConfig
-	required.Mail.RequireEmail = true
-	web.Configure(required)
-	t.Cleanup(func() { web.Configure(testConfig) })
+	mail.Configure(mailbox)
+	mail.SetSite(mail.Site{Name: "Test Guardian", Host: "guardian.test"})
+	testutil.Settings(t, func(c *config.Config) { c.Mail.RequireEmail = true })
 	resp = signupForm(br, "kass", "", "")
 	wantStatus(t, resp, http.StatusBadRequest)
 	if body := readBody(t, resp); !strings.Contains(body, "Enter your email address.") {

@@ -118,11 +118,11 @@ func RequestGroup(accountID, groupID, message string) (GroupRequest, error) {
 	case err != nil:
 		return GroupRequest{}, err
 	}
-	return GetGroupRequest(id)
+	return getGroupRequest(id)
 }
 
-// GetGroupRequest returns one request.
-func GetGroupRequest(id string) (GroupRequest, error) {
+// getGroupRequest returns one request.
+func getGroupRequest(id string) (GroupRequest, error) {
 	if !IsUUID(id) {
 		return GroupRequest{}, ErrRequestNotOpen
 	}
@@ -164,12 +164,12 @@ func WithdrawGroupRequest(accountID, requestID string) (GroupRequest, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return GroupRequest{}, ErrRequestNotOpen
 	}
-	return GetGroupRequest(requestID)
+	return getGroupRequest(requestID)
 }
 
 // DecideGroupRequest approves or denies an open request of the group. An approval adds the membership
 // (until expiresAt, if given) in the same transaction; a membership that already exists is kept as it is.
-func DecideGroupRequest(groupID, requestID, by string, approve bool, expiresAt *time.Time) (GroupRequest, error) {
+func DecideGroupRequest(groupID, requestID, by string, approve bool, expiresAt *time.Time, events ...AuditEvent) (GroupRequest, error) {
 	if !IsUUID(groupID) || !IsUUID(requestID) {
 		return GroupRequest{}, ErrRequestNotOpen
 	}
@@ -209,10 +209,13 @@ func DecideGroupRequest(groupID, requestID, by string, approve bool, expiresAt *
 			return GroupRequest{}, err
 		}
 	}
+	if err := writeEvents(tx, events, "target", accountID); err != nil {
+		return GroupRequest{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return GroupRequest{}, err
 	}
-	return GetGroupRequest(requestID)
+	return getGroupRequest(requestID)
 }
 
 // GroupDeciders are the accounts that decide requests for the group, with a confirmed email address: the

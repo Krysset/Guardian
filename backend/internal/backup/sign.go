@@ -30,8 +30,8 @@ const (
 	macPurpose     = "backup signature"
 )
 
-// ErrUnsigned means a backup has no valid signature from this installation's keyring.
-var ErrUnsigned = errors.New("the backup is not signed by this installation's keyring")
+// errUnsigned means a backup has no valid signature from this installation's keyring.
+var errUnsigned = errors.New("the backup is not signed by this installation's keyring")
 
 type signature struct {
 	HMAC string `json:"hmac"`
@@ -54,10 +54,10 @@ type signedManifest struct {
 func newMAC(ring *auth.Keyring, m Manifest) (hash.Hash, error) {
 	key, ok := ring.DeriveKey(m.SignedWith, macPurpose)
 	if !ok {
-		return nil, fmt.Errorf("%w: it is signed with keyring key %q, which this keyring lacks", ErrUnsigned, m.SignedWith)
+		return nil, fmt.Errorf("%w: it is signed with keyring key %q, which this keyring lacks", errUnsigned, m.SignedWith)
 	}
 	mac := hmac.New(sha512.New384, key)
-	b, err := json.Marshal(signedManifest{FormatVersion, m.SchemaRevision, m.CreatedAt, m.Issuer, m.KeyringKeys,
+	b, err := json.Marshal(signedManifest{formatVersion, m.SchemaRevision, m.CreatedAt, m.Issuer, m.KeyringKeys,
 		m.SignedWith, m.AuditLogIncluded, m.Tables})
 	if err != nil {
 		return nil, err
@@ -88,7 +88,7 @@ func newRowReader(plain io.Reader, m Manifest, ring *auth.Keyring) (*rowReader, 
 	rr := &rowReader{r: bufio.NewReaderSize(plain, 64<<10)}
 	if ring != nil {
 		if m.SignedWith == "" {
-			return nil, fmt.Errorf("%w: its manifest names no signing key", ErrUnsigned)
+			return nil, fmt.Errorf("%w: its manifest names no signing key", errUnsigned)
 		}
 		mac, err := newMAC(ring, m)
 		if err != nil {
@@ -104,19 +104,19 @@ func (rr *rowReader) next() (line, error) {
 	b, err := rr.r.ReadBytes('\n')
 	if errors.Is(err, io.EOF) && len(b) == 0 {
 		if !rr.signed {
-			return line{}, fmt.Errorf("%w: it has no signature line", ErrUnsigned)
+			return line{}, fmt.Errorf("%w: it has no signature line", errUnsigned)
 		}
 		return line{}, io.EOF
 	}
 	if err != nil {
-		return line{}, fmt.Errorf("%w: %v", ErrDamaged, err)
+		return line{}, fmt.Errorf("%w: %v", errDamaged, err)
 	}
 	if rr.signed {
-		return line{}, fmt.Errorf("%w: rows after the signature", ErrDamaged)
+		return line{}, fmt.Errorf("%w: rows after the signature", errDamaged)
 	}
 	var l line
 	if err := json.Unmarshal(b, &l); err != nil {
-		return line{}, fmt.Errorf("%w: unreadable row: %v", ErrDamaged, err)
+		return line{}, fmt.Errorf("%w: unreadable row: %v", errDamaged, err)
 	}
 	if l.Table != signatureTable {
 		if rr.mac != nil {
@@ -126,12 +126,12 @@ func (rr *rowReader) next() (line, error) {
 	}
 	var s signature
 	if err := json.Unmarshal(l.Row, &s); err != nil {
-		return line{}, fmt.Errorf("%w: unreadable signature", ErrDamaged)
+		return line{}, fmt.Errorf("%w: unreadable signature", errDamaged)
 	}
 	if rr.mac != nil {
 		got, err := hex.DecodeString(s.HMAC)
 		if err != nil || !hmac.Equal(got, rr.mac.Sum(nil)) {
-			return line{}, fmt.Errorf("%w: the signature does not match (made with another keyring, or changed since)", ErrUnsigned)
+			return line{}, fmt.Errorf("%w: the signature does not match (made with another keyring, or changed since)", errUnsigned)
 		}
 	}
 	rr.signed = true

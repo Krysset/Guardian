@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -35,7 +36,7 @@ func Open(ctx context.Context, cfg config.Database) (*sql.DB, error) {
 		if db, err = connect(ctx, cfg); err != nil {
 			return
 		}
-		if err = initializeDB(ctx, db, cfg.Migrate != "wait"); err != nil {
+		if err = initializeDB(ctx, db, cfg); err != nil {
 			db.Close()
 			return
 		}
@@ -95,11 +96,19 @@ func GetDatabaseConnection() *sql.DB {
 }
 
 // openPool opens the pool (without connecting yet), with TLS_POST_QUANTUM's key exchange on every TLS
-// connection to Postgres, the fallbacks of sslmode=prefer or allow included.
+// connection to Postgres, the fallbacks of sslmode=prefer or allow included, and cfg.Timeouts set on every
+// session.
 func openPool(cfg config.Database) (*sql.DB, error) {
 	pc, err := pgx.ParseConfig(cfg.DSN())
 	if err != nil {
 		return nil, err
+	}
+	for name, d := range map[string]time.Duration{
+		"statement_timeout":                   cfg.Timeouts.Statement,
+		"lock_timeout":                        cfg.Timeouts.Lock,
+		"idle_in_transaction_session_timeout": cfg.Timeouts.IdleInTransaction,
+	} {
+		pc.RuntimeParams[name] = strconv.FormatInt(d.Milliseconds(), 10) // 0: no limit
 	}
 	if pc.TLSConfig != nil {
 		tlspolicy.Apply(pc.TLSConfig)
@@ -133,23 +142,28 @@ func connect(ctx context.Context, cfg config.Database) (*sql.DB, error) {
 	}
 }
 
-func initializeDB(ctx context.Context, db *sql.DB, migrate bool) error {
-	if !migrate {
-		// DB_MIGRATE=wait: a migration Job applies the schema; wait until it has (an upgrade's Job runs before
-		// the new pods, an install's alongside them).
+func initializeDB(ctx context.Context, db *sql.DB, cfg config.Database) error {
+	if cfg.Migrate == "wait" {
+		// DB_MIGRATE=wait: `guardian migrate` (the chart's init container) applies the schema; wait until it has.
 		for {
 			err := VerifySchemaRevision(ctx, db)
 			if err == nil || !errors.Is(err, ErrSchemaRevision) {
 				return err
 			}
-			slog.InfoContext(ctx, "waiting for the migration job to apply the database schema", "detail", err.Error())
+			slog.InfoContext(ctx, "waiting for the database schema to be applied (guardian migrate)", "detail", err.Error())
 			if err := wait(ctx, 3*time.Second); err != nil {
 				return fmt.Errorf("gave up waiting for the database schema: %w", err)
 			}
 		}
 	}
+	// Migrations run on a pool of their own, without the request timeouts: one may rewrite a large table.
+	mdb, err := openPool(cfg.ForMaintenance())
+	if err != nil {
+		return err
+	}
+	defer mdb.Close()
 	for {
-		err := Migrate(ctx, db)
+		err := Migrate(ctx, mdb)
 		if err == nil {
 			return VerifySchemaRevision(ctx, db)
 		}

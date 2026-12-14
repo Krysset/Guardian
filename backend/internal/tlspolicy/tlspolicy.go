@@ -14,36 +14,36 @@ import (
 )
 
 const (
-	// Prefer offers ML-KEM-1024 first, then the other hybrid groups, then classical ones for servers that
+	// prefer offers ML-KEM-1024 first, then the other hybrid groups, then classical ones for servers that
 	// have none: a server that supports post-quantum key exchange gets it, and every other still works.
-	Prefer = "prefer"
-	// Require allows only TLS 1.3 with SecP384r1MLKEM1024: a server without it is refused.
-	Require = "require"
+	prefer = "prefer"
+	// require allows only TLS 1.3 with SecP384r1MLKEM1024: a server without it is refused.
+	require = "require"
 )
 
-var mode atomic.Value // string
+var current atomic.Value // string: the mode
 
-func init() { mode.Store(Prefer) }
+func init() { current.Store(prefer) }
 
-// Configure sets the mode for connections opened from now on. It refuses anything but Prefer and Require.
+// Configure sets the mode for connections opened from now on. It refuses anything but prefer and require.
 func Configure(m string) error {
-	if m != Prefer && m != Require {
+	if m != prefer && m != require {
 		return fmt.Errorf("TLS_POST_QUANTUM must be prefer or require, got %q", m)
 	}
-	mode.Store(m)
+	current.Store(m)
 	return nil
 }
 
-// Mode is the current mode.
-func Mode() string { return mode.Load().(string) }
+// mode is the current mode.
+func mode() string { return current.Load().(string) }
 
-// Apply sets c's key exchange (and, in Require mode, its minimum version) to the current mode, and
+// Apply sets c's key exchange (and, in require mode, its minimum version) to the current mode, and
 // returns c. A nil c is a new config.
 func Apply(c *tls.Config) *tls.Config {
 	if c == nil {
 		c = &tls.Config{}
 	}
-	if Mode() == Require {
+	if mode() == require {
 		c.MinVersion = tls.VersionTLS13
 		c.CurvePreferences = []tls.CurveID{tls.SecP384r1MLKEM1024}
 		return c

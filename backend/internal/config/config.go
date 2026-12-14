@@ -127,12 +127,37 @@ type Database struct {
 	// Postgres max_connections.
 	MaxConns int
 	// Migrate is "startup" (default): apply pending migrations when connecting; or "wait": leave them to
-	// `guardian migrate` (the chart's migration Job) and wait until the schema is the one this binary needs.
+	// `guardian migrate` (the chart's init container) and wait until the schema is the one this binary needs.
 	Migrate string
 	// GrantTo is the role that `guardian migrate` gives its rights to after migrating (DB_MIGRATE_GRANT_TO):
 	// reading and writing rows, emptying tables (restore) and using sequences, but not changing the schema.
 	// Empty when one role does both.
 	GrantTo string
+	// Timeouts bound every statement on this pool, so a held lock or a slow query fails the request
+	// instead of holding one of the pool's few connections until it is free. Zero means no limit.
+	Timeouts DBTimeouts
+}
+
+// DBTimeouts are the Postgres session limits Guardian sets on its connections.
+type DBTimeouts struct {
+	Statement         time.Duration // DB_STATEMENT_TIMEOUT: any one statement
+	Lock              time.Duration // DB_LOCK_TIMEOUT: waiting for a lock
+	IdleInTransaction time.Duration // DB_IDLE_IN_TRANSACTION_TIMEOUT: an open transaction doing nothing
+}
+
+// defaultDBTimeouts suit requests: Guardian's queries take milliseconds.
+var defaultDBTimeouts = DBTimeouts{Statement: 15 * time.Second, Lock: 5 * time.Second, IdleInTransaction: time.Minute}
+
+// maintenanceTimeouts are for migrations, backups, restores and the other commands an operator runs:
+// they may read or change every row, and a backup holds its transaction open while it writes. Only lock
+// waits stay bounded, so a restore or migration that cannot get its locks fails with a clear error
+// instead of hanging, while requests queued behind it fail after their own lock timeout.
+var maintenanceTimeouts = DBTimeouts{Lock: 30 * time.Second}
+
+// ForMaintenance is this database with maintenanceTimeouts.
+func (d Database) ForMaintenance() Database {
+	d.Timeouts = maintenanceTimeouts
+	return d
 }
 
 // Log controls log output.
@@ -167,35 +192,46 @@ type LoginLimits struct {
 	PerIP           int           // LOGIN_MAX_FAILURES_PER_IP
 }
 
-// DefaultLoginLimits: 5 failures for one account from one address, or 50 from one address, in 15 minutes.
-var DefaultLoginLimits = LoginLimits{Window: 15 * time.Minute, PerAccountAndIP: 5, PerIP: 50}
+// defaultLoginLimits: 5 failures for one account from one address, or 50 from one address, in 15 minutes.
+var defaultLoginLimits = LoginLimits{Window: 15 * time.Minute, PerAccountAndIP: 5, PerIP: 50}
 
-// DefaultRefreshReuseGrace covers retries over a poor mobile connection and two refreshes at once.
-const DefaultRefreshReuseGrace = 30 * time.Second
+// defaultRefreshReuseGrace covers retries over a poor mobile connection and two refreshes at once.
+const defaultRefreshReuseGrace = 30 * time.Second
 
-// DefaultAuditRetention is about six months (183 days).
-const DefaultAuditRetention = 183 * 24 * time.Hour
+// defaultAuditRetention is about six months (183 days).
+const defaultAuditRetention = 183 * 24 * time.Hour
 
 // Load reads and validates the whole configuration. On failure the error lists every problem found.
 // The returned Config always has usable Log settings, so the caller can report the error in the right format.
+// Defaults is the configuration with Guardian's defaults and nothing from the environment: no issuer, no
+// database, no keyring. Load starts from it; it is also what package settings holds before startup sets
+// the real one (unit tests that never load a configuration see these values).
+func Defaults() Config {
+	return Config{
+		PublicAddr:         ":3001",
+		InternalAddr:       ":3002",
+		SessionIdleTimeout: 7 * 24 * time.Hour,
+		SessionMaxLifetime: 30 * 24 * time.Hour,
+		DeletionGrace:      30 * 24 * time.Hour,
+		AuditRetention:     defaultAuditRetention,
+		RefreshReuseGrace:  defaultRefreshReuseGrace,
+		SigningKeyLifetime: 90 * 24 * time.Hour,
+		LoginLimits:        defaultLoginLimits,
+		PostQuantumTLS:     "prefer",
+		RequireRoleMFA:     true,
+		DB:                 Database{Port: 5432, MaxConns: 10, Migrate: "startup", Timeouts: defaultDBTimeouts},
+	}
+}
+
 func Load() (Config, error) {
 	var problems []error
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
 
-	cfg := Config{
-		PublicAddr:           envOr("PUBLIC_ADDR", ":3001"),
-		InternalAddr:         envOr("INTERNAL_ADDR", ":3002"),
-		AdminInitialPassword: os.Getenv("ADMIN_INITIAL_PASSWORD"),
-		SessionIdleTimeout:   7 * 24 * time.Hour,
-		SessionMaxLifetime:   30 * 24 * time.Hour,
-		DeletionGrace:        30 * 24 * time.Hour,
-		AuditRetention:       DefaultAuditRetention,
-		RefreshReuseGrace:    DefaultRefreshReuseGrace,
-		SigningKeyLifetime:   90 * 24 * time.Hour,
-		LoginLimits:          DefaultLoginLimits,
-		PostQuantumTLS:       strings.ToLower(envOr("TLS_POST_QUANTUM", "prefer")),
-		RequireRoleMFA:       true,
-	}
+	cfg := Defaults()
+	cfg.PublicAddr = envOr("PUBLIC_ADDR", cfg.PublicAddr)
+	cfg.InternalAddr = envOr("INTERNAL_ADDR", cfg.InternalAddr)
+	cfg.AdminInitialPassword = os.Getenv("ADMIN_INITIAL_PASSWORD")
+	cfg.PostQuantumTLS = strings.ToLower(envOr("TLS_POST_QUANTUM", cfg.PostQuantumTLS))
 	switch v := strings.ToLower(os.Getenv("REQUIRE_ROLE_MFA")); v {
 	case "", "true", "1", "yes":
 	case "false", "0", "no":
@@ -371,6 +407,7 @@ func LoadDatabase() (Database, error) {
 		SSLRootCert: os.Getenv("DB_SSLROOTCERT"),
 		MaxConns:    10,
 		Migrate:     envOr("DB_MIGRATE", "startup"),
+		Timeouts:    defaultDBTimeouts,
 	}
 	for key, value := range map[string]string{"DB_HOST": d.Host, "DB_USER": d.User, "DB_NAME": d.Name} {
 		if value == "" {
@@ -409,6 +446,22 @@ func LoadDatabase() (Database, error) {
 			fail("DB_MIGRATE_GRANT_TO is the role in DB_USER, %q: leave it empty when one role does both", v)
 		default:
 			d.GrantTo = v
+		}
+	}
+	for _, t := range []struct {
+		key  string
+		into *time.Duration
+	}{
+		{"DB_STATEMENT_TIMEOUT", &d.Timeouts.Statement},
+		{"DB_LOCK_TIMEOUT", &d.Timeouts.Lock},
+		{"DB_IDLE_IN_TRANSACTION_TIMEOUT", &d.Timeouts.IdleInTransaction},
+	} {
+		if v := os.Getenv(t.key); v != "" {
+			if dur, err := time.ParseDuration(v); err != nil || dur < 0 || (dur > 0 && dur < time.Millisecond) {
+				fail("%s must be a Go duration such as 15s, or 0 for no limit, got %q", t.key, v)
+			} else {
+				*t.into = dur
+			}
 		}
 	}
 	if v := os.Getenv("DB_MAX_CONNS"); v != "" {

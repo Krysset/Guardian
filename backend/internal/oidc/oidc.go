@@ -5,7 +5,6 @@
 package oidc
 
 import (
-	"guardian/internal/logout"
 	"net/http"
 	"slices"
 
@@ -15,6 +14,7 @@ import (
 
 	"guardian/internal/auth"
 	"guardian/internal/httpx"
+	"guardian/internal/logout"
 )
 
 // signingKeys sign and verify every token Guardian issues.
@@ -77,30 +77,30 @@ func Mount(r chi.Router) {
 // which one the sign-in met. "mfa": the session passed two-factor (a code, a security key, or a passkey);
 // "password": it did not.
 const (
-	ACRPassword = "password"
-	ACRMFA      = "mfa"
+	acrPassword = "password"
+	acrMFA      = "mfa"
 )
 
 // acrOf is the acr a session with these methods meets.
 func acrOf(amr []string) string {
 	if httpx.TwoFactor(amr) {
-		return ACRMFA
+		return acrMFA
 	}
-	return ACRPassword
+	return acrPassword
 }
 
 func discovery(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600") // it changes only with a new release
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"issuer":                                        httpx.Issuer,
-		"authorization_endpoint":                        httpx.Issuer + "/authorize",
-		"token_endpoint":                                httpx.Issuer + "/token",
-		"userinfo_endpoint":                             httpx.Issuer + "/userinfo",
-		"revocation_endpoint":                           httpx.Issuer + "/revoke",
-		"introspection_endpoint":                        httpx.Issuer + "/introspect",
+		"issuer":                                        httpx.Issuer(),
+		"authorization_endpoint":                        httpx.Issuer() + "/authorize",
+		"token_endpoint":                                httpx.Issuer() + "/token",
+		"userinfo_endpoint":                             httpx.Issuer() + "/userinfo",
+		"revocation_endpoint":                           httpx.Issuer() + "/revoke",
+		"introspection_endpoint":                        httpx.Issuer() + "/introspect",
 		"prompt_values_supported":                       []string{"none", "login", "consent", "create"},
-		"jwks_uri":                                      httpx.Issuer + "/jwks.json",
-		"end_session_endpoint":                          httpx.Issuer + "/logout",
+		"jwks_uri":                                      httpx.Issuer() + "/jwks.json",
+		"end_session_endpoint":                          httpx.Issuer() + "/logout",
 		"response_types_supported":                      []string{"code"},
 		"grant_types_supported":                         []string{"authorization_code", "refresh_token", "client_credentials"},
 		"subject_types_supported":                       []string{"public"},
@@ -112,7 +112,7 @@ func discovery(w http.ResponseWriter, r *http.Request) {
 		"code_challenge_methods_supported":              []string{"S256"},
 		"claims_supported": []string{"sub", "name", "given_name", "family_name", "preferred_username", "picture",
 			"locale", "zoneinfo", "updated_at", "email", "email_verified", "groups", "sid", "auth_time", "amr", "acr"},
-		"acr_values_supported":                 []string{ACRPassword, ACRMFA},
+		"acr_values_supported":                 []string{acrPassword, acrMFA},
 		"backchannel_logout_supported":         true,
 		"backchannel_logout_session_supported": true,
 		// What is not supported is said, since Discovery's defaults would claim it is.

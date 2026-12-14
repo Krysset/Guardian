@@ -18,6 +18,7 @@ import (
 	"guardian/internal/auth"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
+	"guardian/internal/settings"
 	db "guardian/internal/store"
 )
 
@@ -202,16 +203,12 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// RefreshReuseGrace is how long a replaced rotating refresh token still gives back its successor
-// (REFRESH_REUSE_GRACE).
-var RefreshReuseGrace = 30 * time.Second
-
 // refreshRotating answers a refresh by an app without a secret: the refresh token is replaced with a new
 // one at every refresh (store.RotateRefreshToken), and one used again after the grace period ends its whole
 // sign-in's chain, since someone else has a copy. Within the grace period a retry gets the same new token.
 func refreshRotating(w http.ResponseWriter, r *http.Request, app db.App) {
 	const grant = "refresh_token"
-	rot, err := db.RotateRefreshToken(r.PostFormValue("refresh_token"), app.ID, RefreshReuseGrace, refreshKeys)
+	rot, err := db.RotateRefreshToken(r.PostFormValue("refresh_token"), app.ID, settings.Get().RefreshReuseGrace, refreshKeys)
 	switch {
 	case errors.Is(err, db.ErrRefreshTokenReused):
 		db.Audit("token.reuse_detected", rot.Token.AccountID, app.ID, httpx.ClientIP(r),
@@ -245,7 +242,7 @@ var accessRefusals = map[string]string{
 // changes to the app or consent reach an app within one token lifetime. reason is "" when access holds, else
 // one of accessRefusals; err is Guardian's own failure.
 func liveAccess(app db.App, accountID, sessionID string, requested []string) (g db.Grant, scopes []string, reason string, err error) {
-	g, err = db.GetGrant(sessionID, app.ID, httpx.SessionIdleTimeout)
+	g, err = db.GetGrant(sessionID, app.ID, settings.Get().SessionIdleTimeout)
 	switch {
 	case errors.Is(err, sql.ErrNoRows) || (err == nil && g.Session.AccountID != accountID):
 		return g, nil, "session_ended", nil
@@ -308,12 +305,12 @@ func issueTokens(w http.ResponseWriter, r *http.Request, grant string, app db.Ap
 	}
 
 	accessClaims := jwt.MapClaims{
-		"iss": httpx.Issuer, "sub": acct.ID, "aud": app.ClientID, "client_id": app.ClientID,
+		"iss": httpx.Issuer(), "sub": acct.ID, "aud": app.ClientID, "client_id": app.ClientID,
 		"iat": now.Unix(), "exp": now.Add(ttl).Unix(), "jti": jti,
 		"scope": strings.Join(scopes, " "), "sid": sess.ID, "amr": sess.AMR, "acr": acrOf(sess.AMR),
 	}
 	idClaims := jwt.MapClaims{
-		"iss": httpx.Issuer, "sub": acct.ID, "aud": app.ClientID,
+		"iss": httpx.Issuer(), "sub": acct.ID, "aud": app.ClientID,
 		"iat": now.Unix(), "exp": now.Add(ttl).Unix(), "auth_time": sess.AuthTime.Unix(),
 		"sid": sess.ID, "amr": sess.AMR, "acr": acrOf(sess.AMR),
 	}
@@ -395,7 +392,7 @@ func BuildClaims(a db.Account, allowed []string) map[string]any {
 	str("family_name", a.FamilyName)
 	str("preferred_username", a.Username)
 	if a.PictureURL != "" {
-		str("picture", httpx.Issuer+a.PictureURL) // uploaded to Guardian: /media/<id>
+		str("picture", httpx.Issuer()+a.PictureURL) // uploaded to Guardian: /media/<id>
 	}
 	str("locale", a.Locale)
 	str("zoneinfo", a.Zoneinfo)

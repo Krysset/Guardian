@@ -142,7 +142,7 @@ func sendBackchannelLogout(j logoutJob) {
 	jti, _ := auth.RandomToken(16)
 	now := time.Now()
 	token, err := keys.Sign(t.SigningAlg, jwt.MapClaims{
-		"iss": httpx.Issuer, "aud": t.ClientID, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "jti": jti,
+		"iss": httpx.Issuer(), "aud": t.ClientID, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "jti": jti,
 		"sub": j.accountID, "sid": j.sessionID,
 		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
 	}, "logout+jwt")

@@ -23,8 +23,8 @@ func WithCaller(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, callerKey{}, id)
 }
 
-// Caller is the trace id the request arrived with, or "".
-func Caller(ctx context.Context) string {
+// caller is the trace id the request arrived with, or "".
+func caller(ctx context.Context) string {
 	id, _ := ctx.Value(callerKey{}).(string)
 	return id
 }
@@ -79,7 +79,7 @@ func (h LogHandler) Handle(ctx context.Context, rec slog.Record) error {
 	if id := ID(ctx); id != "" {
 		rec.AddAttrs(slog.String("trace_id", id))
 	}
-	if id := Caller(ctx); id != "" {
+	if id := caller(ctx); id != "" {
 		rec.AddAttrs(slog.String("caller_trace_id", id))
 	}
 	return h.Handler.Handle(ctx, rec)

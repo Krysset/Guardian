@@ -12,7 +12,7 @@ import (
 //
 // Covers: P3
 func TestPostQuantumKeyExchange(t *testing.T) {
-	t.Cleanup(func() { Configure(Prefer) })
+	t.Cleanup(func() { Configure(prefer) })
 	server := func(curves ...tls.CurveID) (*httptest.Server, *tls.ConnectionState) {
 		var state tls.ConnectionState
 		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +35,7 @@ func TestPostQuantumKeyExchange(t *testing.T) {
 	pq, pqState := server(tls.SecP384r1MLKEM1024, tls.X25519)
 	classical, _ := server(tls.X25519)
 
-	for _, m := range []string{Prefer, Require} {
+	for _, m := range []string{prefer, require} {
 		if err := Configure(m); err != nil {
 			t.Fatal(err)
 		}
@@ -43,11 +43,11 @@ func TestPostQuantumKeyExchange(t *testing.T) {
 			t.Errorf("%s: with a post-quantum server: %v, key exchange %v", m, err, pqState.CurveID)
 		}
 	}
-	Configure(Prefer)
+	Configure(prefer)
 	if err := get(classical); err != nil {
 		t.Errorf("prefer: a classical server was refused: %v", err)
 	}
-	Configure(Require)
+	Configure(require)
 	if err := get(classical); err == nil {
 		t.Error("require: a classical server was accepted")
 	}

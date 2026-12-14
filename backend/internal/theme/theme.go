@@ -19,8 +19,8 @@ import (
 	"unicode/utf8"
 )
 
-// Names are the colours a theme may set, in the order they are documented.
-var Names = []string{"text", "muted", "accent", "link", "surface", "line", "highlight", "danger", "warning", "success"}
+// names are the colours a theme may set, in the order they are documented.
+var names = []string{"text", "muted", "accent", "link", "surface", "line", "highlight", "danger", "warning", "success"}
 
 // defaults are the built-in dark colours (the values in guardian.css and the management UI's app.css).
 var defaults = map[string]rgb{
@@ -42,7 +42,7 @@ const DefaultTitle = "Guardian"
 // Settings are the operator's choices, as read from the environment. Paths point at mounted files.
 type Settings struct {
 	Title           string            // THEME_TITLE: the name in page titles, headings and emails
-	Colors          map[string]string // THEME_COLORS: name -> #rrggbb, for Names
+	Colors          map[string]string // THEME_COLORS: name -> #rrggbb, for names
 	BackgroundColor string            // THEME_BACKGROUND_COLOR: behind the image, or alone
 	BackgroundImage string            // THEME_BACKGROUND_IMAGE: a JPEG or PNG
 	Logo            string            // THEME_LOGO: an SVG, or a PNG with transparency
@@ -62,8 +62,8 @@ func ParseColors(spec string) (map[string]string, error) {
 		switch {
 		case !ok:
 			problems = append(problems, fmt.Errorf("%q is not name=#rrggbb", part))
-		case !slices.Contains(Names, name):
-			problems = append(problems, fmt.Errorf("%q is not a colour name (use %s)", name, strings.Join(Names, ", ")))
+		case !slices.Contains(names, name):
+			problems = append(problems, fmt.Errorf("%q is not a colour name (use %s)", name, strings.Join(names, ", ")))
 		default:
 			if _, err := parseColor(value); err != nil {
 				problems = append(problems, fmt.Errorf("%s: %w", name, err))

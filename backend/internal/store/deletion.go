@@ -66,7 +66,7 @@ func GetDeletedAccount(id string) (DeletedAccount, error) {
 // RestoreAccount brings a deleted account back during its grace period: it is active again and gets back
 // the group memberships it had, except in groups deleted since and memberships that have expired since.
 // Its sessions stay ended. It returns the groups it is a member of again.
-func RestoreAccount(id string) (int, error) {
+func RestoreAccount(id string, events ...AuditEvent) (int, error) {
 	if !IsUUID(id) {
 		return 0, sql.ErrNoRows
 	}
@@ -95,6 +95,9 @@ func RestoreAccount(id string) (int, error) {
 		held_memberships = NULL, status = 'active', updated_at = now() WHERE id = $1`, id); err != nil {
 		return 0, err
 	}
+	if err := writeEvents(tx, events, "groups_restored", n); err != nil {
+		return 0, err
+	}
 	return int(n), tx.Commit()
 }
 
@@ -112,7 +115,7 @@ type execQuerier interface {
 }
 
 // EraseAccount erases a deleted account now. It refuses an account that is not deleted (ErrNotDeleted).
-func EraseAccount(id string) error {
+func EraseAccount(id string, events ...AuditEvent) error {
 	if !IsUUID(id) {
 		return sql.ErrNoRows
 	}
@@ -129,6 +132,9 @@ func EraseAccount(id string) error {
 		return ErrNotDeleted
 	}
 	if err := EraseAccountTx(tx, id); err != nil {
+		return err
+	}
+	if err := writeEvents(tx, events, "target", id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -184,7 +190,7 @@ func EraseDueAccounts() ([]string, error) {
 	rows.Close()
 	var erased []string
 	for _, id := range ids {
-		if err := EraseAccount(id); err != nil {
+		if err := EraseAccount(id, Event("account.erased", "", "", "", map[string]any{"by": "schedule"})); err != nil {
 			return erased, err
 		}
 		erased = append(erased, id)

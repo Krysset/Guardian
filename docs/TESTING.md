@@ -1,6 +1,6 @@
 # Testing Guardian
 
-> **Status (2026-12-11):** 379 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
+> **Status (2026-12-14):** 387 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
 > `-shuffle=on -count=3`. Every requirement that is done has at least one test (generated table below). The whole
 > suite takes about 30 seconds with `-race`.
 > When something fails, read the message first: it may be a bug in the test, not in Guardian.
@@ -111,18 +111,19 @@ or when a test names an id that is not a requirement, and generates this table. 
 | U21 | done | `TestE2ENotificationsComeAsEachAccountChose`, `TestSharedWorkRunsOnOneReplicaAtATime`, `TestSummarySlotIsTheLatestChosenHourInTheAccountsZone` |
 | U22 | done | `TestE2EAResetLinkGivesAPasskeyBack`, `TestE2EAnAccountCanSignInWithPasskeysOnly` |
 | U23 | done | `TestE2EASignInFromANewBrowserIsEmailed` |
-| O1 | done | `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
-| O2 | done | `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestExpiredMembershipsDoNotCount` |
-| O3 | done | `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EJoinRequestsDoNotSkipARecentSignIn`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestE2EOwnersCannotTestAddressesWithoutLimit`, `TestEveryRouteHasItsPermissionCheck` |
+| O1 | done | `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
+| O2 | done | `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestExpiredMembershipsDoNotCount` |
+| O3 | done | `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EJoinRequestsDoNotSkipARecentSignIn`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestE2EOwnersCannotTestAddressesWithoutLimit`, `TestEveryRouteHasItsPermissionCheck` |
 | O4 | done | `TestE2EAdministratorsAndOwnersMustUseTwoFactor`, `TestE2ERolesNeedNoTwoFactorWhenTheOperatorTurnsItOff` |
 | O5 | done | `TestE2EMyGroupsAndAddingMembersByLogin` |
-| A15 | done | `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppRegistrationAPI`, `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt` |
+| A15 | done | `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppRegistrationAPI`, `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem` |
 | A17 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppLogosAreHostedByGuardian`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EScopesAndAppActivity`, `TestUploadsAreReencoded` |
-| A18 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestE2EOnlyAdministratorsLinkGroupsToAnAppWithMemberDetails` |
-| A19 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn` |
+| A18 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestE2EOnlyAdministratorsLinkGroupsToAnAppWithMemberDetails` |
+| A19 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem` |
 | A20 | done | `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EDisablingAnAppStopsItsRefreshesAndLogins` |
 | A21 | done | `TestE2EAppRegistrationAPI`, `TestE2EDiscoveryAndJWKS` |
 | A22 | done | `TestAuditEntriesAndOrphanedSingleAppGroupsGoAfterRetention`, `TestAuditLogFiltersAndPages`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAuditLogAPI`, `TestE2EAuditLogNamesAndUsernameFilter`, `TestE2EScopesAndAppActivity`, `TestEveryRouteHasItsPermissionCheck` |
+| A35 | done | `TestARightsChangeCommitsWithItsAuditEntry`, `TestARightsChangeIsNotMadeWithoutItsAuditEntry` |
 | A24 | done | `TestE2EAStepUpCanBeLeftWithoutSigningOut`, `TestE2EAdministratorsAndOwnersMustUseTwoFactor`, `TestE2EAppAdminsMustUseTwoFactor`, `TestE2ERequiredSetupWithASecurityKey`, `TestE2ERolesNeedNoTwoFactorWhenTheOperatorTurnsItOff`, `TestE2EStepUpForTheManagementUI` |
 | A1 | done | `TestE2EAccountsWaitingForConfirmationCanBeListed`, `TestE2EAdminAccountsPagesFiltersAndActivity`, `TestE2EAdminsListCreateAndEditAccounts`, `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt`, `TestListingAccountsSearchesAndPages` |
 | A2 | done | `TestAccountGroupsListsActiveMemberships`, `TestE2EAdminAccountsPagesFiltersAndActivity` |
@@ -151,9 +152,9 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A23 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone`, `TestE2ETheLastAdministratorIsProtected` |
 | A28 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone` |
 | P1 | done | `TestMigrateSurvivesConcurrentStartups`, `TestMigrationsAreRecordedAndRunOnce` |
-| P2 | done | `TestARestoreRefusesABackupNotSignedByTheKeyring`, `TestBackupCommandLine`, `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupToAPostQuantumKey`, `TestBackupToAnS3Store`, `TestBackupWithoutAuditLogAndDryRun`, `TestDeletionLogsMustBeSigned`, `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestRenamedBackupsAreNotTheNewest`, `TestRestoreAppliesANewerDeletionLog`, `TestRestoreKeepsAnAdministrator`, `TestSplitDeletionsSeparatesTheLogFromTheBackup` |
-| P3 | done | `TestCommandsCheckTheKeyringFirst`, `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn`, `TestKeyringRotationReencryptsEverything`, `TestKeysCommandLine`, `TestKeysFollowARotation`, `TestPostQuantumKeyExchange`, `TestPostQuantumTLSSetting`, `TestSigningKeysMoveThroughTheirStages` |
-| P4 | done | `TestKeysCommandLine`, `TestResettingEveryAuthenticatorAppKeepsSecurityKeys` |
+| P2 | done | `TestARestoreRefusesABackupNotSignedByTheKeyring`, `TestBackupCommandLine`, `TestBackupRestoresIntoAFreshInstallationExactly`, `TestBackupToAPostQuantumKey`, `TestBackupToAnS3Store`, `TestBackupWithoutAuditLogAndDryRun`, `TestDeletionLogsMustBeSigned`, `TestPruneBackupsKeepsTheNewestWithTheirDeletionLogs`, `TestRenamedBackupsAreNotTheNewest`, `TestRestoreAppliesANewerDeletionLog`, `TestRestoreKeepsAnAdministrator`, `TestScheduledBackupsWriteAndPrune`, `TestSplitDeletionsSeparatesTheLogFromTheBackup` |
+| P3 | done | `TestCommandsCheckTheKeyringFirst`, `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn`, `TestKeyAndTwoFactorCommandsRunEndToEnd`, `TestKeyringRotationReencryptsEverything`, `TestKeysCommandLine`, `TestKeysFollowARotation`, `TestPostQuantumKeyExchange`, `TestPostQuantumTLSSetting`, `TestSigningKeysMoveThroughTheirStages` |
+| P4 | done | `TestKeyAndTwoFactorCommandsRunEndToEnd`, `TestKeysCommandLine`, `TestResettingEveryAuthenticatorAppKeepsSecurityKeys` |
 | P5 | done | `TestE2EAnAccountCanSignInWithPasskeysOnly`, `TestE2EFirstAdminPasswordFollowsTheRule`, `TestSeededAdminHasNoPasswordUntilBootstrapped` |
 | P6 | done | `TestCountsForMetrics`, `TestE2EInternalListenerProbesAndMetrics`, `TestE2EMetricsCountHowNotWho`, `TestEmailsAreCountedByStatusAndTraced`, `TestMetricsMiddlewareRecordsRoutePatternAndStatus`, `TestReadinessDoesNotFloodTheLog`, `TestReadinessFollowsTheDatabaseAndShutdown` |
 | P7 | done | `TestTheRunbookRecoversALockedOutAdministrator` |
@@ -163,7 +164,8 @@ or when a test names an id that is not a requirement, and generates this table. 
 | P11 | done | `TestColourAndTitleSettingsAreChecked`, `TestE2ETheLookComesFromTheThemeSettings`, `TestEveryColourIsWorkedOutFromTheSettings`, `TestLogoAndFaviconAreChecked`, `TestOnlyWhatIsSetIsReplaced`, `TestTheBackgroundComesInSeveralWidths`, `TestTheDefaultsAreTheStylesheetsColours`, `TestThemeSettings`, `TestWorkedOutColoursStayReadable` |
 | P12 | done | `TestAWarningWhenTheDatabaseRoleIsASuperuser`, `TestGuardianKnowsWhetherItsRoleIsASuperuser` |
 | P13 | done | `TestMigrationsRunAsTheirOwnRoleAndGuardianOnlyUsesRows` |
-| P14 | done | `TestTheChartShowsGuardiansOwnDefaults` |
+| P14 | done | `TestExtraEnvRefusesWhatTheChartSets`, `TestTheChartShowsGuardiansOwnDefaults` |
+| P15 | done | `TestAQueryBehindAHeldLockFailsInsteadOfWaiting`, `TestTheRequestPoolHasTimeouts` |
 | M1 | done | `TestAnAppOnlySeesTheGroupsLinkedToIt`, `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EAHandWrittenLoginAfterCannotSkipAFreshSignIn`, `TestE2EAnAlteredLogoutHintSendsNobodyAnywhere`, `TestE2EAuthorizationCodeAndPKCE`, `TestE2EAuthorizeRefusesWhatItDoesNotSupport`, `TestE2EConfirmingItsYouIsNotASignIn`, `TestE2EDiscoveryAndJWKS`, `TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens`, `TestE2EGroupChangesReachTheAppAtItsNextRefresh`, `TestE2ELoginAfterCountsOnlyForItsRequest`, `TestE2ELoginIssuesSignedAccessAndIDTokens`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESampleAppSignsInAndMapsGroupsToPermissions`, `TestE2ESilentLogoutNeedsATokenOfThisSession`, `TestE2EStateAndNonceAreLimited`, `TestE2EUserinfoChecksLiveAccess` |
 | M2 | done | `TestAnAppMayKnowItsGroupMembersAndItsUsersOnly`, `TestAnAppSeesOnlyItsLinkedGroupsAndTheirActiveMembers`, `TestE2EMachineAPIKeepsToConsent`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestMachineAccessIsOnlyForAppsWithASecret` |
 | M3 | done | `TestE2EACodeUsedTwiceRevokesWhatItGave`, `TestE2EALateCopyOfARotatedTokenStillEndsTheSignIn`, `TestE2ERotatingRefreshTokens`, `TestRotatingRefreshTokensAreOneRowPerSignIn` |

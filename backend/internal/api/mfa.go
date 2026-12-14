@@ -3,19 +3,19 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"guardian/internal/logout"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"guardian/internal/account"
 	"guardian/internal/fault"
 	"guardian/internal/httpx"
+	"guardian/internal/logout"
 	"guardian/internal/mail"
 	"guardian/internal/passkey"
 	db "guardian/internal/store"
-	"guardian/internal/web"
 )
 
 // Two-factor for the signed-in user (U11), and the admin reset (A9). Setting up, removing and renewing
@@ -51,9 +51,9 @@ func factorGuard(w http.ResponseWriter, r *http.Request) bool {
 
 func mfaFail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, web.ErrSetupExpired), errors.Is(err, passkey.ErrExpired):
+	case errors.Is(err, account.ErrSetupExpired), errors.Is(err, passkey.ErrExpired):
 		httpx.Fail(w, r, fault.TookTooLong)
-	case errors.Is(err, web.ErrWrongCode):
+	case errors.Is(err, account.ErrWrongCode):
 		httpx.Fail(w, r, fault.WrongSetupCode)
 	case errors.Is(err, passkey.ErrNotRecognised):
 		httpx.Fail(w, r, fault.KeyNotChecked)
@@ -81,7 +81,7 @@ func startTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	view, err := web.NewTOTPSetup(acct)
+	view, err := account.NewTOTPSetup(acct)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -97,7 +97,7 @@ func confirmTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
-	codes, token, err := web.ConfirmTOTPSetup(httpx.AccountID(r), req.SetupToken, req.Code)
+	codes, token, err := account.ConfirmTOTPSetup(httpx.AccountID(r), req.SetupToken, req.Code)
 	if err != nil {
 		mfaFail(w, r, err)
 		return
@@ -122,7 +122,7 @@ func finishSetup(w http.ResponseWriter, r *http.Request) {
 	if hashingBusy(w, r) {
 		return
 	}
-	amr, err := web.FinishSetup(r.Context(), acct, req.SetupToken, req.RecoveryCode, httpx.ClientIP(r))
+	amr, err := account.FinishSetup(r.Context(), acct, req.SetupToken, req.RecoveryCode, httpx.ClientIP(r))
 	if err != nil {
 		mfaFail(w, r, err)
 		return
@@ -156,7 +156,7 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
-	name, ok := web.KeyName(req.Name)
+	name, ok := account.KeyName(req.Name)
 	if !ok {
 		httpx.Fail(w, r, fault.Invalid.With("name must be at most 64 characters"))
 		return
@@ -174,7 +174,7 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 	if hashingBusy(w, r) {
 		return
 	}
-	saved, codes, token, err := web.AddKey(r.Context(), acct, name, k, httpx.ClientIP(r))
+	saved, codes, token, err := account.AddKey(r.Context(), acct, name, k, httpx.ClientIP(r))
 	if err != nil {
 		mfaFail(w, r, err)
 		return
@@ -197,7 +197,7 @@ func renameKey(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	name, ok := web.KeyName(req.Name)
+	name, ok := account.KeyName(req.Name)
 	if !ok || strings.TrimSpace(req.Name) == "" {
 		httpx.Fail(w, r, fault.Invalid.With("name must be 1-64 characters"))
 		return
@@ -241,7 +241,7 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 	}
 	method, event, detail := "Authenticator app", "mfa.totp_removed", map[string]any(nil)
 	if factor != "totp" {
-		method, event, detail = web.KeyMethod(name), "mfa.key_removed", map[string]any{"key_name": name}
+		method, event, detail = account.KeyMethod(name), "mfa.key_removed", map[string]any{"key_name": name}
 	}
 	db.Audit(event, id, "", httpx.ClientIP(r), detail)
 	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
@@ -263,7 +263,7 @@ func renewRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 		mfaFail(w, r, db.ErrNoSecondFactor)
 		return
 	}
-	codes, token, err := web.NewRecoveryCodeSet(id)
+	codes, token, err := account.NewRecoveryCodeSet(id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -282,7 +282,7 @@ func finishRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	if hashingBusy(w, r) {
 		return
 	}
-	if err := web.FinishRecoveryCodes(httpx.AccountID(r), req.SetupToken, req.RecoveryCode, httpx.ClientIP(r)); err != nil {
+	if err := account.FinishRecoveryCodes(httpx.AccountID(r), req.SetupToken, req.RecoveryCode, httpx.ClientIP(r)); err != nil {
 		mfaFail(w, r, err)
 		return
 	}
@@ -315,7 +315,8 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Passwordless)
 		return
 	}
-	n, err := db.RemoveMFA(acct.ID)
+	n, err := db.RemoveMFA(acct.ID, db.Event("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
+		map[string]any{"account": acct.ID, "reasons": reasons, "sessions_ended": true}))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -330,8 +331,6 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logout.Send(r.Context(), notices)
-	db.Audit("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
-		map[string]any{"account": acct.ID, "reasons": reasons, "sessions_ended": true})
 	if acct.Email != "" {
 		mail.Enqueue(r.Context(), mail.TwoFactorReset(acct.Email, reasons, time.Now(), acct.Zoneinfo))
 	}

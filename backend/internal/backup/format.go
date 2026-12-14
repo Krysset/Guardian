@@ -27,16 +27,16 @@ import (
 	"time"
 )
 
-// FormatVersion is the version of the file format, on the magic line and in the manifest.
-const FormatVersion = 1
+// formatVersion is the version of the file format, on the magic line and in the manifest.
+const formatVersion = 1
 
 const (
 	magic         = "GUARDIAN-BACKUP 1\n"
 	trailerPrefix = "GUARDIAN-BACKUP-END size="
 	trailerLen    = len(trailerPrefix) + 20 + len(" sha256=") + 64 + 1
 
-	// EncryptionAge marks a payload encrypted with age; EncryptionNone one decrypted for a restore.
-	EncryptionAge  = "age"
+	// encryptionAge marks a payload encrypted with age; EncryptionNone one decrypted for a restore.
+	encryptionAge  = "age"
 	EncryptionNone = "none"
 )
 
@@ -87,7 +87,7 @@ type Writer struct {
 
 // NewWriter writes the magic line and the manifest to w and returns a writer for the payload.
 func NewWriter(w io.Writer, m Manifest) (*Writer, error) {
-	m.Format = FormatVersion
+	m.Format = formatVersion
 	b, err := json.Marshal(m)
 	if err != nil {
 		return nil, err
@@ -125,11 +125,11 @@ func trailer(size int64, sum []byte) string {
 	return fmt.Sprintf("%s%020d sha256=%s\n", trailerPrefix, size, hex.EncodeToString(sum))
 }
 
-// ErrDamaged means the file is not a complete Guardian backup, or its payload does not match its trailer.
-var ErrDamaged = errors.New("the backup file is damaged or incomplete")
+// errDamaged means the file is not a complete Guardian backup, or its payload does not match its trailer.
+var errDamaged = errors.New("the backup file is damaged or incomplete")
 
-// Reader reads a backup file. Read the payload to its end, then call Check.
-type Reader struct {
+// reader reads a backup file. Read the payload to its end, then call Check.
+type reader struct {
 	Manifest Manifest
 	src      *bufio.Reader
 	buf      []byte // read ahead but not yet returned; the last trailerLen bytes may be the trailer
@@ -140,35 +140,35 @@ type Reader struct {
 	done     bool
 }
 
-// NewReader reads the magic line and the manifest.
-func NewReader(r io.Reader) (*Reader, error) {
+// newReader reads the magic line and the manifest.
+func newReader(r io.Reader) (*reader, error) {
 	src := bufio.NewReaderSize(r, 64<<10)
 	line, err := src.ReadString('\n')
 	if err != nil || line != magic {
 		if len(line) > 16 && line[:16] == "GUARDIAN-BACKUP " {
-			return nil, fmt.Errorf("this backup has format %q; this Guardian reads format %d", line[16:len(line)-1], FormatVersion)
+			return nil, fmt.Errorf("this backup has format %q; this Guardian reads format %d", line[16:len(line)-1], formatVersion)
 		}
 		return nil, errors.New("not a Guardian backup (the first line is wrong)")
 	}
 	line, err = src.ReadString('\n')
 	if err != nil {
-		return nil, fmt.Errorf("%w: no manifest", ErrDamaged)
+		return nil, fmt.Errorf("%w: no manifest", errDamaged)
 	}
 	var m Manifest
 	if err := json.Unmarshal([]byte(line), &m); err != nil {
-		return nil, fmt.Errorf("%w: unreadable manifest: %v", ErrDamaged, err)
+		return nil, fmt.Errorf("%w: unreadable manifest: %v", errDamaged, err)
 	}
-	if m.Format != FormatVersion {
-		return nil, fmt.Errorf("this backup has format %d; this Guardian reads format %d", m.Format, FormatVersion)
+	if m.Format != formatVersion {
+		return nil, fmt.Errorf("this backup has format %d; this Guardian reads format %d", m.Format, formatVersion)
 	}
-	if m.Encryption != EncryptionAge && m.Encryption != EncryptionNone {
-		return nil, fmt.Errorf("%w: unknown encryption %q", ErrDamaged, m.Encryption)
+	if m.Encryption != encryptionAge && m.Encryption != EncryptionNone {
+		return nil, fmt.Errorf("%w: unknown encryption %q", errDamaged, m.Encryption)
 	}
-	return &Reader{Manifest: m, src: src, hash: sha256.New()}, nil
+	return &reader{Manifest: m, src: src, hash: sha256.New()}, nil
 }
 
 // Read returns payload bytes. It holds back the last bytes of the file, which are the trailer.
-func (r *Reader) Read(p []byte) (int, error) {
+func (r *reader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -197,23 +197,23 @@ func (r *Reader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (r *Reader) finish() {
+func (r *reader) finish() {
 	if r.done {
 		return
 	}
 	r.done = true
 	if len(r.buf) < trailerLen || !bytes.HasPrefix(r.buf, []byte(trailerPrefix)) {
-		r.checked = fmt.Errorf("%w: the end of the file is missing", ErrDamaged)
+		r.checked = fmt.Errorf("%w: the end of the file is missing", errDamaged)
 		return
 	}
 	t := string(r.buf)
 	size, err := strconv.ParseInt(t[len(trailerPrefix):len(trailerPrefix)+20], 10, 64)
 	if err != nil || t != trailer(size, mustHex(t[trailerLen-65:trailerLen-1])) {
-		r.checked = fmt.Errorf("%w: the last line is not a valid trailer", ErrDamaged)
+		r.checked = fmt.Errorf("%w: the last line is not a valid trailer", errDamaged)
 		return
 	}
 	if size != r.size || t != trailer(r.size, r.hash.Sum(nil)) {
-		r.checked = fmt.Errorf("%w: the content does not match its checksum (size %d, expected %d)", ErrDamaged, r.size, size)
+		r.checked = fmt.Errorf("%w: the content does not match its checksum (size %d, expected %d)", errDamaged, r.size, size)
 	}
 }
 
@@ -223,7 +223,7 @@ func mustHex(s string) []byte {
 }
 
 // Check reads whatever is left of the payload and compares it with the trailer.
-func (r *Reader) Check() error {
+func (r *reader) Check() error {
 	if _, err := io.Copy(io.Discard, r); err != nil {
 		return err
 	}
@@ -232,4 +232,4 @@ func (r *Reader) Check() error {
 }
 
 // Sum returns the payload's size and SHA-256 (hex), valid after Check.
-func (r *Reader) Sum() (int64, string) { return r.size, hex.EncodeToString(r.hash.Sum(nil)) }
+func (r *reader) Sum() (int64, string) { return r.size, hex.EncodeToString(r.hash.Sum(nil)) }

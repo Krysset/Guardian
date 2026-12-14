@@ -74,6 +74,13 @@ database:
   migrationPasswordKey: db-migration-password
   # Connections each backend pod may open. Replicas times this must stay below Postgres' max_connections.
   maxConnsPerPod: 10
+  # Limits on each statement of the backend's requests, so a held lock or a slow query fails the request
+  # instead of holding one of the pod's few connections. "0s" is no limit. Migrations, backups and the
+  # other guardian commands only bound lock waits (30s).
+  timeouts:
+    statement: 15s
+    lock: 5s
+    idleInTransaction: 1m
 
   external:
     host: ""
@@ -316,6 +323,11 @@ backend:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # Spread the replicas over nodes, so losing one node does not take them all: ScheduleAnyway (prefer),
+  # DoNotSchedule (require one node per replica), or "" (off). topologySpreadConstraints, when set,
+  # replaces it.
+  spreadAcrossNodes: ScheduleAnyway
+  topologySpreadConstraints: []
 
 # The management UI (Home at /, the account area at /account, the admin area at /admin): static files served
 # by nginx. The routes send exactly /, and /account, /admin and /_app with everything under them, here; all
@@ -339,6 +351,11 @@ frontend:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # Spread the replicas over nodes, so losing one node does not take them all: ScheduleAnyway (prefer),
+  # DoNotSchedule (require one node per replica), or "" (off). topologySpreadConstraints, when set,
+  # replaces it.
+  spreadAcrossNodes: ScheduleAnyway
+  topologySpreadConstraints: []
 
 # --- In the cluster ------------------------------------------------------------------------------------------
 

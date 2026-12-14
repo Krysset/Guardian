@@ -147,7 +147,7 @@ func TestBackupRestoresIntoAFreshInstallationExactly(t *testing.T) {
 	}
 
 	// The database in use is refused, even for a dry run.
-	if err := restore(withKey(false), file); !errors.Is(err, ErrNotFresh) {
+	if err := restore(withKey(false), file); !errors.Is(err, errNotFresh) {
 		t.Fatalf("restore into a database in use: %v", err)
 	}
 
@@ -367,7 +367,7 @@ func TestRestoreKeepsAnAdministrator(t *testing.T) {
 	before := testutil.Count(t, `SELECT count(*) FROM account`)
 	err = Restore(ctx, conn, RestoreOptions{Options: opts(true), Confirm: "auth.test", Identities: strings.NewReader(identity),
 		Deletions: all}, bytes.NewReader(file), io.Discard)
-	if !errors.Is(err, ErrNoAdminLeft) {
+	if !errors.Is(err, errNoAdminLeft) {
 		t.Fatalf("restore: %v, want ErrNoAdminLeft", err)
 	}
 	if testutil.Count(t, `SELECT count(*) FROM account`) != before {
@@ -423,7 +423,7 @@ func TestARestoreRefusesABackupNotSignedByTheKeyring(t *testing.T) {
 	}
 	// rewrite returns the decrypted backup with its rows changed by edit.
 	rewrite := func(edit func(string) string) []byte {
-		r, err := NewReader(bytes.NewReader(plain.Bytes()))
+		r, err := newReader(bytes.NewReader(plain.Bytes()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,11 +448,11 @@ func TestARestoreRefusesABackupNotSignedByTheKeyring(t *testing.T) {
 		t.Fatalf("the decrypted backup keeps its signature: %v", err)
 	}
 	changed := rewrite(func(s string) string { return strings.Replace(s, `"username":"alice"`, `"username":"mallory"`, 1) })
-	if err := restore(changed, false); !errors.Is(err, ErrUnsigned) {
+	if err := restore(changed, false); !errors.Is(err, errUnsigned) {
 		t.Errorf("a changed row: %v", err)
 	}
 	unsigned := rewrite(func(s string) string { return s[:strings.LastIndex(strings.TrimSuffix(s, "\n"), "\n")+1] })
-	if err := restore(unsigned, false); !errors.Is(err, ErrUnsigned) {
+	if err := restore(unsigned, false); !errors.Is(err, errUnsigned) {
 		t.Errorf("no signature: %v", err)
 	}
 	if err := Restore(ctx, conn, RestoreOptions{Options: Options{Issuer: testIssur, Keyring: otherRing}}, bytes.NewReader(plain.Bytes()), &bytes.Buffer{}); err == nil {

@@ -7,13 +7,25 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"guardian/internal/config"
+	"guardian/internal/settings"
 )
+
+// withSettings changes the settings for the rest of the test (testutil.Settings, which this package cannot
+// import).
+func withSettings(t *testing.T, change func(*config.Config)) {
+	t.Helper()
+	before := *settings.Get()
+	c := before
+	change(&c)
+	settings.Set(c)
+	t.Cleanup(func() { settings.Set(before) })
+}
 
 func withHops(t *testing.T, n int) {
 	t.Helper()
-	old := trustedProxyHops
-	trustedProxyHops = n
-	t.Cleanup(func() { trustedProxyHops = old })
+	withSettings(t, func(c *config.Config) { c.TrustedProxyHops = n })
 }
 
 func reqFrom(remote string, xff ...string) *http.Request {
@@ -62,8 +74,9 @@ func TestClientIP(t *testing.T) {
 // Covers: V2
 func TestClientIPBelievesOnlyTrustedProxies(t *testing.T) {
 	withHops(t, 1)
-	trustedProxies = []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("::1/128")}
-	t.Cleanup(func() { trustedProxies = nil })
+	withSettings(t, func(c *config.Config) {
+		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("::1/128")}
+	})
 	for remote, want := range map[string]string{
 		"10.42.7.1:5000":   "203.0.113.7", // the ingress
 		"10.43.0.9:5000":   "10.43.0.9",   // another pod, claiming an address
@@ -122,7 +135,7 @@ func csrfRequest(cookie, field string) *http.Request {
 	r := httptest.NewRequest("POST", "/", strings.NewReader(url.Values{"csrf": {field}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if cookie != "" {
-		r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: cookie})
+		r.AddCookie(&http.Cookie{Name: csrfCookieName(), Value: cookie})
 	}
 	return r
 }
@@ -160,16 +173,14 @@ func TestCSRFTokenIssuedOnceAndHardened(t *testing.T) {
 
 	again := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/", nil)
-	r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: token})
+	r.AddCookie(&http.Cookie{Name: csrfCookieName(), Value: token})
 	if CSRFToken(again, r) != token || len(again.Result().Cookies()) != 0 {
 		t.Error("an existing token must be reused without setting a new cookie")
 	}
 }
 
 func TestRequireSameOrigin(t *testing.T) {
-	old := allowedOrigins
-	allowedOrigins = map[string]bool{"https://auth.test": true}
-	t.Cleanup(func() { allowedOrigins = old })
+	withSettings(t, func(c *config.Config) { c.IssuerURL, c.AllowedOrigins = "https://auth.test", nil })
 
 	h := RequireSameOrigin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	cases := []struct {
@@ -264,10 +275,11 @@ func TestRedirectURIsFollowRFC8252(t *testing.T) {
 
 // HTTPS is remembered by browsers for a year, and only when Guardian is served over HTTPS.
 func TestHSTSOnlyOverHTTPS(t *testing.T) {
-	defer func(old bool) { secureCookies = old }(secureCookies)
 	h := HSTS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	for _, secure := range []bool{true, false} {
-		secureCookies = secure
+		withSettings(t, func(c *config.Config) {
+			c.IssuerURL = map[bool]string{true: "https://auth.test", false: "http://localhost:3001"}[secure]
+		})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", "/login", nil))
 		if got := rec.Header().Get("Strict-Transport-Security"); (got == "max-age=31536000") != secure {

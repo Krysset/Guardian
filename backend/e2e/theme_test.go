@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"guardian/internal/config"
 	"guardian/internal/mail"
 	"guardian/internal/server"
 	"guardian/internal/testutil"
@@ -25,6 +26,8 @@ func withTheme(t *testing.T, s theme.Settings) *theme.Theme {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// As at startup, the settings and the applied look come from the same THEME_* values.
+	testutil.Settings(t, func(c *config.Config) { c.Theme = s })
 	server.ApplyTheme(look, testConfig)
 	t.Cleanup(func() {
 		server.ApplyTheme(theme.Default(), testConfig)
