@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -106,7 +107,7 @@ func init() {
 
 // checkPoW checks the answer to a puzzle: the sealed token and the number found. form names the form for
 // the metric.
-func checkPoW(form, token, number string) error {
+func checkPoW(ctx context.Context, form, token, number string) error {
 	result := "invalid"
 	defer func() { powChecks.WithLabelValues(form, result).Inc() }()
 	if token == "" || number == "" {
@@ -120,7 +121,7 @@ func checkPoW(form, token, number string) error {
 	if _, err := strconv.ParseUint(number, 10, 64); err != nil || powHash(p.Salt, number) != p.Challenge {
 		return errPoWInvalid
 	}
-	fresh, err := db.UseChallenge("pow:"+p.Challenge, time.Unix(p.Expires, 0))
+	fresh, err := db.UseChallenge(ctx, "pow:"+p.Challenge, time.Unix(p.Expires, 0))
 	if err != nil || !fresh {
 		return errPoWInvalid
 	}
@@ -131,7 +132,7 @@ func checkPoW(form, token, number string) error {
 // checkFormPoW checks a form's puzzle (fields pow and pow_number) and returns the message to show when it
 // fails, or "".
 func checkFormPoW(r *http.Request, form string) string {
-	switch err := checkPoW(form, r.PostFormValue("pow"), strings.TrimSpace(r.PostFormValue("pow_number"))); {
+	switch err := checkPoW(r.Context(), form, r.PostFormValue("pow"), strings.TrimSpace(r.PostFormValue("pow_number"))); {
 	case err == nil:
 		return ""
 	case errors.Is(err, errPoWMissing):
@@ -143,6 +144,6 @@ func checkFormPoW(r *http.Request, form string) string {
 
 // loginNeedsPoW reports whether sign-in from this request's address must answer a puzzle.
 func loginNeedsPoW(r *http.Request) bool {
-	n, err := db.RateLimitCount("login:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), loginLimits().Window)
+	n, err := db.RateLimitCount(r.Context(), "login:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), loginLimits().Window)
 	return err == nil && n >= powAfterFailures
 }

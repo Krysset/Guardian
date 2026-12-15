@@ -17,7 +17,7 @@ import (
 func runApps(t *testing.T, cfg func() (config.Config, error), args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code = runAppsCommand(args, strings.NewReader(`{"name": "x"}`), &out, &errOut, cfg)
+	code = runAppsCommand(t.Context(), args, strings.NewReader(`{"name": "x"}`), &out, &errOut, cfg)
 	return code, out.String(), errOut.String()
 }
 
@@ -113,7 +113,7 @@ func TestAppsCreateRegistersTheAppWithItsGroups(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("create: exit %d, stderr %q", code, stderr)
 	}
-	apps, err := db.GetApps()
+	apps, err := db.GetApps(t.Context())
 	if err != nil || len(apps) != 1 {
 		t.Fatalf("apps = %v, %v", apps, err)
 	}

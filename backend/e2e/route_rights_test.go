@@ -31,12 +31,14 @@ func TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem(t *testing.T) {
 
 	target := testutil.Group(t, "target", "") // nobody above owns it
 	testutil.AddMember(t, target, member.ID)
-	testutil.Exec(t, `UPDATE user_group SET requestable = true WHERE id = $1`, target)
 	app, _ := testutil.CreateApp(t, "target-app", testutil.AppOptions{})
+	// An app linked to the target group, open to requests: none of the three decides them.
+	askable, _ := testutil.CreateApp(t, "askable", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{target}})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id = $1`, askable.ID)
 
 	asker := newBrowser(t)
 	asker.mustLogin("asker")
-	request := asker.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": target}, http.StatusCreated)
+	request := asker.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": askable.ID}, http.StatusCreated)
 
 	routes := []struct {
 		method, path string
@@ -47,8 +49,8 @@ func TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem(t *testing.T) {
 		{"POST", "/api/v1/groups/" + target + "/members", map[string]any{"login": "nobody"}},
 		{"PUT", "/api/v1/groups/" + target + "/members/" + nobody.ID, map[string]any{}},
 		{"DELETE", "/api/v1/groups/" + target + "/members/" + member.ID, nil},
-		{"GET", "/api/v1/groups/" + target + "/requests", nil},
-		{"POST", "/api/v1/groups/" + target + "/requests/" + str(request["id"]), map[string]any{"approve": true}},
+		{"POST", "/api/v1/access-requests/" + str(request["id"]), map[string]any{"approve": true, "group_id": target}},
+		{"POST", "/api/v1/access-requests/" + str(request["id"]), map[string]any{"approve": false}},
 		{"GET", "/api/v1/apps/" + app.ID, nil},
 		{"PATCH", "/api/v1/apps/" + app.ID, map[string]any{"description": "taken over"}},
 		{"DELETE", "/api/v1/apps/" + app.ID + "/logo", nil},
@@ -57,7 +59,7 @@ func TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem(t *testing.T) {
 	}
 	// Signing in and confirming it's you are recorded too; anything else would be a change.
 	const changes = `SELECT count(*) FROM audit_log WHERE event_type NOT LIKE 'login.%' AND event_type NOT LIKE 'reauth.%'
-		AND event_type NOT LIKE 'mfa.%' AND event_type <> 'group.request_made'`
+		AND event_type NOT LIKE 'mfa.%' AND event_type <> 'access.request_made'`
 	before := testutil.Count(t, changes)
 	for _, who := range []string{"nobody", "owner", "appadmin"} {
 		br := newBrowser(t)
@@ -78,7 +80,7 @@ func TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem(t *testing.T) {
 	if after := testutil.Count(t, changes); after != before {
 		t.Errorf("refused requests changed something: %d audit entries of changes before, %d now", before, after)
 	}
-	if n := testutil.Count(t, `SELECT count(*) FROM group_request WHERE group_id = $1 AND decision IS NULL`, target); n != 1 {
+	if n := testutil.Count(t, `SELECT count(*) FROM access_request WHERE app_id = $1 AND decision IS NULL`, askable.ID); n != 1 {
 		t.Errorf("the request was decided (%d open)", n)
 	}
 }

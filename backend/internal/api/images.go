@@ -24,7 +24,7 @@ func putImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) (pa
 		var ct string
 		var body []byte
 		if ct, body, err = media.Prepare(upload); err == nil {
-			path, err = db.SetImage(owner, ownerID, ct, body)
+			path, err = db.SetImage(r.Context(), owner, ownerID, ct, body)
 		}
 	}
 	switch {
@@ -45,7 +45,7 @@ func putImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) (pa
 
 // removeImage removes owner's image; 204 either way.
 func removeImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) (removed, ok bool) {
-	removed, err := db.RemoveImage(owner, ownerID)
+	removed, err := db.RemoveImage(r.Context(), owner, ownerID)
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err).With("failed to remove the image"))
 		return false, false
@@ -57,14 +57,14 @@ func removeImage(w http.ResponseWriter, r *http.Request, owner, ownerID string) 
 func putMyPicture(w http.ResponseWriter, r *http.Request) {
 	id := httpx.AccountID(r)
 	if _, ok := putImage(w, r, "account", id); ok {
-		db.Audit("account.picture_changed", id, "", httpx.ClientIP(r), nil)
+		db.Audit(r.Context(), "account.picture_changed", id, "", httpx.ClientIP(r), nil)
 	}
 }
 
 func removeMyPicture(w http.ResponseWriter, r *http.Request) {
 	id := httpx.AccountID(r)
 	if removed, ok := removeImage(w, r, "account", id); ok && removed {
-		db.Audit("account.picture_removed", id, "", httpx.ClientIP(r), nil)
+		db.Audit(r.Context(), "account.picture_removed", id, "", httpx.ClientIP(r), nil)
 	}
 }
 
@@ -72,14 +72,14 @@ func removeMyPicture(w http.ResponseWriter, r *http.Request) {
 func putAccountPicture(w http.ResponseWriter, r *http.Request) {
 	target := chi.URLParam(r, "account")
 	if _, ok := putImage(w, r, "account", target); ok {
-		db.Audit("account.picture_changed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": target})
+		db.Audit(r.Context(), "account.picture_changed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": target})
 	}
 }
 
 func removeAccountPicture(w http.ResponseWriter, r *http.Request) {
 	target := chi.URLParam(r, "account")
 	if removed, ok := removeImage(w, r, "account", target); ok && removed {
-		db.Audit("account.picture_removed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": target})
+		db.Audit(r.Context(), "account.picture_removed", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": target})
 	}
 }
 
@@ -90,7 +90,7 @@ func putAppLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := putImage(w, r, "app", app.ID); ok {
-		db.Audit("app.logo_changed", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"via": via})
+		db.Audit(r.Context(), "app.logo_changed", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"via": via})
 	}
 }
 
@@ -100,6 +100,6 @@ func removeAppLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if removed, ok := removeImage(w, r, "app", app.ID); ok && removed {
-		db.Audit("app.logo_removed", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"via": via})
+		db.Audit(r.Context(), "app.logo_removed", httpx.AccountID(r), app.ID, httpx.ClientIP(r), map[string]any{"via": via})
 	}
 }

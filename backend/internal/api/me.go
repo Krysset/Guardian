@@ -23,7 +23,7 @@ import (
 // cancelPendingEmail voids the links for a new address; the account keeps its current one.
 func cancelPendingEmail(w http.ResponseWriter, r *http.Request) {
 	id := httpx.AccountID(r)
-	found, err := db.CancelPendingEmail(id)
+	found, err := db.CancelPendingEmail(r.Context(), id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -32,7 +32,7 @@ func cancelPendingEmail(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.NoPendingEmail)
 		return
 	}
-	db.Audit("email.change_cancelled", id, "", httpx.ClientIP(r), nil)
+	db.Audit(r.Context(), "email.change_cancelled", id, "", httpx.ClientIP(r), nil)
 	httpx.NoContent(w)
 }
 
@@ -47,11 +47,11 @@ func removeMyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := httpx.AccountID(r)
-	if _, err := db.RemoveEmail(id); err != nil {
+	if _, err := db.RemoveEmail(r.Context(), id); err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	db.Audit("email.removed", id, "", httpx.ClientIP(r), nil)
+	db.Audit(r.Context(), "email.removed", id, "", httpx.ClientIP(r), nil)
 	httpx.NoContent(w)
 }
 
@@ -64,7 +64,7 @@ type mySession struct {
 }
 
 func listMySessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := db.ListLiveSessions(httpx.AccountID(r), settings.Get().SessionIdleTimeout)
+	sessions, err := db.ListLiveSessions(r.Context(), httpx.AccountID(r), settings.Get().SessionIdleTimeout)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -83,7 +83,7 @@ func endMySession(w http.ResponseWriter, r *http.Request) {
 	}
 	id := httpx.AccountID(r)
 	sessionID := chi.URLParam(r, "session")
-	notices, err := db.RevokeOwnSession(id, sessionID)
+	notices, err := db.RevokeOwnSession(r.Context(), id, sessionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		httpx.Fail(w, r, fault.SessionNotFound)
 		return
@@ -93,7 +93,7 @@ func endMySession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logout.Send(r.Context(), notices)
-	db.Audit("session.revoked", id, "", httpx.ClientIP(r), map[string]any{"session": sessionID, "apps_notified": len(notices)})
+	db.Audit(r.Context(), "session.revoked", id, "", httpx.ClientIP(r), map[string]any{"session": sessionID, "apps_notified": len(notices)})
 	if sessionID == httpx.SessionID(r) {
 		httpx.ClearSessionCookie(w)
 	}
@@ -106,13 +106,13 @@ func endMyOtherSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := httpx.AccountID(r)
-	notices, err := db.RevokeOtherSessions(id, httpx.SessionID(r))
+	notices, err := db.RevokeOtherSessions(r.Context(), id, httpx.SessionID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
 	logout.Send(r.Context(), notices)
-	db.Audit("session.revoked_others", id, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
+	db.Audit(r.Context(), "session.revoked_others", id, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
 	httpx.NoContent(w)
 }
 
@@ -123,14 +123,14 @@ type connectedApp struct {
 }
 
 func listMyApps(w http.ResponseWriter, r *http.Request) {
-	apps, err := db.ConnectedApps(httpx.AccountID(r))
+	apps, err := db.ConnectedApps(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
 	out := make([]connectedApp, 0, len(apps))
 	for _, a := range apps {
-		scopes, err := db.GetScopes(a.Scopes)
+		scopes, err := db.GetScopes(r.Context(), a.Scopes)
 		if err != nil {
 			accountFail(w, r, err)
 			return
@@ -148,7 +148,7 @@ func removeMyApp(w http.ResponseWriter, r *http.Request) {
 	}
 	id := httpx.AccountID(r)
 	appID := chi.URLParam(r, "app")
-	notices, err := db.RemoveAppAccess(id, appID, db.Event("app.access_removed", id, appID, httpx.ClientIP(r), nil))
+	notices, err := db.RemoveAppAccess(r.Context(), id, appID, db.Event("app.access_removed", id, appID, httpx.ClientIP(r), nil))
 	if errors.Is(err, sql.ErrNoRows) {
 		httpx.Fail(w, r, fault.NotUsedApp)
 		return
@@ -173,7 +173,7 @@ type homeApp struct {
 // getHome returns what Home shows: this Guardian's name, the apps the user has signed in to, and the ones
 // they may use but have not yet. Only enabled apps with a homepage are listed.
 func getHome(w http.ResponseWriter, r *http.Request) {
-	apps, err := db.AppsForHome(httpx.AccountID(r))
+	apps, err := db.AppsForHome(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
@@ -188,17 +188,29 @@ func getHome(w http.ResponseWriter, r *http.Request) {
 			available = append(available, h)
 		}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"site_name": mail.SiteName(), "connected": connected, "available": available})
+	// How many requests for access wait for this account's decision (shown as "Needs your attention").
+	admin, err := db.IsAdmin(r.Context(), httpx.AccountID(r))
+	if err != nil {
+		httpx.Fail(w, r, fault.Internal.From(err))
+		return
+	}
+	toDecide, err := db.CountAccessRequestsToDecide(r.Context(), httpx.AccountID(r), admin)
+	if err != nil {
+		httpx.Fail(w, r, fault.Internal.From(err))
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"site_name": mail.SiteName(), "connected": connected, "available": available,
+		"requests_to_decide": toDecide})
 }
 
 func listMyGroups(w http.ResponseWriter, r *http.Request) {
 	id := httpx.AccountID(r)
-	member, err := db.MyGroups(id)
+	member, err := db.MyGroups(r.Context(), id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	managed, err := db.ManagedGroups(id)
+	managed, err := db.ManagedGroups(r.Context(), id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -240,7 +252,7 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 	// Administrators see every account anyway; owners' misses count.
 	missKey := "owner-lookup:account:" + httpx.AccountID(r)
 	if via != "admin" {
-		if n, err := db.RateLimitCount(missKey, time.Hour); err != nil {
+		if n, err := db.RateLimitCount(r.Context(), missKey, time.Hour); err != nil {
 			httpx.Fail(w, r, fault.Internal.From(err))
 			return
 		} else if n >= lookupMisses {
@@ -248,14 +260,14 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	member, _, err := db.GetAccountForLogin(req.Login)
+	member, _, err := db.GetAccountForLogin(r.Context(), req.Login)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
 	if err != nil || member.Status != "active" {
 		if via != "admin" {
-			if _, err := db.RateLimitHit(missKey, time.Hour); err != nil {
+			if _, err := db.RateLimitHit(r.Context(), missKey, time.Hour); err != nil {
 				httpx.Fail(w, r, fault.Internal.From(err))
 				return
 			}
@@ -263,71 +275,11 @@ func addGroupMemberByLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.NoSuchLogin)
 		return
 	}
-	if err := db.AddGroupMember(group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt,
+	if err := db.AddGroupMember(r.Context(), group.ID, member.ID, httpx.AccountID(r), req.ExpiresAt,
 		db.Event("group.member_added", httpx.AccountID(r), "", httpx.ClientIP(r),
 			map[string]any{"group": group.ID, "key": group.Key, "account": member.ID, "via": via, "expires_at": req.ExpiresAt})); err != nil {
 		groupFail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"account_id": member.ID, "username": member.Username})
-}
-
-// listMyGroupRequests returns the account's requests to join groups (open, and decided in the last 30
-// days) and the groups it may ask to join.
-func listMyGroupRequests(w http.ResponseWriter, r *http.Request) {
-	id := httpx.AccountID(r)
-	requests, err := db.MyGroupRequests(id)
-	if err != nil {
-		accountFail(w, r, err)
-		return
-	}
-	requestable, err := db.RequestableGroups(id, "")
-	if err != nil {
-		accountFail(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"requests": requests, "requestable": requestable})
-}
-
-// askToJoinGroup asks to join a requestable group; its owners (or administrators) are emailed.
-func askToJoinGroup(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		GroupID string `json:"group_id"`
-		Message string `json:"message"`
-	}
-	if !httpx.DecodeJSON(w, r, &req) {
-		return
-	}
-	if len([]rune(req.Message)) > account.MaxRequestMessage {
-		httpx.Fail(w, r, fault.Invalid.With("message may be up to 500 characters"))
-		return
-	}
-	q, err := account.AskToJoin(r, httpx.AccountID(r), req.GroupID, req.Message)
-	switch {
-	case errors.Is(err, db.ErrNotRequestable):
-		httpx.Fail(w, r, fault.NotRequestable)
-	case errors.Is(err, db.ErrAlreadyRequested):
-		httpx.Fail(w, r, fault.AlreadyRequested)
-	case errors.Is(err, account.ErrTooManyRequests):
-		httpx.Fail(w, r, fault.TooManyRequests)
-	case err != nil:
-		accountFail(w, r, err)
-	default:
-		httpx.JSON(w, http.StatusCreated, q)
-	}
-}
-
-// withdrawMyGroupRequest withdraws one of the account's open requests.
-func withdrawMyGroupRequest(w http.ResponseWriter, r *http.Request) {
-	q, err := db.WithdrawGroupRequest(httpx.AccountID(r), chi.URLParam(r, "request"))
-	if errors.Is(err, db.ErrRequestNotOpen) {
-		httpx.Fail(w, r, fault.NoOpenRequest)
-		return
-	}
-	if err != nil {
-		accountFail(w, r, err)
-		return
-	}
-	db.Audit("group.request_withdrawn", q.AccountID, "", httpx.ClientIP(r), map[string]any{"group": q.GroupID, "request": q.ID})
-	httpx.NoContent(w)
 }

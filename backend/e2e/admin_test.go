@@ -219,9 +219,9 @@ func TestE2EAPIErrorsAndUnknownRoutes(t *testing.T) {
 	if got := admin.call("POST", "/api/v1/groups", map[string]any{"key": "x1", "display_name": "x", "colour": "red"}, 400); !strings.Contains(str(got["detail"]), "colour") {
 		t.Errorf("unknown field: %v", got)
 	}
-	seeded, _, _ := db.GetAccountByUsername("admin")
+	seeded, _, _ := db.GetAccountByUsername(t.Context(), "admin")
 	admin.call("DELETE", "/api/v1/accounts/"+seeded.ID, nil, 204)
-	root, _, _ := db.GetAccountByUsername("root")
+	root, _, _ := db.GetAccountByUsername(t.Context(), "root")
 	if got := admin.call("DELETE", "/api/v1/accounts/"+root.ID, nil, 409); got["error"] != "last_admin" {
 		t.Errorf("last admin: %v", got)
 	}

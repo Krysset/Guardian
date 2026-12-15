@@ -17,7 +17,7 @@ import (
 // upload gets a new id), so it is cached for a year. The image is only ever shown as an image: its type is
 // fixed, never sniffed, and opened on its own it runs nothing.
 func serveMedia(w http.ResponseWriter, r *http.Request) {
-	img, err := db.GetImage(chi.URLParam(r, "id"))
+	img, err := db.GetImage(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		Fail(w, r, fault.PageNotFound)
 		return

@@ -64,12 +64,12 @@ func TestEveryEmailRendersBothPartsAndEscapes(t *testing.T) {
 			}
 		}
 	}
-	// The group request emails and the daily summary are not about security, and say why they came instead.
+	// The request emails and the daily summary are not about security, and say why they came instead.
 	for name, m := range map[string]Message{
-		"summary":   DailySummary("a@b.test", []Item{{"Zelda <z> asks to join Knights", "21 Nov", link}}, link),
-		"requested": GroupRequested("a@b.test", "zelda", "Zelda <z>", "Knights", "Let me <in>", link, link, when, ""),
-		"approved":  GroupRequestDecided("a@b.test", "Knights", true, link, when, ""),
-		"denied":    GroupRequestDecided("a@b.test", "Knights", false, link, when, ""),
+		"summary":   DailySummary("a@b.test", []Item{{"Zelda <z> asks for access to Knights", "21 Nov", link}}, link),
+		"requested": AccessRequested("a@b.test", "zelda", "Zelda <z>", "Knights", "Let me <in>", link, link, when, ""),
+		"approved":  AccessRequestDecided("a@b.test", "Knights", true, link, when, ""),
+		"denied":    AccessRequestDecided("a@b.test", "Knights", false, link, when, ""),
 	} {
 		if strings.Contains(m.Text, "security emails") || !strings.Contains(m.Text, "You get this because") {
 			t.Errorf("%s: footer:\n%s", name, m.Text)

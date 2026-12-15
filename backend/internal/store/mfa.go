@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -24,10 +25,10 @@ type MFAStatus struct {
 func (s MFAStatus) Any() bool { return s.TOTP || len(s.SecurityKeys) > 0 }
 
 // GetMFAStatus returns the account's two-factor methods.
-func GetMFAStatus(accountID string) (MFAStatus, error) {
+func GetMFAStatus(ctx context.Context, accountID string) (MFAStatus, error) {
 	var s MFAStatus
 	var added sql.NullTime
-	err := GetDatabaseConnection().QueryRow(`SELECT
+	err := pool(ctx).QueryRow(`SELECT
 		(SELECT min(created_at) FROM account_mfa WHERE account_id = $1 AND type = 'totp'),
 		(SELECT count(*) FROM account_mfa WHERE account_id = $1 AND type = 'recovery_code')`, accountID).
 		Scan(&added, &s.RecoveryCodesLeft)
@@ -37,7 +38,7 @@ func GetMFAStatus(accountID string) (MFAStatus, error) {
 	if added.Valid {
 		s.TOTP, s.TOTPAddedAt = true, &added.Time
 	}
-	keys, err := ListSecurityKeys(accountID)
+	keys, err := ListSecurityKeys(ctx, accountID)
 	s.SecurityKeys = make([]SecurityKey, len(keys))
 	for i, k := range keys {
 		s.SecurityKeys[i] = k.SecurityKey
@@ -46,18 +47,18 @@ func GetMFAStatus(accountID string) (MFAStatus, error) {
 }
 
 // HasSecondFactor reports whether the account has an authenticator app or a security key.
-func HasSecondFactor(accountID string) (bool, error) {
+func HasSecondFactor(ctx context.Context, accountID string) (bool, error) {
 	var has bool
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT EXISTS (SELECT 1 FROM account_mfa WHERE account_id = $1 AND type IN ('totp', 'webauthn'))`, accountID).Scan(&has)
 	return has, err
 }
 
 // SecondFactorNeeds reads in one query whether the account has a second factor and, if it has none,
 // why it must set one up (see MFARequirement; "" if it need not).
-func SecondFactorNeeds(accountID string) (has bool, reason string, err error) {
+func SecondFactorNeeds(ctx context.Context, accountID string) (has bool, reason string, err error) {
 	var admin, owner, appAdmin bool
-	err = GetDatabaseConnection().QueryRow(`SELECT
+	err = pool(ctx).QueryRow(`SELECT
 		EXISTS (SELECT 1 FROM account_mfa WHERE account_id = $1 AND type IN ('totp', 'webauthn')), `+roleFlags("$2"),
 		accountID, AdminGroupKey).Scan(&has, &admin, &owner, &appAdmin)
 	if err != nil || has {
@@ -69,9 +70,9 @@ func SecondFactorNeeds(accountID string) (has bool, reason string, err error) {
 // MFARequirement says why an account must use two-factor, or "" if it need not: members of
 // guardian-admins, owners (members of a group that owns another group), and app admins (members of a group
 // that owns an app).
-func MFARequirement(accountID string) (string, error) {
+func MFARequirement(ctx context.Context, accountID string) (string, error) {
 	var admin, owner, appAdmin bool
-	err := GetDatabaseConnection().QueryRow(`SELECT `+roleFlags("$2"), accountID, AdminGroupKey).Scan(&admin, &owner, &appAdmin)
+	err := pool(ctx).QueryRow(`SELECT `+roleFlags("$2"), accountID, AdminGroupKey).Scan(&admin, &owner, &appAdmin)
 	if err != nil {
 		return "", err
 	}
@@ -120,10 +121,10 @@ type TOTPFactor struct {
 }
 
 // GetTOTP returns the account's authenticator app, or sql.ErrNoRows.
-func GetTOTP(accountID string) (TOTPFactor, error) {
+func GetTOTP(ctx context.Context, accountID string) (TOTPFactor, error) {
 	f := TOTPFactor{AccountID: accountID}
 	var last sql.NullInt64
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT id, secret, sign_count FROM account_mfa WHERE account_id = $1 AND type = 'totp'`, accountID).
 		Scan(&f.ID, &f.SealedSecret, &last)
 	f.LastStep = last.Int64
@@ -132,8 +133,8 @@ func GetTOTP(accountID string) (TOTPFactor, error) {
 
 // UseTOTPStep records a time step as used. It fails (false) if that step or a later one was used already,
 // so a code cannot be used twice even by two requests at once.
-func UseTOTPStep(factorID string, step int64) (bool, error) {
-	res, err := GetDatabaseConnection().Exec(
+func UseTOTPStep(ctx context.Context, factorID string, step int64) (bool, error) {
+	res, err := pool(ctx).Exec(
 		`UPDATE account_mfa SET sign_count = $2, last_used_at = now()
 		 WHERE id = $1 AND COALESCE(sign_count, -1) < $2`, factorID, step)
 	if err != nil {
@@ -145,8 +146,8 @@ func UseTOTPStep(factorID string, step int64) (bool, error) {
 
 // SaveTOTP sets up the account's authenticator app with its recovery codes, replacing any it had. step is
 // the time step of the code that confirmed the setup, so that code cannot sign in as well.
-func SaveTOTP(accountID, sealedSecret string, codeHashes []string, step int64) error {
-	tx, err := GetDatabaseConnection().Begin()
+func SaveTOTP(ctx context.Context, accountID, sealedSecret string, codeHashes []string, step int64) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -164,7 +165,7 @@ func SaveTOTP(accountID, sealedSecret string, codeHashes []string, step int64) e
 	return tx.Commit()
 }
 
-func insertRecoveryCodes(tx *sql.Tx, accountID string, hashes []string) error {
+func insertRecoveryCodes(tx *txn, accountID string, hashes []string) error {
 	_, err := tx.Exec(`INSERT INTO account_mfa (account_id, type, secret)
 		SELECT $1, 'recovery_code', h FROM unnest($2::text[]) AS h`, accountID, strArray(hashes))
 	return err
@@ -177,8 +178,8 @@ var ErrNoTOTP = errors.New("the account has no authenticator app")
 var ErrNoSecondFactor = errors.New("the account has no two-factor method")
 
 // ReplaceRecoveryCodes gives an account with a second factor a new set of recovery codes.
-func ReplaceRecoveryCodes(accountID string, codeHashes []string) error {
-	tx, err := GetDatabaseConnection().Begin()
+func ReplaceRecoveryCodes(ctx context.Context, accountID string, codeHashes []string) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -202,8 +203,8 @@ func ReplaceRecoveryCodes(accountID string, codeHashes []string) error {
 
 // UseRecoveryCode deletes the recovery code with this hash, and returns whether it existed and how many
 // codes are left.
-func UseRecoveryCode(accountID, codeHash string) (bool, int, error) {
-	res, err := GetDatabaseConnection().Exec(
+func UseRecoveryCode(ctx context.Context, accountID, codeHash string) (bool, int, error) {
+	res, err := pool(ctx).Exec(
 		`DELETE FROM account_mfa WHERE account_id = $1 AND type = 'recovery_code' AND secret = $2`, accountID, codeHash)
 	if err != nil {
 		return false, 0, err
@@ -212,15 +213,15 @@ func UseRecoveryCode(accountID, codeHash string) (bool, int, error) {
 		return false, 0, nil
 	}
 	var left int
-	err = GetDatabaseConnection().QueryRow(
+	err = pool(ctx).QueryRow(
 		`SELECT count(*) FROM account_mfa WHERE account_id = $1 AND type = 'recovery_code'`, accountID).Scan(&left)
 	return true, left, err
 }
 
 // RemoveMFA removes every two-factor method of the account and returns how many there were. It also ends
 // the account's unused reset links: without two-factor, a link alone would take the account.
-func RemoveMFA(accountID string, events ...AuditEvent) (int, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func RemoveMFA(ctx context.Context, accountID string, events ...AuditEvent) (int, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -244,8 +245,8 @@ func RemoveMFA(accountID string, events ...AuditEvent) (int, error) {
 // StepUpSession records that the session's user has just passed two-factor: method ("otp" for a code,
 // "hwk" for a security key) joins the session's amr. Neither auth_time nor confirmed_at moves: a second
 // factor alone is not a sign-in, and does not open the window for protected changes.
-func StepUpSession(sessionID, method string) error {
-	_, err := GetDatabaseConnection().Exec(
+func StepUpSession(ctx context.Context, sessionID, method string) error {
+	_, err := pool(ctx).Exec(
 		`UPDATE session SET amr = ARRAY(SELECT DISTINCT unnest(amr || ARRAY[$2]) ORDER BY 1)
 		 WHERE id = $1 AND revoked_at IS NULL`, sessionID, method)
 	return err

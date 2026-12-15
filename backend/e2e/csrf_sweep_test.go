@@ -168,12 +168,12 @@ func TestE2EEveryFormRefusesAPostWithoutItsToken(t *testing.T) {
 		}},
 		"/request-access": {forbidden, func(t *testing.T) (*browser, url.Values, func(*testing.T)) {
 			testutil.CreateAccount(t, "rick")
-			g := testutil.Group(t, "joinable", "")
-			testutil.Exec(t, `UPDATE user_group SET requestable = TRUE WHERE id = $1`, g)
+			app, _ := testutil.CreateApp(t, "askable", testutil.AppOptions{AccessRule: "groups"})
+			testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id = $1`, app.ID)
 			br := newBrowser(t)
 			br.mustLogin("rick")
-			return br, url.Values{"group": {g}, "message": {"please"}}, func(t *testing.T) {
-				if testutil.Count(t, `SELECT count(*) FROM group_request`) != 0 {
+			return br, url.Values{"app": {app.ID}, "message": {"please"}}, func(t *testing.T) {
+				if testutil.Count(t, `SELECT count(*) FROM access_request`) != 0 {
 					t.Error("a request was made")
 				}
 			}

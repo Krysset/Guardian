@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -64,9 +65,9 @@ func Router() http.Handler {
 			r.Get("/me/apps", listMyApps)
 			r.Delete("/me/apps/{app}", removeMyApp)
 			r.Get("/me/groups", listMyGroups)
-			r.Get("/me/group-requests", listMyGroupRequests)
-			r.Post("/me/group-requests", askToJoinGroup)
-			r.Delete("/me/group-requests/{request}", withdrawMyGroupRequest)
+			r.Get("/me/access-requests", listMyAccessRequests)
+			r.Post("/me/access-requests", askForAccess)
+			r.Delete("/me/access-requests/{request}", withdrawMyAccessRequest)
 			r.Post("/me/reauth", reauth)
 			r.Post("/me/reauth/key", startKeyReauth)
 			r.Delete("/me", deleteMe)
@@ -89,8 +90,11 @@ func Router() http.Handler {
 			r.Post("/groups/{group}/members", addGroupMemberByLogin)
 			r.Put("/groups/{group}/members/{account}", addGroupMember)
 			r.Delete("/groups/{group}/members/{account}", removeGroupMember)
-			r.Get("/groups/{group}/requests", listGroupRequests)
-			r.Post("/groups/{group}/requests/{request}", decideGroupRequest)
+
+			// Requests for access to apps: each answer holds only the requests the account decides (an
+			// app's admins, the owners of its linked groups, Guardian administrators).
+			r.Get("/access-requests", listAccessRequests)
+			r.Post("/access-requests/{request}", decideAccessRequest)
 
 			// Apps: administrators may do everything; an app's admins (its owner group's members) may see and
 			// edit it, rotate its secret, link groups they own, and read its audit entries.
@@ -168,16 +172,16 @@ func delegated(w http.ResponseWriter, r *http.Request, owner func(accountID stri
 // listDelegated answers a list of every item to a Guardian admin, and to anyone else the items mine returns
 // for their account (those they administer or own). Delegated rights need two-factor, so the list does too,
 // except an empty one: someone who administers nothing gets it either way.
-func listDelegated[T any](w http.ResponseWriter, r *http.Request, all func() ([]T, error),
-	mine func(accountID string) ([]T, error), fail func(http.ResponseWriter, *http.Request, error)) {
+func listDelegated[T any](w http.ResponseWriter, r *http.Request, all func(context.Context) ([]T, error),
+	mine func(ctx context.Context, accountID string) ([]T, error), fail func(http.ResponseWriter, *http.Request, error)) {
 	var items []T
 	var err error
 	if httpx.IsAdmin(r) {
 		if !httpx.RequireRoleMFASession(w, r) {
 			return
 		}
-		items, err = all()
-	} else if items, err = mine(httpx.AccountID(r)); err == nil && len(items) > 0 && !httpx.RequireRoleMFASession(w, r) {
+		items, err = all(r.Context())
+	} else if items, err = mine(r.Context(), httpx.AccountID(r)); err == nil && len(items) > 0 && !httpx.RequireRoleMFASession(w, r) {
 		return
 	}
 	if err != nil {

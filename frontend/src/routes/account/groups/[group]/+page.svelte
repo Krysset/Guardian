@@ -4,7 +4,6 @@
 <script lang="ts">
 	import { site } from '#lib/site.svelte.ts';
 	import GroupMembers from '#lib/components/GroupMembers.svelte';
-	import GroupRequests from '#lib/components/GroupRequests.svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -28,7 +27,5 @@
 		<p class="hint">None yet.</p>
 	{/if}
 </section>
-
-<GroupRequests groupId={group.id} groupName={group.display_name} requests={data.requests} />
 
 <GroupMembers groupId={group.id} groupName={group.display_name} members={data.members} />

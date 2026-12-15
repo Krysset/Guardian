@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"time"
 )
@@ -27,7 +28,7 @@ const pendingEmail = `FROM account_token
 
 // MeSummary reads what GET /me shows in two queries: the account with its roles, two-factor status and
 // pending address, then its security keys. sql.ErrNoRows: the account was deleted.
-func MeSummary(accountID string) (Me, error) {
+func MeSummary(ctx context.Context, accountID string) (Me, error) {
 	if !IsUUID(accountID) {
 		return Me{}, sql.ErrNoRows
 	}
@@ -35,7 +36,7 @@ func MeSummary(accountID string) (Me, error) {
 	var owner bool
 	var totpAdded, pendingUntil sql.NullTime
 	var pending sql.NullString
-	acct, err := scanAccount(GetDatabaseConnection().QueryRow(`SELECT `+accountColumns+`, `+roleFlags("$3")+`,
+	acct, err := scanAccount(pool(ctx).QueryRow(`SELECT `+accountColumns+`, `+roleFlags("$3")+`,
 		(SELECT min(created_at) FROM account_mfa WHERE account_id = $1 AND type = 'totp'),
 		(SELECT count(*) FROM account_mfa WHERE account_id = $1 AND type = 'recovery_code'),
 		(SELECT metadata->>'email' `+pendingEmail+`),
@@ -54,7 +55,7 @@ func MeSummary(accountID string) (Me, error) {
 		me.Pending, me.PendingUntil = pending.String, &until
 	}
 	me.MFARequired = requirementReason(me.IsAdmin, owner, me.AppAdmin)
-	keys, err := ListSecurityKeys(accountID)
+	keys, err := ListSecurityKeys(ctx, accountID)
 	me.MFA.SecurityKeys = make([]SecurityKey, len(keys))
 	for i, k := range keys {
 		me.MFA.SecurityKeys[i] = k.SecurityKey
@@ -64,8 +65,8 @@ func MeSummary(accountID string) (Me, error) {
 
 // CancelPendingEmail voids every confirmation link for a new address, so none of them changes the address
 // any more. It reports whether there was one.
-func CancelPendingEmail(accountID string) (bool, error) {
-	res, err := GetDatabaseConnection().Exec(
+func CancelPendingEmail(ctx context.Context, accountID string) (bool, error) {
+	res, err := pool(ctx).Exec(
 		`UPDATE account_token SET used_at = now()
 		 WHERE account_id = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now()
 		   AND COALESCE((metadata->>'signup')::boolean, false) = false`, accountID, TokenEmailVerify)
@@ -78,8 +79,8 @@ func CancelPendingEmail(accountID string) (bool, error) {
 
 // RemoveEmail removes the account's address, and voids links for a new one. It returns the address that
 // was removed ("" if there was none).
-func RemoveEmail(accountID string) (string, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func RemoveEmail(ctx context.Context, accountID string) (string, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return "", err
 	}
@@ -113,8 +114,8 @@ type SessionInfo struct {
 
 // ListLiveSessions returns the account's sessions that are neither revoked, expired nor idle for longer
 // than idleTimeout, most recently used first.
-func ListLiveSessions(accountID string, idleTimeout time.Duration) ([]SessionInfo, error) {
-	rows, err := GetDatabaseConnection().Query(
+func ListLiveSessions(ctx context.Context, accountID string, idleTimeout time.Duration) ([]SessionInfo, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT id, COALESCE(user_agent, ''), COALESCE(host(ip_address), ''), created_at, last_seen_at, expires_at
 		 FROM session
 		 WHERE account_id = $1 AND revoked_at IS NULL AND expires_at > now()
@@ -138,12 +139,12 @@ func ListLiveSessions(accountID string, idleTimeout time.Duration) ([]SessionInf
 
 // RevokeOwnSession ends one of the account's sessions. A session of another account is sql.ErrNoRows,
 // so nobody learns that it exists.
-func RevokeOwnSession(accountID, sessionID string) ([]LogoutNotice, error) {
+func RevokeOwnSession(ctx context.Context, accountID, sessionID string) ([]LogoutNotice, error) {
 	if !IsUUID(sessionID) {
 		return nil, sql.ErrNoRows
 	}
 	var owner string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT account_id FROM session WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()`, sessionID).Scan(&owner)
 	if err != nil {
 		return nil, err
@@ -151,7 +152,7 @@ func RevokeOwnSession(accountID, sessionID string) ([]LogoutNotice, error) {
 	if owner != accountID {
 		return nil, sql.ErrNoRows
 	}
-	return RevokeSession(sessionID)
+	return RevokeSession(ctx, sessionID)
 }
 
 // ConnectedApp is an app the account has signed in to, with what it may see.
@@ -169,8 +170,8 @@ type ConnectedApp struct {
 
 // ConnectedApps lists the apps the account has signed in to. Scopes are what the user agreed to, or for a
 // first-party app (which asks nobody) the scopes it may ask for.
-func ConnectedApps(accountID string) ([]ConnectedApp, error) {
-	rows, err := GetDatabaseConnection().Query(
+func ConnectedApps(ctx context.Context, accountID string) ([]ConnectedApp, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT a.id, a.name, a.pretty_name, a.description, COALESCE('/media/' || a.logo_id, ''), COALESCE(a.homepage_url, ''),
 		        COALESCE(c.scopes, ARRAY(SELECT s.scope_name FROM app_scope s WHERE s.app_id = a.id ORDER BY 1)),
 		        u.first_signed_in_at, u.last_signed_in_at
@@ -198,11 +199,11 @@ func ConnectedApps(accountID string) ([]ConnectedApp, error) {
 // RemoveAppAccess forgets that the account used the app: its consent, the app's refresh tokens for the
 // account, and the record that the app may look the account up (app_user). It returns the back-channel
 // logouts to send for the account's live sessions with the app; sql.ErrNoRows when the account never used it.
-func RemoveAppAccess(accountID, appID string, events ...AuditEvent) ([]LogoutNotice, error) {
+func RemoveAppAccess(ctx context.Context, accountID, appID string, events ...AuditEvent) ([]LogoutNotice, error) {
 	if !IsUUID(appID) {
 		return nil, sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -252,17 +253,16 @@ type MyGroup struct {
 
 // ManagedGroup is a group the account manages as an owner.
 type ManagedGroup struct {
-	ID           string   `json:"id"`
-	DisplayName  string   `json:"display_name"`
-	Description  string   `json:"description"`
-	MemberCount  int      `json:"member_count"`
-	Apps         []string `json:"apps"`          // display names of the linked apps
-	OpenRequests int      `json:"open_requests"` // requests to join waiting for a decision
+	ID          string   `json:"id"`
+	DisplayName string   `json:"display_name"`
+	Description string   `json:"description"`
+	MemberCount int      `json:"member_count"`
+	Apps        []string `json:"apps"` // display names of the linked apps
 }
 
 // MyGroups lists the groups the account is in (memberships that have not expired).
-func MyGroups(accountID string) ([]MyGroup, error) {
-	rows, err := GetDatabaseConnection().Query(
+func MyGroups(ctx context.Context, accountID string) ([]MyGroup, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT g.id, g.display_name, g.description, m.expires_at
 		 FROM group_member m JOIN user_group g ON g.id = m.group_id
 		 WHERE m.account_id = $1 AND `+activeMember+` AND NOT g.hidden
@@ -288,13 +288,12 @@ func MyGroups(accountID string) ([]MyGroup, error) {
 }
 
 // ManagedGroups lists the groups the account owns through membership of their owner group.
-func ManagedGroups(accountID string) ([]ManagedGroup, error) {
-	rows, err := GetDatabaseConnection().Query(
+func ManagedGroups(ctx context.Context, accountID string) ([]ManagedGroup, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT g.id, g.display_name, g.description,
 		        (SELECT count(*) FROM group_member m WHERE m.group_id = g.id AND `+activeMember+`),
 		        ARRAY(SELECT a.pretty_name FROM app_group ag JOIN app a ON a.id = ag.app_id
-		              WHERE ag.group_id = g.id ORDER BY lower(a.pretty_name)),
-		        (SELECT count(*) FROM group_request q WHERE q.group_id = g.id AND q.decision IS NULL)
+		              WHERE ag.group_id = g.id ORDER BY lower(a.pretty_name))
 		 FROM user_group g
 		 WHERE NOT g.is_system AND EXISTS (SELECT 1 FROM group_member m
 		        WHERE m.group_id = g.owner_group_id AND m.account_id = $1 AND `+activeMember+`)
@@ -306,7 +305,7 @@ func ManagedGroups(accountID string) ([]ManagedGroup, error) {
 	groups := []ManagedGroup{}
 	for rows.Next() {
 		var g ManagedGroup
-		if err := rows.Scan(&g.ID, &g.DisplayName, &g.Description, &g.MemberCount, scanArray(&g.Apps), &g.OpenRequests); err != nil {
+		if err := rows.Scan(&g.ID, &g.DisplayName, &g.Description, &g.MemberCount, scanArray(&g.Apps)); err != nil {
 			return nil, err
 		}
 		groups = append(groups, g)

@@ -40,7 +40,7 @@ var keysUsage = strings.ReplaceAll(`usage:
 
 Without --execute, the commands only show what they would do. See docs/INSTALL.md, "Keys".`, "RS256|ES256", strings.Join(db.SigningAlgs, "|"))
 
-func runKeysCommand(args []string, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
+func runKeysCommand(ctx context.Context, args []string, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
 	c := cli{stderr, keysUsage}
 	if len(args) < 2 {
 		return c.usage("")
@@ -57,21 +57,21 @@ func runKeysCommand(args []string, stdout, stderr io.Writer, loadConfig func() (
 	)
 	switch command {
 	case "keys list":
-		run = func(_ config.Config, ring *auth.Keyring) int { return listKeys(stdout, ring) }
+		run = func(_ config.Config, ring *auth.Keyring) int { return listKeys(ctx, stdout, ring) }
 	case "keys rotate":
 		fs.BoolVar(&now, "now", false, "")
 		fs.BoolVar(&revoke, "revoke-current", false, "")
 		fs.StringVar(&alg, "alg", "", "")
 		ch.flags(fs, true)
-		run = func(_ config.Config, _ *auth.Keyring) int { return rotateKeys(c, ch, now, algsFor(alg)) }
+		run = func(_ config.Config, _ *auth.Keyring) int { return rotateKeys(ctx, c, ch, now, algsFor(alg)) }
 	case "keys reencrypt":
 		ch.flags(fs, true)
-		run = func(_ config.Config, ring *auth.Keyring) int { return reencrypt(c, ch, ring) }
+		run = func(_ config.Config, ring *auth.Keyring) int { return reencrypt(ctx, c, ch, ring) }
 	case "mfa reset-totp":
 		fs.BoolVar(&all, "all", false, "")
 		ch.flags(fs, true)
 		destructiveRun = true
-		run = func(cfg config.Config, _ *auth.Keyring) int { return resetAllTOTP(c, ch, cfg) }
+		run = func(cfg config.Config, _ *auth.Keyring) int { return resetAllTOTP(ctx, c, ch, cfg) }
 	default:
 		return c.usage("unknown command: " + command)
 	}
@@ -117,8 +117,8 @@ func algsFor(alg string) []string {
 }
 
 // reencrypt moves every encrypted value to the keyring's first key (keys reencrypt).
-func reencrypt(c cli, ch change, ring *auth.Keyring) int {
-	counts, err := auth.ValuesPerKey() // connect checked the keyring opens them
+func reencrypt(ctx context.Context, c cli, ch change, ring *auth.Keyring) int {
+	counts, err := auth.ValuesPerKey(ctx) // connect checked the keyring opens them
 	if err != nil {
 		return c.fail(err)
 	}
@@ -130,7 +130,7 @@ func reencrypt(c cli, ch change, ring *auth.Keyring) int {
 	}
 	// Only once every running replica encrypts with this key too: otherwise one still on the old key
 	// would move the values back, and removing the old key then would break it.
-	replicas, err := db.ReplicaPrimaryKeys()
+	replicas, err := db.ReplicaPrimaryKeys(ctx)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -149,19 +149,19 @@ func reencrypt(c cli, ch change, ring *auth.Keyring) int {
 		fmt.Fprintf(c.stderr, "Dry run: %d values would move to key %s. Guardian also does this by itself every minute.\n", left, ring.Primary().ID)
 		return 0
 	}
-	n, err := auth.Reencrypt()
+	n, err := auth.Reencrypt(ctx)
 	if err != nil {
 		return c.fail(err)
 	}
-	ch.audit("keyring.reencrypted", map[string]any{"values": n, "key_id": ring.Primary().ID})
+	ch.audit(ctx, "keyring.reencrypted", map[string]any{"values": n, "key_id": ring.Primary().ID})
 	fmt.Fprintf(c.stderr, "Re-encrypted %d values with key %s.\n", n, ring.Primary().ID)
 	return 0
 }
 
 // rotateKeys publishes a new signing key for each algorithm (keys rotate), or with now makes it sign at
 // once and withdraws the current one (the emergency path).
-func rotateKeys(c cli, ch change, now bool, algs []string) int {
-	actives, err := db.GetActiveSigningKeys()
+func rotateKeys(ctx context.Context, c cli, ch change, now bool, algs []string) int {
+	actives, err := db.GetActiveSigningKeys(ctx)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -189,21 +189,21 @@ func rotateKeys(c cli, ch change, now bool, algs []string) int {
 			return c.fail(err)
 		}
 		if now {
-			retired, err := db.EmergencyRotate(k)
+			retired, err := db.EmergencyRotate(ctx, k)
 			if err != nil {
 				return c.fail(err)
 			}
-			ch.audit("signing_key.revoked", map[string]any{"kid": k.KID, "alg": a, "retired": retired, "by": "emergency"})
+			ch.audit(ctx, "signing_key.revoked", map[string]any{"kid": k.KID, "alg": a, "retired": retired, "by": "emergency"})
 			fmt.Fprintf(c.stderr, "%s key %s signs now; withdrawn: %s.\n", a, k.KID, strings.Join(retired, ", "))
 			continue
 		}
-		if err := db.AddPendingSigningKey(k); errors.Is(err, db.ErrKeyPending) {
+		if err := db.AddPendingSigningKey(ctx, k); errors.Is(err, db.ErrKeyPending) {
 			fmt.Fprintf(c.stderr, "A new %s key is already pending; it signs within the hour.\n", a)
 			continue
 		} else if err != nil {
 			return c.fail(err)
 		}
-		ch.audit("signing_key.created", map[string]any{"kid": k.KID, "alg": a, "by": "hand"})
+		ch.audit(ctx, "signing_key.created", map[string]any{"kid": k.KID, "alg": a, "by": "hand"})
 		fmt.Fprintf(c.stderr, "%s key %s is published and signs in about an hour; %s then retires.\n", a, k.KID, current[a])
 	}
 	if now {
@@ -214,8 +214,8 @@ func rotateKeys(c cli, ch change, now bool, algs []string) int {
 }
 
 // resetAllTOTP removes every authenticator app and emails the accounts (mfa reset-totp --all).
-func resetAllTOTP(c cli, ch change, cfg config.Config) int {
-	accounts, err := db.TOTPAccounts()
+func resetAllTOTP(ctx context.Context, c cli, ch change, cfg config.Config) int {
+	accounts, err := db.TOTPAccounts(ctx)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -232,11 +232,11 @@ func resetAllTOTP(c cli, ch change, cfg config.Config) int {
 			Security: m.Security, From: from})
 		mail.SetSite(mail.Site{Name: look.Title, Host: backup.IssuerHost(cfg.IssuerURL), Colors: look.Email})
 	}
-	n, err := db.RemoveAllTOTP()
+	n, err := db.RemoveAllTOTP(ctx)
 	if err != nil {
 		return c.fail(err)
 	}
-	ch.audit("mfa.reset_all", map[string]any{"accounts": len(accounts), "removed": n})
+	ch.audit(ctx, "mfa.reset_all", map[string]any{"accounts": len(accounts), "removed": n})
 	emailed := 0
 	for _, a := range accounts {
 		if a.Email != "" {
@@ -253,8 +253,8 @@ func resetAllTOTP(c cli, ch change, cfg config.Config) int {
 	return 0
 }
 
-func listKeys(w io.Writer, ring *auth.Keyring) int {
-	keys, err := db.ListSigningKeys()
+func listKeys(ctx context.Context, w io.Writer, ring *auth.Keyring) int {
+	keys, err := db.ListSigningKeys(ctx)
 	if err != nil {
 		fmt.Fprintln(w, "error:", err)
 		return 1
@@ -275,7 +275,7 @@ func listKeys(w io.Writer, ring *auth.Keyring) int {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.KID, k.Alg, k.Status, day(&k.CreatedAt), day(k.ActivatedAt), day(until))
 	}
 	tw.Flush()
-	counts, err := auth.ValuesPerKey()
+	counts, err := auth.ValuesPerKey(ctx)
 	if err != nil {
 		fmt.Fprintln(w, "error:", err)
 		return 1

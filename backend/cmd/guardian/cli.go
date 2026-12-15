@@ -70,9 +70,9 @@ func (ch change) confirmed(cfg config.Config) error {
 }
 
 // audit records what the command did, with how (the command line) and why (--reason).
-func (ch change) audit(event string, meta map[string]any) {
+func (ch change) audit(ctx context.Context, event string, meta map[string]any) {
 	e := ch.event(event, meta)
-	db.Audit(e.Event, "", "", "", e.Meta)
+	db.Audit(ctx, e.Event, "", "", "", e.Meta)
 }
 
 // event is the audit entry for a change the store writes in its own transaction.
@@ -103,7 +103,7 @@ func connect(cfg config.Config) (*sql.DB, *auth.Keyring, error) {
 	}
 	// As the server does at startup: a keyring that cannot open what is stored would have a command write
 	// values (a new signing key, a backup's secrets) that the server could not read.
-	if err := auth.CheckKeyring(ring); err != nil {
+	if err := auth.CheckKeyring(ctx, ring); err != nil {
 		return nil, nil, fmt.Errorf("the encryption keyring: %w", err)
 	}
 	auth.SetKeyring(ring)

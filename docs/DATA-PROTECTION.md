@@ -18,8 +18,8 @@ people sign in to.
 | Email address, and when it was confirmed | Optional (required with `REQUIRE_EMAIL`). Password resets and security notices; given to apps with the `email` scope. | `account` |
 | Two-factor: authenticator app secret, security keys and passkeys (public keys, names, last use), recovery codes | To sign in with two-factor. The app secret is encrypted with the keyring; recovery codes are hashed; security keys are only public keys. | `account_mfa` |
 | Group memberships, with who added them and when they expire | To decide which apps someone may use, and what the apps are told | `group_member` |
-| Requests to join a group, with the optional message | So owners can decide | `group_request` |
-| Notification choices and the daily summary's hour; notifications waiting for the summary (one line: who asks to join which group, and a link) | So people get the emails they chose, when they chose | `notification_setting`, `notification_schedule`, `notification_pending` |
+| Requests for access to an app, with the optional message, and the group an approval added them to | So the people who manage the app can decide | `access_request` |
+| Notification choices and the daily summary's hour; notifications waiting for the summary (one line: who asks for access to which app, and a link) | So people get the emails they chose, when they chose | `notification_setting`, `notification_schedule`, `notification_pending` |
 | Sessions: when signed in, last active, IP address, browser (user agent), how they signed in | To keep people signed in, to show them where they are signed in, and to sign them out | `session` |
 | Browsers an account has signed in from: the hash of a random cookie, first and last use | To email the person when their account signs in from a browser it has not used (U23). Nothing about the browser itself is kept. | `known_device` |
 | Apps a person has used, consents given | To skip asking again, and for "Connected apps" | `app_user`, `account_consent` |
@@ -64,8 +64,8 @@ and the email's text. It is your processor.
 | Revoked refresh tokens | 7 days |
 | Replaced refresh tokens (apps without a secret) | 1 day |
 | Expired one-time links and codes | 1 to 7 days |
-| Decided requests to join a group | 30 days |
-| Notifications waiting for a daily summary | Until the summary goes out (about a day), or the kind is no longer summarised; those about an account (a request to join) go when that account is deleted |
+| Decided requests for access | 30 days |
+| Notifications waiting for a daily summary | Until the summary goes out (about a day), or the kind is no longer summarised; those about an account (a request for access) go when that account is deleted |
 | Rate-limit counters | 2 days |
 | Browsers an account signed in from | A year after their last sign-in; not in backups |
 | Audit log | 6 months (`AUDIT_RETENTION`, at least 1 day) |
@@ -77,7 +77,7 @@ A maintenance job removes expired data every hour, on whichever replica takes it
 ## People's rights
 
 - **Access and portability.** "Download your data" in the account area (`GET /api/v1/me/export`) gives a
-  JSON file (after confirming it's them) with the profile, two-factor methods (no secrets), groups, requests to join, notification choices and waiting notifications, consents, apps used,
+  JSON file (after confirming it's them) with the profile, two-factor methods (no secrets), groups, requests for access, notification choices and waiting notifications, consents, apps used,
   sessions and the audit entries about the account (up to 5000). Entries someone else made about the account
   (an administrator, a group owner) leave out that person's IP address.
 - **Rectification.** The profile and email address are edited in the account area; a new address is
@@ -96,7 +96,7 @@ A maintenance job removes expired data every hour, on whichever replica takes it
 
 ## Backups and restore
 
-A backup holds accounts, groups, apps, two-factor (still encrypted), requests to join, signing keys, the
+A backup holds accounts, groups, apps, two-factor (still encrypted), requests for access, signing keys, the
 deletion log, notification choices and, unless left out, the audit log. Sessions and tokens are not in it. Backups are encrypted to
 your age keys, and the cluster never holds the private key.
 

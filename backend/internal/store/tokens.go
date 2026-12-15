@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -41,8 +42,8 @@ var (
 
 // CreateAccountToken stores a new token and replaces the account's unused tokens of the same purpose, so
 // only the newest link works.
-func CreateAccountToken(accountID, purpose, tokenHash string, ttl time.Duration, meta TokenMetadata) (AccountToken, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func CreateAccountToken(ctx context.Context, accountID, purpose, tokenHash string, ttl time.Duration, meta TokenMetadata) (AccountToken, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return AccountToken{}, err
 	}
@@ -94,8 +95,8 @@ func checkToken(t AccountToken, err error, purpose string) (AccountToken, error)
 }
 
 // PeekAccountToken returns a usable token without using it (to show the form a link leads to).
-func PeekAccountToken(tokenHash, purpose string) (AccountToken, error) {
-	t, err := scanToken(GetDatabaseConnection().QueryRow(
+func PeekAccountToken(ctx context.Context, tokenHash, purpose string) (AccountToken, error) {
+	t, err := scanToken(pool(ctx).QueryRow(
 		`SELECT `+tokenColumns+` FROM account_token WHERE token_hash = $1`, tokenHash))
 	return checkToken(t, err, purpose)
 }
@@ -103,8 +104,8 @@ func PeekAccountToken(tokenHash, purpose string) (AccountToken, error) {
 // FindSignupToken returns the newest email confirmation of the sign-up made in a browser, identified by
 // the hash of that browser's sign-up cookie. A used or expired one comes with ErrTokenUsed or
 // ErrTokenExpired: the sign-up may still wait (its address was taken, or the link ran out).
-func FindSignupToken(browserHash string) (AccountToken, error) {
-	t, err := scanToken(GetDatabaseConnection().QueryRow(
+func FindSignupToken(ctx context.Context, browserHash string) (AccountToken, error) {
+	t, err := scanToken(pool(ctx).QueryRow(
 		`SELECT `+tokenColumns+` FROM account_token
 		 WHERE purpose = 'email_verify' AND metadata->>'browser' = $1
 		 ORDER BY created_at DESC LIMIT 1`, browserHash))
@@ -112,7 +113,7 @@ func FindSignupToken(browserHash string) (AccountToken, error) {
 }
 
 // useToken marks a token used, inside tx, and returns it. Two clicks at once cannot both use it.
-func useToken(tx *sql.Tx, tokenHash, purpose string) (AccountToken, error) {
+func useToken(tx *txn, tokenHash, purpose string) (AccountToken, error) {
 	t, err := scanToken(tx.QueryRow(
 		`SELECT `+tokenColumns+` FROM account_token WHERE token_hash = $1 FOR UPDATE`, tokenHash))
 	if t, err = checkToken(t, err, purpose); err != nil {
@@ -125,8 +126,8 @@ func useToken(tx *sql.Tx, tokenHash, purpose string) (AccountToken, error) {
 // ConfirmEmail uses an email_verify token: the address becomes the account's (confirmed) email, and an
 // account that was waiting for it at sign-up becomes active. If another account confirmed the same address
 // first, it returns ErrEmailTaken and the token stays used.
-func ConfirmEmail(tokenHash string) (AccountToken, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func ConfirmEmail(ctx context.Context, tokenHash string) (AccountToken, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return AccountToken{}, err
 	}
@@ -169,7 +170,7 @@ func ConfirmEmail(tokenHash string) (AccountToken, error) {
 const voidResetLinks = `UPDATE account_token SET used_at = now()
 	WHERE account_id = $1 AND purpose = 'password_reset' AND used_at IS NULL`
 
-func commitThen(tx *sql.Tx, result error) error {
+func commitThen(tx *txn, result error) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -178,8 +179,8 @@ func commitThen(tx *sql.Tx, result error) error {
 
 // ResetPassword uses a password_reset token and sets the new password hash. It ends every session of the
 // account and returns the back-channel logouts to send.
-func ResetPassword(tokenHash, newHash string) (AccountToken, []LogoutNotice, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func ResetPassword(ctx context.Context, tokenHash, newHash string) (AccountToken, []LogoutNotice, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return AccountToken{}, nil, err
 	}
@@ -205,21 +206,21 @@ func ResetPassword(tokenHash, newHash string) (AccountToken, []LogoutNotice, err
 
 // CreatePendingAccount creates an account that waits for its email address to be confirmed. It cannot sign
 // in until then, and maintenance removes it if the confirmation never comes.
-func CreatePendingAccount(username, passwordHash string) (Account, error) {
+func CreatePendingAccount(ctx context.Context, username, passwordHash string) (Account, error) {
 	var id string
-	err := GetDatabaseConnection().QueryRow(withDefaultGroups(
+	err := pool(ctx).QueryRow(withDefaultGroups(
 		`INSERT INTO account (username, password_hash, status) VALUES ($1, $2, 'pending') RETURNING id`),
 		username, passwordHash).Scan(&id)
 	if err != nil {
 		return Account{}, err
 	}
-	return GetAccount(id)
+	return GetAccount(ctx, id)
 }
 
 // EmailInUse reports whether an account already has this (confirmed) address.
-func EmailInUse(email string) (bool, error) {
+func EmailInUse(ctx context.Context, email string) (bool, error) {
 	var used bool
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT EXISTS (SELECT 1 FROM account WHERE lower(email) = lower($1))`, email).Scan(&used)
 	return used, err
 }

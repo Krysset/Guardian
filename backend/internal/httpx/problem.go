@@ -33,6 +33,11 @@ func Fail(w http.ResponseWriter, r *http.Request, f fault.Failure) {
 // the trace id from the request's context. Nothing in it names a person: causes are errors from the
 // database, the mail server (redacted) and the like.
 func LogProblem(r *http.Request, p *fault.Problem, stack []string) {
+	if Abandoned(r) {
+		// The caller went away and its read was stopped (P16): nothing failed, and nobody reads the answer.
+		slog.DebugContext(r.Context(), "request abandoned by its caller", "method", r.Method, "route", route(r))
+		return
+	}
 	attrs := []any{"error", p.Code, "method", r.Method, "route", route(r)}
 	if p.Detail != "" {
 		attrs = append(attrs, "detail", p.Detail)
@@ -109,3 +114,11 @@ func (s *startedWriter) Write(b []byte) (int, error) {
 
 // Unwrap lets http.ResponseController reach the writer underneath (flushing, deadlines).
 func (s *startedWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// statusAbandoned is the status recorded for a request whose caller went away before it was answered:
+// 499, "client closed request", as nginx records it. Nobody receives it.
+const statusAbandoned = 499
+
+// Abandoned reports whether r's caller went away, so its work was cancelled (a read: changes run to the end,
+// see FinishChanges). Its failure is the caller's leaving, not a server error.
+func Abandoned(r *http.Request) bool { return r.Context().Err() != nil }

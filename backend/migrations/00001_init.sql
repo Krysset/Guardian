@@ -133,6 +133,9 @@ CREATE TABLE IF NOT EXISTS app (
 	-- 'anyone': every account. The default denies, so a new app is closed until it is opened on purpose.
 	access_rule                 TEXT NOT NULL DEFAULT 'groups'
 	                            CHECK (access_rule IN ('groups', 'anyone')),
+	-- People who may not sign in may ask for access (access_request); its admins and the owners of its
+	-- linked groups decide. Only means something with access_rule 'groups'.
+	requestable                 BOOLEAN NOT NULL DEFAULT FALSE,
 	-- Signing in to this app needs two-factor. Guardian asks for it, or has it set up, before the code.
 	require_mfa                 BOOLEAN NOT NULL DEFAULT FALSE,
 	-- PKCE at sign-in. Always for an app without a secret; an app with one may go without, relying on the ID
@@ -215,16 +218,13 @@ CREATE TABLE IF NOT EXISTS user_group (
 	bound_at              TIMESTAMPTZ,
 	bound_app_deleted_at  TIMESTAMPTZ,
 	-- hidden: left out of its members' own group list (apps still get it in tokens).
-	-- requestable: people outside it may ask to join; its owners (or Guardian admins) decide.
 	-- join_by_default: every new account joins it.
 	hidden                BOOLEAN NOT NULL DEFAULT FALSE,
-	requestable           BOOLEAN NOT NULL DEFAULT FALSE,
 	join_by_default       BOOLEAN NOT NULL DEFAULT FALSE,
 	CHECK (owner_group_id IS DISTINCT FROM id),
 	CHECK (bound_app_id IS NULL OR bound_at IS NOT NULL),
 	CHECK (NOT (is_system AND bound_at IS NOT NULL)),
-	CHECK (NOT (is_system AND (hidden OR requestable OR join_by_default))),
-	CHECK (NOT (hidden AND requestable))
+	CHECK (NOT (is_system AND (hidden OR join_by_default)))
 );
 CREATE INDEX IF NOT EXISTS ix_user_group_owner ON user_group (owner_group_id);
 -- The app's owner group (declared above, before user_group existed). Deleting the group leaves the app
@@ -246,21 +246,25 @@ CREATE TABLE IF NOT EXISTS group_member (
 );
 CREATE INDEX IF NOT EXISTS ix_group_member_account ON group_member (account_id);
 
--- Requests to join a requestable group. One open request per account and group; a decided one is kept for
--- 30 days so its requester can see the answer, then removed by maintenance.
-CREATE TABLE IF NOT EXISTS group_request (
+-- Requests for access to an app (app.requestable). The person asking names only the app; whoever decides
+-- picks the group to add them to (group_id, set on approval), so asking never chooses what rights come with
+-- it. One open request per account and app; a decided one is kept for 30 days so its requester can see the
+-- answer, then removed by maintenance.
+CREATE TABLE IF NOT EXISTS access_request (
 	id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-	group_id    UUID NOT NULL REFERENCES user_group(id) ON DELETE CASCADE,
-	account_id  UUID NOT NULL REFERENCES account(id)    ON DELETE CASCADE,
+	app_id      UUID NOT NULL REFERENCES app(id)     ON DELETE CASCADE,
+	account_id  UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
 	message     TEXT NOT NULL DEFAULT '',
 	created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	decision    TEXT CHECK (decision IN ('approved', 'denied', 'withdrawn')),
+	group_id    UUID REFERENCES user_group(id) ON DELETE SET NULL, -- the group an approval added them to
 	decided_by  UUID REFERENCES account(id) ON DELETE SET NULL,
 	decided_at  TIMESTAMPTZ,
-	CHECK ((decision IS NULL) = (decided_at IS NULL))
+	CHECK ((decision IS NULL) = (decided_at IS NULL)),
+	CHECK (group_id IS NULL OR decision = 'approved')
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_group_request_open ON group_request (group_id, account_id) WHERE decision IS NULL;
-CREATE INDEX IF NOT EXISTS ix_group_request_account ON group_request (account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_access_request_open ON access_request (app_id, account_id) WHERE decision IS NULL;
+CREATE INDEX IF NOT EXISTS ix_access_request_account ON access_request (account_id);
 
 -- How an account gets each kind of notification that is not about security (security emails are always
 -- sent): 'off', 'now' (an email each time) or 'daily' (in the daily summary). A kind without a row is 'now'.

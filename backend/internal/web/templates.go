@@ -96,7 +96,7 @@ type Page struct {
 
 	PoW *PoW // the form's proof-of-work puzzle (always on S2 and S10; on S1 after failures)
 
-	Requestable []db.RequestableGroup // S7: the app's groups the user may ask to join
+	Request *db.RequestableApp // S7: the app may be asked for (Requested: the user has asked already)
 
 	Steps  *Steps // where a multi-page setup is: "Step 2 of 3"
 	StepUp bool   // S13, S15: a signed-in session adding two-factor ("Not now" leaves it signed in)

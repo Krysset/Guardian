@@ -103,7 +103,7 @@ func TestE2EAnAccountCanSignInWithPasskeysOnly(t *testing.T) {
 	// The seeded admin without a password, having signed in with a passkey, is not given one at the next start.
 	testutil.Exec(t, `UPDATE account SET username = 'admin-old' WHERE username = 'admin'`)
 	testutil.Exec(t, `UPDATE account SET username = 'admin' WHERE id = $1`, alice.ID)
-	if unset, err := db.AdminPasswordUnset(); err != nil || unset {
+	if unset, err := db.AdminPasswordUnset(t.Context()); err != nil || unset {
 		t.Errorf("a passkey-only admin looks like it waits for its first password: %v %v", unset, err)
 	}
 }

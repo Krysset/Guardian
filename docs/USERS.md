@@ -181,7 +181,7 @@ Everything an app admin has for every app, and everything a group owner has for 
 | A30 | Choose how an app's tokens are signed: RS256 (the default, which every OIDC app handles), ES256 (smaller and faster) or ML-DSA-87 (post-quantum, CNSA 2.0), for apps that support them. Each algorithm has its own key and rotation, and a change applies at the app's next sign-in or refresh. | 1.0 / 1.0 | done |
 | A31 | An app can ask for two-factor for a single sign-in (`acr_values=mfa`; `password mfa` accepts either), for example before a sensitive action; the tokens say whether the sign-in met it (`acr`). | 1.0 / — | done |
 | A32 | Choose an app's admins: an owner group whose members manage the app (A15 to A22), or none. | 1.0 / 1.0 | done |
-| A33 | Let people ask to join a group (only groups marked requestable): from the account area or from the page that refuses them an app. The group's owners decide, or Guardian admins when it has none; both sides are emailed; an approval adds the membership, optionally with an expiry. | 1.0 / 1.0 | done |
+| A33 | Let people ask for access to an app (only apps marked requestable, and open to their linked groups only): from the account area or from the page that refuses them the app. They name the app, never a group, so asking never chooses what rights come with it. The owners of its linked groups decide, since they control who is in them (Guardian admins for a linked group without owners, or when nobody else would; Guardian admins may decide any request); the app's admins as such neither see nor decide requests. Whoever approves picks one of the app's groups they may add people to, seeing what else that group gives; both sides are emailed; an approval adds the membership, optionally with an expiry. | 1.0 / 1.0 | done |
 | A34 | Mark groups that every new account joins (sign-ups and accounts an administrator creates). | 1.0 / 1.0 | done |
 
 **Oversight**
@@ -212,6 +212,7 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 | P13 | Migrations run before Guardian starts, as their own role: an init container runs `guardian migrate` as the migration role, which owns the database and its tables and grants Guardian's role reading and writing rows, emptying tables and using sequences. Guardian's own role cannot create, change or drop tables. External databases get the same two roles (or one, if the operator chooses). | 1.0 | done |
 | P14 | Install with the Helm chart, whose values follow an install (what must be set, how Guardian is reached, the database, its settings, backups, the pods, the cluster) and show Guardian's real defaults; each secret is set where it is used. A value the chart does not know is refused. | 1.0 | done |
 | P15 | A held lock or a slow query fails the request it holds up instead of tying up the pool: each statement of a request, each wait for a lock and each idle open transaction has a limit (`DB_STATEMENT_TIMEOUT` 15s, `DB_LOCK_TIMEOUT` 5s, `DB_IDLE_IN_TRANSACTION_TIMEOUT` 1m; chart `database.timeouts`). Migrations and the operator's commands only bound lock waits. | 1.0 | done |
+| P16 | Work nobody waits for stops: when a caller goes away, the database stops the reads of its request (page loads, lists, searches), freeing the connection at once. A change (any POST, PUT, PATCH or DELETE, and every write or transaction) runs to the end regardless, with what follows from it: hanging up never skips a rate limit, an audit entry, an email or a back-channel logout. | 1.0 | done |
 
 ## App (machine)
 
@@ -234,7 +235,7 @@ Works in the CLI and with Kubernetes, never in the management UI. Has no require
 ## Change log
 
 - 2026-12-11: P14, the chart's values reorganized after a review (owner: a backend section like the frontend's, secrets with their topic, real defaults, `frontend` keeps its name).
-- 2026-12-14: P15, database timeouts; A35, every change to who may sign in or do what is audited in its own transaction (review).
+- 2026-12-14: P15, database timeouts; P16, cancelling abandoned reads; A35, every change to who may sign in or do what is audited in its own transaction (review).
 - 2026-12-10: P13, migrations before Guardian starts, as their own role (owner: an init container rather than the Job; Guardian's role only reads and writes rows; external databases make both roles).
 - 2026-12-10: P12, Guardian's database role is not a superuser (owner: every password from the Secret, a warning rather than a refusal; migrations as their own role is the next step).
 - 2026-12-10: P11, the look is set at install time (owner: chart values and mounted files, all at run time; nine colours with the rest worked out; links optional; the title also names the emails).

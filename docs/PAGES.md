@@ -15,7 +15,7 @@ Page ids: **S** sign-in pages, **H** home (`/`), **AC** account area (`/account`
 | S2 Sign up | Create an account, with the three notices. | V3 | Visitor | 0.1 |
 | S3 Choose a new password | After an admin set a temporary password. | U3 | User | 0.1 |
 | S4 Consent | What an app asks for; allow or deny. | U1 | User | 0.1 |
-| S5 No access | The account may not use this app; ask to join one of its requestable groups. | U2, A33 | User | 0.1 |
+| S5 No access | The account may not use this app; ask for access when the app allows it. | U2, A33 | User | 0.1 |
 | S6 Sign out? | Confirm signing out of Guardian and all apps. | U5 | User | 0.1 |
 | S7 Signed out | Confirmation, and a way back. | U5 | Visitor | 0.1 |
 | S8 Already signed in | Who is signed in; go to the account area, or sign out. | U6 | User | 0.1 |
@@ -46,9 +46,10 @@ The account area opens on AC1 Profile.
 | AC2 Security | Password (or passkeys only, 1.0), two-factor methods, security keys and passkeys (0.5), recovery codes. | U10, U11, U22 | User | 0.4 |
 | AC3 Sessions | Where they are signed in; sign out one or all. | U12 | User | 0.4 |
 | AC4 Connected apps | Apps they use, what each can see; remove access. | U13 | User | 0.4 |
-| AC5 Groups | Groups they are in (not hidden ones), the groups they own (with waiting requests), linking to AC6; their requests to join, and groups they may ask to join. | U18, O1, A33 | User | 0.4 |
-| AC6 Owned group | One group they own: requests to join, members and expiry, add by exact username or email, remove, linked apps. | O2, O3, O5, A33 | Group owner | 0.4 |
+| AC5 Groups | Groups they are in (not hidden ones), the groups they own, linking to AC6. | U18, O1 | User | 0.4 |
+| AC6 Owned group | One group they own: members and expiry, add by exact username or email, remove, linked apps. | O2, O3, O5 | Group owner | 0.4 |
 | AC7 Your data | Download their data; delete the account. | U14, U15 | User | 0.4 |
+| AC10 Requests | Requests for access waiting for their decision (approve into a group, or deny); their own requests; the apps they may ask for. | A33 | User | 1.0 |
 | AC9 Notifications | Where emails go, the security emails (always sent), new sign-ins (right away or off), and per kind of other notification: right away, daily summary or off; the summary's hour. Panels only for the roles the account has. | U21, U23 | User | 1.0 |
 | AC8 Confirm it's you (dialog) | Password or second factor before a protected change, then the change is saved. Used by AC1, AC2, AC3, AC4 and AC7. | U16 | User | 0.4 |
 
@@ -84,8 +85,8 @@ Sent only to accounts with a confirmed address (except E1, which confirms it).
 | E4 Two-factor was added or removed | U17 | 0.3 |
 | E5 Your email address is being changed (to the old address) | U9, U17 | 0.3 |
 | E6 An administrator reset your two-factor (with the reason) | A9, U17 | 0.3 |
-| E7 Someone asks to join a group you decide | A33, U21 | 1.0 |
-| E8 Your request to join was decided | A33 | 1.0 |
+| E7 Someone asks for access to an app you decide | A33, U21 | 1.0 |
+| E8 Your request for access was decided | A33 | 1.0 |
 | E9 You already have an account (sign-up with a taken address) | V3 | 1.0 |
 | E10 Daily summary | U21 | 1.0 |
 | E11 Someone tried to use your address (an address change to a taken address) | U9 | 1.0 |
@@ -202,12 +203,13 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
 **S5 No access**
 - Shows:
   - "You don't have access to `<app>`";
-  - what to do: ask an administrator to add you to a group with access; or, when the app has requestable
-    groups (A33), one card per group (name, description, an optional message, "Ask to join", or "Waiting for a
-    decision" when asked already);
-  - after asking, a notice: sent, asked already, too many requests in the last hour, or no longer requestable;
+  - what to do: ask an administrator to add you to a group with access; or, when the app may be asked for
+    (A33), an optional message and "Ask for access" (no group to choose: whoever decides picks it), or "You
+    have asked for access" when asked already;
+  - after asking, a notice: sent, asked already, too many requests in the last hour, or no longer open to
+    requests;
   - "Signed in as `<username>`".
-- Actions: Ask to join; "Use another account" (signs out, then back to sign-in for the same app); go to
+- Actions: Ask for access; "Use another account" (signs out, then back to sign-in for the same app); go to
   your account (0.4).
 - Frontend polish (2026-12): "Back to `<app>`" returns to the app with `access_denied`, so the app can show
   its own page. The same button is on the "Continue to `<app>`?" page. Groups the person already owns through
@@ -373,21 +375,28 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
 **AC5 Groups**
 - **Groups you're in:** display name, description, when the membership expires. Display names only: users
   never need group keys.
-- **Groups you manage** (group owners): display name, number of members, waiting requests, linked apps; open
-  (AC6).
-- **Your requests** (A33): group, when asked, and Waiting (with Withdraw), Approved, Denied or Withdrawn;
-  decided ones stay for 30 days.
-- **Ask to join**: the requestable groups they are not in, each with an optional message and "Ask to join".
-- States: no groups.
+- **Groups you manage** (group owners): display name, number of members, linked apps; open (AC6).
+- States: no groups (with a link to ask for access to an app, AC10).
 
 **AC6 Owned group**
 - Shows: name, description, the apps it is linked to (names only).
-- **Requests to join** (A33), when there are any: who, when, their message; Approve (optionally until a date)
-  or Deny. The requester is emailed.
 - Shows the members: username, display name, added, expires.
 - Fields: username or email (exact); expiry date (optional). There are no suggestions.
 - Actions: Add (the only answers are "No user found" and "User added"); Remove (with confirmation); change a
   member's expiry.
+
+**AC10 Requests** (1.0, after Groups in the menu; Home's "Needs your attention" links here while requests
+wait)
+- **Waiting for your decision** (A33), for the owners of an app's linked groups (only requests they can
+  approve) and Guardian admins (every request): who, which app, when, their message. To approve, choose the
+  group to add them to, from the app's linked groups they may add people to (preselected when there is one),
+  with what else it gives ("Also gives: …" or "Gives `<app>` only"), and optionally an end date. An app with
+  no linked groups can only be denied (administrators; the page says to link a group first). Deny asks
+  first. The first decision counts; the requester is emailed. The app's admins as such see nothing here.
+- **Your requests:** app, when asked, and Waiting (with Withdraw), Approved, Denied or Withdrawn; decided
+  ones stay for 30 days.
+- **Ask for access:** the apps they may ask for, each with an optional message and "Ask for access"; or that
+  there are none.
 
 **AC7 Your data**
 - **Download your data:** Download (a JSON file).
@@ -402,7 +411,8 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
   the daily summary's hour, at the top so it is not buried under the panels and always there (for anyone
   with a kind to choose) so choosing Daily summary does not move the page; "Your account": the security
   emails, each marked "Always sent", and "Sign-ins from a new browser or device" with Right away or Off (a
-  day late it would not help); "Groups you own" (group owners) and "Guardian admin" (administrators)
+  day late it would not help); "Groups you own" (group owners) and "As an administrator"
+  (administrators)
   with one row per kind and the choice Right away, Daily summary or Off.
 - Changes save at once, and say so where they were made: the chosen button flashes green with "Saved"
   beside it (on its title line on a phone), or "Saved" beside the hour; it fades after a moment, and nothing
@@ -462,10 +472,8 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
 **AD5 Group**
 - Shows: key (read-only, "never changes"), bound app (read-only), linked apps (linking is done on the app's
   page).
-- Fields: display name, description, owner group; switches, in this order: new accounts join (A34), people
-  can ask to join (A33), hidden from its members (A26). The last two exclude each other: while one is on, the
-  other is dimmed and disabled, with a line saying why and which to turn off first.
-- **Requests to join:** as on AC6.
+- Fields: display name, description, owner group; switches: new accounts join (A34), hidden from its
+  members (A26).
 - **Members:** the same as AC6, except that admins may also search accounts.
 - Actions: Save; Bind to an app (only while it is linked to at most that one app; with a warning that it is
   permanent); Copy (opens AD6 as a copy); Delete (type the key; shows the members and linked apps it affects).
@@ -503,6 +511,10 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
 - **Access:**
   - rule: members of linked groups only, or anyone with an account;
   - linked groups (groups bound to another app cannot be picked);
+  - with "members of linked groups only": people can ask for access (A33; off for a new app); turning it off
+    withdraws the waiting requests. While it is on and no linked group has owners of its own (other than the
+    administrators' group), a heads-up says only Guardian administrators will see and decide the requests (or,
+    with no linked groups, that requests can only be denied until one is linked);
   - machine API on or off (Guardian admins, apps with a secret only).
 - **Credentials:** rotate the secret, with a grace period for the old one (none, 1 hour, 1 day, 7 days),
   leading to AD10.
@@ -549,10 +561,10 @@ user. It holds no other personal data.
 - **E4 Two-factor was added or removed:** which method, when.
 - **E5 Your email address is being changed:** sent to the old address; the new address masked.
 - **E6 An administrator reset your two-factor:** when, and the reasons picked.
-- **E7 Someone asks to join a group:** who, the group, their message (plain text, quoted and marked as their
-  words), and a link to decide. Not about
+- **E7 Someone asks for access to an app:** who, the app, their message (plain text, quoted and marked as
+  their words), and a link to AC10 to decide; the first decision counts. Not about
   security: it says why it came and links to AC9, and follows the decider's choice there.
-- **E8 Your request was decided:** approved or denied.
+- **E8 Your request was decided:** approved (they can sign in now) or denied.
 - **E9 You already have an account:** instead of E1 when someone signs up with an address in use; links to
   sign-in and forgot-password.
 - **E10 Daily summary:** one line per notification waiting since the last summary, each linking to its page;

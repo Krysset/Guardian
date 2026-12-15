@@ -46,7 +46,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	acct, err := db.CreateAccount("conformance", hash)
+	acct, err := db.CreateAccount(ctx, "conformance", hash)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func main() {
 		if backchannel {
 			bcl = []string{base + "/backchannel_logout"}
 		}
-		app, err := db.AddApp(db.App{
+		app, err := db.AddApp(ctx, db.App{
 			Name: name, PrettyName: "Conformance " + name, Description: "OpenID conformance suite", ClientType: "confidential",
 			RedirectURIs: []string{base + "/callback"}, PostLogoutRedirectURIs: []string{base + "/post_logout_redirect"},
 			BackchannelLogoutURIs: bcl, IsFirstParty: true, AccessRule: "anyone",

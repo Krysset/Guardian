@@ -46,14 +46,14 @@ func TestE2EFirstAdminPasswordFollowsTheRule(t *testing.T) {
 	newTestEnv(t)
 	testutil.Exec(t, `UPDATE account SET password_hash = NULL WHERE username = 'admin'`)
 	for _, weak := range []string{"short", "password123"} {
-		if err := server.BootstrapAdmin(weak); err == nil || !strings.Contains(err.Error(), "ADMIN_INITIAL_PASSWORD") {
+		if err := server.BootstrapAdmin(t.Context(), weak); err == nil || !strings.Contains(err.Error(), "ADMIN_INITIAL_PASSWORD") {
 			t.Errorf("%q: %v", weak, err)
 		}
 	}
-	if err := server.BootstrapAdmin("a-long-and-uncommon-one"); err != nil {
+	if err := server.BootstrapAdmin(t.Context(), "a-long-and-uncommon-one"); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.BootstrapAdmin("short"); err != nil {
+	if err := server.BootstrapAdmin(t.Context(), "short"); err != nil {
 		t.Errorf("a weak value once the admin has a password: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,8 +18,8 @@ var ErrInvalidGrant = errors.New("invalid grant")
 
 // ---- Authorization codes ----------------------------------------------------
 
-func SaveAuthCode(codeHash string, c AuthCode, ttl time.Duration) error {
-	_, err := GetDatabaseConnection().Exec(
+func SaveAuthCode(ctx context.Context, codeHash string, c AuthCode, ttl time.Duration) error {
+	_, err := pool(ctx).Exec(
 		`INSERT INTO authorization_code
 		   (code_hash, app_id, account_id, session_id, redirect_uri, scopes, nonce, code_challenge, code_challenge_method, auth_time, expires_at)
 		 VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, NULLIF($7, ''), NULLIF($8, ''),
@@ -37,12 +38,12 @@ var ErrCodeReused = errors.New("authorization code reused")
 // app's attempt is ErrInvalidGrant and leaves the code alone, so it can neither burn the code nor end the
 // sign-in it gave. A code the app already redeemed revokes the refresh tokens it gave and returns
 // ErrCodeReused, with the code's account.
-func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
+func ConsumeAuthCode(ctx context.Context, codeHash, appID string) (AuthCode, error) {
 	if !IsUUID(appID) {
 		return AuthCode{}, ErrInvalidGrant
 	}
 	var c AuthCode
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`UPDATE authorization_code SET used_at = now(), refresh_family = gen_random_uuid()
 		 WHERE code_hash = $1 AND app_id = $2 AND used_at IS NULL AND expires_at > now()
 		 RETURNING app_id, account_id, COALESCE(session_id::text, ''), redirect_uri, scopes,
@@ -55,7 +56,7 @@ func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
 	// Not redeemable. If it was redeemed before, end what it gave.
 	// The code is marked reused as well: the first redemption may not have saved its refresh token yet
 	// (it signs two tokens first), and saving it then must not make a live token (bornRevoked).
-	err = GetDatabaseConnection().QueryRow(
+	err = pool(ctx).QueryRow(
 		`WITH used AS (UPDATE authorization_code SET reused_at = COALESCE(reused_at, now())
 		               WHERE code_hash = $1 AND app_id = $2 AND used_at IS NOT NULL
 		               RETURNING app_id, account_id, refresh_family),
@@ -87,8 +88,8 @@ func ConsumeAuthCode(codeHash, appID string) (AuthCode, error) {
 // SaveRefreshToken stores the stable refresh token of a new sign-in, as the sign-in familyID: the id the
 // authorization code was given when it was redeemed, so the token can be found again if the code comes back
 // ("" for a new id).
-func SaveRefreshToken(tokenHash, familyID, appID, accountID, sessionID string, scopes []string) error {
-	_, err := GetDatabaseConnection().Exec(
+func SaveRefreshToken(ctx context.Context, tokenHash, familyID, appID, accountID, sessionID string, scopes []string) error {
+	_, err := pool(ctx).Exec(
 		`WITH f AS (SELECT COALESCE(NULLIF($2, '')::uuid, gen_random_uuid()) AS id)
 		 INSERT INTO refresh_token (token_hash, id, app_id, account_id, session_id, scopes, revoked_at)
 		 SELECT $1, f.id, $3, $4, $5, $6, `+bornRevoked+` FROM f`,
@@ -140,7 +141,7 @@ func parseRotatingToken(token string) (id string, seq int, mac []byte, ok bool) 
 
 // NewRotatingRefresh starts the rotating refresh tokens of a new sign-in, as familyID ("" for a new id), and
 // returns its first token.
-func NewRotatingRefresh(familyID, appID, accountID, sessionID string, scopes []string, keys RefreshKeys) (string, error) {
+func NewRotatingRefresh(ctx context.Context, familyID, appID, accountID, sessionID string, scopes []string, keys RefreshKeys) (string, error) {
 	if familyID == "" {
 		var err error
 		if familyID, err = newUUID(); err != nil {
@@ -155,7 +156,7 @@ func NewRotatingRefresh(familyID, appID, accountID, sessionID string, scopes []s
 	if err != nil {
 		return "", err
 	}
-	if _, err := GetDatabaseConnection().Exec(
+	if _, err := pool(ctx).Exec(
 		`WITH f AS (SELECT $1::uuid AS id)
 		 INSERT INTO refresh_token (id, key_sealed, app_id, account_id, session_id, scopes, revoked_at)
 		 SELECT f.id, $2, $3, $4, $5, $6, `+bornRevoked+` FROM f`,
@@ -167,9 +168,9 @@ func NewRotatingRefresh(familyID, appID, accountID, sessionID string, scopes []s
 
 // GetRefreshToken returns the app's stable refresh token with this hash if it has not been revoked. Whether
 // its session is still live is for the caller to check.
-func GetRefreshToken(tokenHash, appID string) (RefreshToken, error) {
+func GetRefreshToken(ctx context.Context, tokenHash, appID string) (RefreshToken, error) {
 	var rt RefreshToken
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT id, app_id, account_id, session_id, scopes FROM refresh_token
 		 WHERE token_hash = $1 AND app_id = $2 AND revoked_at IS NULL`, tokenHash, appID).
 		Scan(&rt.ID, &rt.AppID, &rt.AccountID, &rt.SessionID, scanArray(&rt.Scopes))
@@ -200,12 +201,12 @@ type Rotation struct {
 //   - Any other genuine token of the sign-in (older, or the one before after grace) revokes the sign-in's
 //     refresh tokens and returns ErrRefreshTokenReused: two parties hold them.
 //   - Anything else (made up, another app's, a revoked sign-in) is ErrInvalidGrant.
-func RotateRefreshToken(token, appID string, grace time.Duration, keys RefreshKeys) (Rotation, error) {
+func RotateRefreshToken(ctx context.Context, token, appID string, grace time.Duration, keys RefreshKeys) (Rotation, error) {
 	id, seq, mac, ok := parseRotatingToken(token)
 	if !ok || !IsUUID(appID) {
 		return Rotation{}, ErrInvalidGrant
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return Rotation{}, err
 	}
@@ -262,13 +263,13 @@ func RotateRefreshToken(token, appID string, grace time.Duration, keys RefreshKe
 
 // RevokeRefreshToken ends the app's sign-in that a refresh token belongs to (RFC 7009): any genuine token of
 // a rotating sign-in, or the stable token (tokenHash is its hash). It reports whether a sign-in was revoked.
-func RevokeRefreshToken(token, tokenHash, appID string, keys RefreshKeys) (bool, error) {
+func RevokeRefreshToken(ctx context.Context, token, tokenHash, appID string, keys RefreshKeys) (bool, error) {
 	if !IsUUID(appID) {
 		return false, nil
 	}
 	id, seq, mac, ok := parseRotatingToken(token)
 	if !ok {
-		res, err := GetDatabaseConnection().Exec(
+		res, err := pool(ctx).Exec(
 			`UPDATE refresh_token SET revoked_at = now() WHERE token_hash = $1 AND app_id = $2 AND revoked_at IS NULL`,
 			tokenHash, appID)
 		if err != nil {
@@ -279,7 +280,7 @@ func RevokeRefreshToken(token, tokenHash, appID string, keys RefreshKeys) (bool,
 	}
 	var sealed sql.NullString
 	var current int
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT key_sealed, seq FROM refresh_token WHERE id = $1 AND app_id = $2 AND revoked_at IS NULL`, id, appID).
 		Scan(&sealed, &current)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -295,7 +296,7 @@ func RevokeRefreshToken(token, tokenHash, appID string, keys RefreshKeys) (bool,
 	if !hmac.Equal(mac, rotatingMAC(id, seq, key)) {
 		return false, nil
 	}
-	res, err := GetDatabaseConnection().Exec(`UPDATE refresh_token SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, id)
+	res, err := pool(ctx).Exec(`UPDATE refresh_token SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, id)
 	if err != nil {
 		return false, err
 	}

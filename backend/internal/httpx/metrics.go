@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -50,9 +51,9 @@ func init() {
 
 // CountRefused records a request a rate limiter (or the honeypot) refused: in the metric, and in an hourly
 // counter in the database, so the admin area's overview can show the last 24 hours across all replicas.
-func CountRefused(endpoint string) {
+func CountRefused(ctx context.Context, endpoint string) {
 	rateLimited.WithLabelValues(endpoint).Inc()
-	if _, err := db.RateLimitHit(db.RefusedKeyPrefix+endpoint, time.Hour); err != nil {
+	if _, err := db.RateLimitHit(ctx, db.RefusedKeyPrefix+endpoint, time.Hour); err != nil {
 		slog.Warn("failed to count a refused request", "error", err)
 	}
 }
@@ -128,7 +129,7 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	c.mu.Lock()
 	if time.Since(c.at) >= StateMetricsMaxAge {
-		c.counts, c.err = db.CountForMetrics(settings.Get().SessionIdleTimeout)
+		c.counts, c.err = db.CountForMetrics(context.Background(), settings.Get().SessionIdleTimeout) // a scrape has no request of ours
 		c.at = time.Now()
 		if c.err != nil {
 			slog.Warn("failed to read the counts for /metrics", "error", c.err)
@@ -177,6 +178,9 @@ func Metrics(listener string) func(http.Handler) http.Handler {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
+			if rec.status >= 500 && readMethod(r.Method) && Abandoned(r) {
+				rec.status = statusAbandoned // the caller went away: not a server error (P16)
+			}
 			route := "unmatched"
 			if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
 				route = rc.RoutePattern()
@@ -209,7 +213,7 @@ var backupDesc = prometheus.NewDesc("guardian_backup_last_success_timestamp_seco
 func (backupCollector) Describe(ch chan<- *prometheus.Desc) { ch <- backupDesc }
 
 func (backupCollector) Collect(ch chan<- prometheus.Metric) {
-	times, err := db.LastBackupTimes()
+	times, err := db.LastBackupTimes(context.Background())
 	if err != nil {
 		slog.Warn("failed to read the last backups for /metrics", "error", err)
 		return

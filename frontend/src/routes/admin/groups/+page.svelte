@@ -43,7 +43,6 @@
 								<a href="/admin/groups/{g.id}">{g.display_name}</a>
 								<span class="badges inline">
 									{#if g.is_system}<span class="badge sm mute">Built-in</span>{/if}
-									{#if g.open_requests}<span class="badge sm hl">{g.open_requests === 1 ? '1 request' : `${g.open_requests} requests`}</span>{/if}
 									{#if g.hidden}<span class="badge sm mute">Hidden</span>{/if}
 									{#if g.join_by_default}<span class="badge sm mute">New accounts join</span>{/if}
 									{#if g.single_app}<span class="badge sm hl"

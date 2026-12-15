@@ -40,7 +40,7 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 	clientID, _ := claims["client_id"].(string)
 	scope, _ := claims["scope"].(string)
 
-	app, err := db.GetAppByClientID(clientID)
+	app, err := db.GetAppByClientID(r.Context(), clientID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		httpx.Fail(w, r, fault.Internal.From(err)) // Guardian's failure: the token may be fine
 		return
@@ -49,7 +49,7 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 		unauthorized()
 		return
 	}
-	g, scopes, reason, err := liveAccess(app, sub, sid, strings.Fields(scope))
+	g, scopes, reason, err := liveAccess(r.Context(), app, sub, sid, strings.Fields(scope))
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
@@ -59,7 +59,7 @@ func userinfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	corsForApp(w, r, app)
-	out := BuildClaims(g.Account, db.ScopeClaims(scopes))
+	out := BuildClaims(g.Account, db.ScopeClaims(r.Context(), scopes))
 	if slices.Contains(scopes, "groups") {
 		out["groups"] = g.Groups // as they are now, not as they were when the token was issued
 	}

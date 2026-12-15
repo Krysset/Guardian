@@ -69,7 +69,7 @@ func startSampleApp(t *testing.T) *sampleEnv {
 	t.Cleanup(srv.Close)
 	env.url = srv.URL
 
-	reg, err := api.ParseRegistration([]byte(fmt.Sprintf(`{
+	reg, err := api.ParseRegistration(t.Context(), []byte(fmt.Sprintf(`{
 	  "name": "sampleapp", "pretty_name": "Sample app",
 	  "redirect_uris": ["%[1]s/callback"], "post_logout_redirect_uris": ["%[1]s/"],
 	  "backchannel_logout_uris": ["%[1]s/backchannel-logout"],
@@ -78,7 +78,7 @@ func startSampleApp(t *testing.T) *sampleEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.reg, env.secret, err = api.Register(reg); err != nil {
+	if env.reg, env.secret, err = api.Register(t.Context(), reg); err != nil {
 		t.Fatal(err)
 	}
 	env.readers, env.writers = testutil.GroupID(t, "sample-readers"), testutil.GroupID(t, "sample-writers")

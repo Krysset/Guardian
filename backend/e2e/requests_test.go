@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 // A hidden group is left out of its members' own group list, but its owners still manage it and apps still
-// get it. It cannot also be open to requests.
+// get it.
 //
 // Covers: A26
 func TestE2EHiddenGroups(t *testing.T) {
@@ -28,11 +29,6 @@ func TestE2EHiddenGroups(t *testing.T) {
 	root.mustLogin("root")
 	if g := root.call("PATCH", "/api/v1/groups/"+secret, map[string]any{"hidden": true}, 200); g["hidden"] != true {
 		t.Fatalf("hide: %v", g)
-	}
-	resp := root.sendJSON("PATCH", "/api/v1/groups/"+secret, map[string]any{"requestable": true})
-	wantStatus(t, resp, http.StatusBadRequest)
-	if body := decodeMap(t, resp); body["error"] != "hidden_requestable" {
-		t.Errorf("hidden and requestable: %v", body)
 	}
 
 	br := newBrowser(t)
@@ -86,13 +82,14 @@ func TestE2EDefaultGroups(t *testing.T) {
 	}
 }
 
-// Asking to join a group: only requestable groups; one open request at a time; the owners (or Guardian
-// admins, for a group without owners) are emailed and decide; an approval adds the membership; the
-// requester is emailed and can withdraw while it is open. The no-access page offers the app's requestable
-// groups.
+// People ask for access to an app, never for a group: the owners of its linked groups (Guardian admins for a
+// linked group without owners, or when nobody else would be) are told and decide, picking one of the linked
+// groups they own; Guardian admins may decide any request; the app's admins as such neither hear of nor see
+// requests. An approval adds that membership; the requester is told and can withdraw while it is open. The
+// no-access page offers "Ask for access".
 //
 // Covers: A33
-func TestE2EAskingToJoinAGroup(t *testing.T) {
+func TestE2EAskingForAccessToAnApp(t *testing.T) {
 	newTestEnv(t)
 	testutil.AdminAccount(t, "root")
 	setEmail(t, "root", "root@hyrule.example")
@@ -100,95 +97,158 @@ func TestE2EAskingToJoinAGroup(t *testing.T) {
 	setEmail(t, "alice", "alice@hyrule.example")
 	owner := testutil.CreateAccount(t, "owner")
 	setEmail(t, "owner", "owner@hyrule.example")
+	appAdmin := testutil.CreateAccount(t, "appadmin")
+	setEmail(t, "appadmin", "appadmin@hyrule.example")
+	testutil.CreateAccount(t, "carol")
 	stewards := testutil.Group(t, "stewards", "")
 	testutil.AddMember(t, stewards, owner.ID)
-	wiki := testutil.Group(t, "wiki-users", stewards)
-	closed := testutil.Group(t, "closed", "")
-	orphans := testutil.Group(t, "orphans", "") // no owner group: Guardian admins decide
-	app, _ := testutil.CreateApp(t, "wiki", testutil.AppOptions{FirstParty: true, AccessRule: "groups", GroupIDs: []string{wiki}})
-	testutil.Exec(t, `UPDATE user_group SET requestable = TRUE WHERE id IN ($1, $2)`, wiki, orphans)
+	wikiAdmins := testutil.Group(t, "wiki-admins", "")
+	testutil.AddMember(t, wikiAdmins, appAdmin.ID)
+	writers := testutil.Group(t, "wiki-writers", stewards)
+	readers := testutil.Group(t, "wiki-readers", "") // no owners: Guardian admins add to it
+	wiki, _ := testutil.CreateApp(t, "wiki", testutil.AppOptions{FirstParty: true, AccessRule: "groups",
+		GroupIDs: []string{writers, readers}, OwnerGroupID: wikiAdmins})
+	testutil.CreateApp(t, "forum", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{writers}})
+	closed, _ := testutil.CreateApp(t, "closed", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{writers}})
+	testutil.CreateApp(t, "open", testutil.AppOptions{AccessRule: "anyone"})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE name IN ('wiki', 'open')`)
 
+	// Only apps that are requestable, open to their groups only, and not usable already can be asked for.
 	br := newBrowser(t)
 	br.mustLogin("alice")
-	listing := br.call("GET", "/api/v1/me/group-requests", nil, 200)
-	if n := len(listing["requestable"].([]any)); n != 2 {
-		t.Fatalf("requestable groups = %v", listing["requestable"])
+	listing := br.call("GET", "/api/v1/me/access-requests", nil, 200)
+	if r := listing["requestable"].([]any); len(r) != 1 || r[0].(map[string]any)["display_name"] != "App wiki" {
+		t.Fatalf("requestable apps = %v", listing["requestable"])
 	}
-	resp := br.postJSON("/api/v1/me/group-requests", map[string]any{"group_id": closed})
-	wantStatus(t, resp, http.StatusBadRequest)
-	drain(resp)
+	br.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": closed.ID}, 400)
+	br.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID, "group_id": writers}, 400) // no group to name
+	q := br.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID, "message": "I write docs"}, 201)
+	br.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID}, 409)
 
-	q := br.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": wiki, "message": "I write docs"}, 201)
-	br.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": wiki}, 409)
-	if m, ok := mailbox.WaitFor("owner@hyrule.example", "alice asks to join"); !ok || !strings.Contains(m.Text, "I write docs") ||
-		!strings.Contains(m.Text, "/account/groups/"+wiki) {
-		t.Errorf("the owner's email: %v %s", ok, m.Text)
-	}
-	if _, ok := mailbox.WaitFor("root@hyrule.example", "alice asks to join wiki"); ok {
-		t.Error("a Guardian admin was emailed about a group that has owners")
+	// Everyone who decides is told: the group's owner, and an administrator for the group without owners. The
+	// email leads to the requests page. The app's admin is not told.
+	for _, to := range []string{"owner", "root"} {
+		if m, ok := mailbox.WaitFor(to+"@hyrule.example", "alice asks for access to App wiki"); !ok ||
+			!strings.Contains(m.Text, "I write docs") || !strings.Contains(m.Text, "/account/requests") {
+			t.Errorf("%s's email: %v %s", to, ok, m.Text)
+		}
 	}
 
-	// The owner sees and approves it, with an expiry; someone else cannot.
+	// Someone who does not decide sees nothing and cannot decide.
+	cb := newBrowser(t)
+	cb.mustLogin("carol")
+	if open := items(t, cb.call("GET", "/api/v1/access-requests", nil, 200)); len(open) != 0 {
+		t.Errorf("carol sees requests: %v", open)
+	}
+	path := "/api/v1/access-requests/" + str(q["id"])
+	cb.call("POST", path, map[string]any{"approve": false}, 404)
+
+	// The owner may add to the group they own, and sees what else it gives; not to the other one.
 	ob := newBrowser(t)
 	ob.mustLogin("owner")
-	open := items(t, ob.call("GET", "/api/v1/groups/"+wiki+"/requests", nil, 200))
-	if len(open) != 1 || open[0]["username"] != "alice" || open[0]["message"] != "I write docs" {
-		t.Fatalf("open requests: %v", open)
+	if home := ob.call("GET", "/api/v1/me/home", nil, 200); home["requests_to_decide"] != float64(1) {
+		t.Errorf("the owner's Home: %v", home["requests_to_decide"])
 	}
-	br.call("POST", "/api/v1/groups/"+wiki+"/requests/"+str(q["id"]), map[string]any{"approve": true}, 403)
+	open := items(t, ob.call("GET", "/api/v1/access-requests", nil, 200))
+	if len(open) != 1 || open[0]["username"] != "alice" || open[0]["app_name"] != "App wiki" || open[0]["message"] != "I write docs" {
+		t.Fatalf("the owner's open requests: %v", open)
+	}
+	groups := open[0]["groups"].([]any)
+	if len(groups) != 1 || groups[0].(map[string]any)["id"] != writers ||
+		fmt.Sprint(groups[0].(map[string]any)["other_apps"]) != "[App closed App forum]" {
+		t.Errorf("the owner's groups to choose from: %v", groups)
+	}
+	ob.call("POST", path, map[string]any{"approve": true}, 400)
+	ob.call("POST", path, map[string]any{"approve": true, "group_id": readers}, 400)
+	ob.call("POST", path, map[string]any{"approve": false, "group_id": writers}, 400)
+
+	// The app's admin owns none of the linked groups: they see nothing and can decide nothing.
+	if _, ok := mailbox.WaitFor("appadmin@hyrule.example", "asks for access"); ok {
+		t.Error("the app's admin was told")
+	}
+	ab := newBrowser(t)
+	ab.mustLogin("appadmin")
+	if open := items(t, ab.call("GET", "/api/v1/access-requests", nil, 200)); len(open) != 0 {
+		t.Errorf("the app admin's open requests: %v", open)
+	}
+	ab.call("POST", path, map[string]any{"approve": true, "group_id": writers}, 404)
+	ab.call("POST", path, map[string]any{"approve": false}, 404)
+
+	// The owner approves, with an end date; the first decision counts.
 	until := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
-	decided := ob.call("POST", "/api/v1/groups/"+wiki+"/requests/"+str(q["id"]), map[string]any{"approve": true, "expires_at": until}, 200)
-	if decided["decision"] != "approved" {
+	decided := ob.call("POST", path, map[string]any{"approve": true, "group_id": writers, "expires_at": until}, 200)
+	if decided["decision"] != "approved" || decided["group_name"] != "Group wiki-writers" {
 		t.Errorf("decided: %v", decided)
 	}
-	ob.call("POST", "/api/v1/groups/"+wiki+"/requests/"+str(q["id"]), map[string]any{"approve": false}, 409)
-	if n := testutil.Count(t, `SELECT count(*) FROM group_member WHERE group_id = $1 AND account_id = $2 AND expires_at IS NOT NULL`, wiki, alice.ID); n != 1 {
-		t.Error("the approval did not add the membership with its expiry")
+	root0 := newBrowser(t)
+	root0.mustLogin("root")
+	root0.call("POST", path, map[string]any{"approve": false}, 409)
+	if n := testutil.Count(t, `SELECT count(*) FROM group_member WHERE group_id = $1 AND account_id = $2 AND expires_at IS NOT NULL`, writers, alice.ID); n != 1 {
+		t.Error("the approval did not add the membership with its end date")
 	}
-	if _, ok := mailbox.WaitFor("alice@hyrule.example", "You were added to"); !ok {
+	if _, ok := mailbox.WaitFor("alice@hyrule.example", "You can now use App wiki"); !ok {
 		t.Error("the requester was not told")
 	}
-
-	// A group without owners: Guardian admins are emailed and decide; denied, and withdrawing works.
-	q2 := br.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": orphans}, 201)
-	if _, ok := mailbox.WaitFor("root@hyrule.example", "alice asks to join"); !ok {
-		t.Error("the admin was not emailed for a group without owners")
-	}
-	br.call("DELETE", "/api/v1/me/group-requests/"+str(q2["id"]), nil, 204)
-	br.call("DELETE", "/api/v1/me/group-requests/"+str(q2["id"]), nil, 404)
-	q3 := br.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": orphans}, 201)
-	root := newBrowser(t)
-	root.mustLogin("root")
-	root.call("POST", "/api/v1/groups/"+orphans+"/requests/"+str(q3["id"]), map[string]any{"approve": false}, 200)
-	if _, ok := mailbox.WaitFor("alice@hyrule.example", "was denied"); !ok {
-		t.Error("no denial email")
+	listing = br.call("GET", "/api/v1/me/access-requests", nil, 200)
+	if len(listing["requestable"].([]any)) != 0 || listing["requests"].([]any)[0].(map[string]any)["group_name"] != "Group wiki-writers" {
+		t.Errorf("after the approval: %v", listing)
 	}
 
-	// Closing a group to requests withdraws its open ones.
+	// An administrator may add to every linked group; denied, and withdrawing works.
 	bob := testutil.CreateAccount(t, "bob")
+	setEmail(t, "bob", "bob@hyrule.example")
 	bb := newBrowser(t)
 	bb.mustLogin("bob")
-	bq := bb.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": orphans}, 201)
-	root.call("PATCH", "/api/v1/groups/"+orphans, map[string]any{"requestable": false}, 200)
-	if n := testutil.Count(t, `SELECT count(*) FROM group_request WHERE id = $1 AND decision = 'withdrawn'`, bq["id"]); n != 1 {
-		t.Error("closing the group left its request open")
+	q2 := bb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID}, 201)
+	root := newBrowser(t)
+	root.mustLogin("root")
+	open = items(t, root.call("GET", "/api/v1/access-requests", nil, 200))
+	if len(open) != 1 || len(open[0]["groups"].([]any)) != 2 {
+		t.Fatalf("the administrator's open requests: %v", open)
 	}
+	root.call("POST", "/api/v1/access-requests/"+str(q2["id"]), map[string]any{"approve": false}, 200)
+	if _, ok := mailbox.WaitFor("bob@hyrule.example", "was denied"); !ok {
+		t.Error("no denial email")
+	}
+	q3 := bb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID}, 201)
+	bb.call("DELETE", "/api/v1/me/access-requests/"+str(q3["id"]), nil, 204)
+	bb.call("DELETE", "/api/v1/me/access-requests/"+str(q3["id"]), nil, 404)
 
-	// The no-access page offers the app's requestable groups, and asking from it works.
+	// Closing the app to requests withdraws its open ones.
+	q4 := bb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID}, 201)
+	root.call("PUT", "/api/v1/apps/"+wiki.ID+"/access", map[string]any{"access_rule": "groups", "group_ids": []string{writers, readers}, "requestable": false}, 200)
+	if n := testutil.Count(t, `SELECT count(*) FROM access_request WHERE id = $1 AND decision = 'withdrawn'`, q4["id"]); n != 1 {
+		t.Error("closing the app left its request open")
+	}
+	bb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID}, 400)
+	// Its admins open it again (it is their app).
+	ab.call("PUT", "/api/v1/apps/"+wiki.ID+"/access", map[string]any{"access_rule": "groups", "group_ids": []string{writers, readers}, "requestable": true}, 200)
+
+	// The no-access page offers "Ask for access", and asking from it works.
 	_, challenge := newPKCE(t)
-	authorize := "/authorize?" + authParams{app: app, scope: "openid", state: "s", challenge: challenge}.values().Encode()
+	authorize := "/authorize?" + authParams{app: wiki, scope: "openid", state: "s", challenge: challenge}.values().Encode()
 	page := readBody(t, bb.get(authorize))
-	if !strings.Contains(page, "Ask to join") || !strings.Contains(page, "wiki-users") && !strings.Contains(page, "App wiki") {
+	if !strings.Contains(page, "Ask for access") {
 		t.Fatalf("the no-access page offers nothing: %.600s", page)
 	}
-	resp = bb.postForm("/request-access", url.Values{"csrf": {bb.csrf()}, "group": {wiki}, "message": {"please"}, "return_to": {authorize}})
+	resp := bb.postForm("/request-access", url.Values{"csrf": {bb.csrf()}, "app": {wiki.ID}, "message": {"please"}, "return_to": {authorize}})
 	wantStatus(t, resp, http.StatusSeeOther)
 	drain(resp)
 	next := readBody(t, bb.get(resp.Header.Get("Location")))
-	if !strings.Contains(next, "Your request was sent") || !strings.Contains(next, "Waiting for a decision") {
+	if !strings.Contains(next, "Your request was sent") || !strings.Contains(next, "You have asked for access") || strings.Contains(next, `name="message"`) {
 		t.Errorf("after asking from the no-access page: %.800s", next)
 	}
-	if n := testutil.Count(t, `SELECT count(*) FROM group_request WHERE account_id = $1 AND group_id = $2 AND decision IS NULL`, bob.ID, wiki); n != 1 {
+	if n := testutil.Count(t, `SELECT count(*) FROM access_request WHERE account_id = $1 AND app_id = $2 AND decision IS NULL`, bob.ID, wiki.ID); n != 1 {
 		t.Error("the request from the no-access page was not recorded")
 	}
+
+	// An app nobody else decides (no linked groups): Guardian admins are told, and may only deny.
+	lonely, _ := testutil.CreateApp(t, "lonely", testutil.AppOptions{AccessRule: "groups"})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id = $1`, lonely.ID)
+	q5 := bb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": lonely.ID}, 201)
+	if _, ok := mailbox.WaitFor("root@hyrule.example", "bob asks for access to App lonely"); !ok {
+		t.Error("nobody was told about a request for an app without admins or groups")
+	}
+	root.call("POST", "/api/v1/access-requests/"+str(q5["id"]), map[string]any{"approve": true, "group_id": writers}, 400)
+	root.call("POST", "/api/v1/access-requests/"+str(q5["id"]), map[string]any{"approve": false}, 200)
 }

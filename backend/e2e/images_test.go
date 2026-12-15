@@ -114,7 +114,7 @@ func TestE2EProfilePicturesAreHostedByGuardian(t *testing.T) {
 	wantStatus(t, resp, http.StatusOK)
 	drain(resp)
 	testutil.Exec(t, `UPDATE account SET deleted_at = now(), erase_after = now() + interval '30 days' WHERE id = $1`, alice.ID)
-	if err := db.EraseAccount(alice.ID); err != nil {
+	if err := db.EraseAccount(t.Context(), alice.ID); err != nil {
 		t.Fatal(err)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM media`); n != 0 {
@@ -159,7 +159,7 @@ func TestE2EAppLogosAreHostedByGuardian(t *testing.T) {
 	}
 
 	// Deleting the app deletes its logo.
-	if err := db.RemoveApp(app.ID); err != nil {
+	if err := db.RemoveApp(t.Context(), app.ID); err != nil {
 		t.Fatal(err)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM media`); n != 0 {

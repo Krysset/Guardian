@@ -50,14 +50,14 @@ func main() {
 	server.SetMemoryLimit()
 
 	if command == "keys" || command == "mfa" {
-		os.Exit(runKeysCommand(os.Args[1:], os.Stdout, os.Stderr, func() (config.Config, error) {
+		os.Exit(runKeysCommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr, func() (config.Config, error) {
 			cfg, err := loadConfig()
 			slog.SetDefault(newLogger(cfg.Log, os.Stderr))
 			return cfg, err
 		}))
 	}
 	if command == "apps" {
-		os.Exit(runAppsCommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, func() (config.Config, error) {
+		os.Exit(runAppsCommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, func() (config.Config, error) {
 			cfg, err := loadConfig()
 			slog.SetDefault(newLogger(cfg.Log, os.Stderr))
 			return cfg, err

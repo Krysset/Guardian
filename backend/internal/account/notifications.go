@@ -19,33 +19,34 @@ import (
 // NotificationKind is one kind of notification an account can choose how to get.
 type NotificationKind struct {
 	Key   string `json:"kind"`
-	Panel string `json:"panel"` // security (everyone; right away or off), owner (groups you own) or admin (Guardian administrators)
+	Panel string `json:"panel"` // security (everyone; right away or off), owner (group owners) or admin (Guardian administrators)
 	Label string `json:"label"`
 	Hint  string `json:"hint"`
 }
 
 const (
 	// KindNewSignIn is the notification setting of the new-sign-in email.
-	KindNewSignIn           = "new_sign_in"
-	kindGroupRequest        = "group_request"
-	kindGroupRequestUnowned = "group_request_unowned"
+	KindNewSignIn          = "new_sign_in"
+	kindAccessRequest      = "access_request"
+	kindAccessRequestAdmin = "access_request_admin"
 )
 
 // notificationKinds are every kind, in the order the account area shows them.
 var notificationKinds = []NotificationKind{
 	{KindNewSignIn, "security", "Sign-ins from a new browser or device", "An email when your account is signed in to from a browser it has not used before."},
-	{kindGroupRequest, "owner", "Requests to join your groups", "When someone asks to join a group you own."},
-	{kindGroupRequestUnowned, "admin", "Requests to join groups without owners", "Guardian administrators decide these."},
+	{kindAccessRequest, "owner", "Requests for access to apps your groups give", "When someone asks for access to an app that a group you own is linked to."},
+	{kindAccessRequestAdmin, "admin", "Requests for access that administrators decide", "For apps whose linked groups have no owners, or that nobody else decides."},
 }
 
 // NotificationKindsFor returns the kinds the account can receive: everyone the security kinds, group owners
-// requests to join their groups, Guardian administrators those for groups without owners.
-func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
-	owner, err := db.OwnsAnyGroup(accountID)
+// requests for access to the apps their groups are linked to, Guardian administrators those nobody else
+// decides.
+func NotificationKindsFor(ctx context.Context, accountID string) ([]NotificationKind, error) {
+	owner, err := db.OwnsAnyGroup(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
-	admin, err := db.IsAdmin(accountID)
+	admin, err := db.IsAdmin(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -61,11 +62,14 @@ func NotificationKindsFor(accountID string) ([]NotificationKind, error) {
 // NotificationsURL is the account-area page with the choices, linked from every email that has them.
 func NotificationsURL() string { return httpx.Issuer() + "/account/notifications" }
 
-// notify sends one notification as the account chose: compose builds the email for "now", and title and
+// Notify sends one notification as the account chose: compose builds the email for "now", and title and
 // link are its line in the daily summary. about is the account the notification names, or "" (see
 // db.QueueNotification).
 func Notify(ctx context.Context, acct db.Account, about, kind, title, link string, compose func() mail.Message) {
-	d, err := db.NotificationDelivery(acct.ID, kind)
+	// Whether to send follows the account's choice, never a caller that hung up: a cancelled read would
+	// fall back to sending now.
+	ctx = context.WithoutCancel(ctx)
+	d, err := db.NotificationDelivery(ctx, acct.ID, kind)
 	if err != nil {
 		slog.Error("failed to read a notification setting", "error", err)
 		d = db.DeliveryNow
@@ -73,7 +77,7 @@ func Notify(ctx context.Context, acct db.Account, about, kind, title, link strin
 	switch d {
 	case db.DeliveryOff:
 	case db.DeliveryDaily:
-		if err := db.QueueNotification(acct.ID, about, kind, title, link); err != nil {
+		if err := db.QueueNotification(ctx, acct.ID, about, kind, title, link); err != nil {
 			slog.Error("failed to keep a notification for the daily summary", "error", err)
 			mail.Enqueue(ctx, compose()) // better twice than never
 		}
@@ -152,7 +156,7 @@ func summarySlot(now time.Time, hour int, zone string) time.Time {
 func SendDueSummaries(now time.Time) {
 	// A run of its own: its emails and log lines share a trace id.
 	ctx := trace.With(context.Background(), trace.New())
-	candidates, err := db.SummaryCandidates()
+	candidates, err := db.SummaryCandidates(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to find daily summaries to send", "error", err)
 		return
@@ -162,7 +166,7 @@ func SendDueSummaries(now time.Time) {
 		if !c.OldestPending.Before(slot) {
 			continue
 		}
-		items, err := db.TakeSummary(c.AccountID, func(last *time.Time) bool { return last == nil || last.Before(slot) })
+		items, err := db.TakeSummary(ctx, c.AccountID, func(last *time.Time) bool { return last == nil || last.Before(slot) })
 		if err != nil {
 			slog.Error("failed to take a daily summary", "error", err)
 			continue

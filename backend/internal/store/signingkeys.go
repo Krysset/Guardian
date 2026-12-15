@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -26,8 +27,8 @@ func scanSigningKey(s scanner) (SigningKey, error) {
 	return k, err
 }
 
-func querySigningKeys(q string, args ...any) ([]SigningKey, error) {
-	rows, err := GetDatabaseConnection().Query(q, args...)
+func querySigningKeys(ctx context.Context, q string, args ...any) ([]SigningKey, error) {
+	rows, err := pool(ctx).Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +44,7 @@ func querySigningKeys(q string, args ...any) ([]SigningKey, error) {
 	return out, rows.Err()
 }
 
-func lockSigningKeys(tx *sql.Tx) error {
+func lockSigningKeys(tx *txn) error {
 	_, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, signingKeyLock)
 	return err
 }
@@ -51,8 +52,8 @@ func lockSigningKeys(tx *sql.Tx) error {
 // EnsureSigningKeys creates an active key for each algorithm that has none (the first start, or the first
 // start of a version that adds an algorithm: nobody can have used such a key yet, so it signs at once). Safe
 // with several instances starting at once.
-func EnsureSigningKeys(generate func(alg string) (SigningKey, error)) error {
-	tx, err := GetDatabaseConnection().Begin()
+func EnsureSigningKeys(ctx context.Context, generate func(alg string) (SigningKey, error)) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -79,7 +80,7 @@ func EnsureSigningKeys(generate func(alg string) (SigningKey, error)) error {
 	return tx.Commit()
 }
 
-func insertSigningKey(tx *sql.Tx, k SigningKey, status string) error {
+func insertSigningKey(tx *txn, k SigningKey, status string) error {
 	_, err := tx.Exec(`INSERT INTO signing_key (kid, alg, public_jwk, private_key_encrypted, status, activated_at)
 		VALUES ($1, $2, $3::jsonb, $4, $5, CASE WHEN $5 = 'active' THEN now() END)`,
 		k.KID, k.Alg, string(k.PublicJWK), k.PrivateKeyEncrypted, status)
@@ -87,19 +88,19 @@ func insertSigningKey(tx *sql.Tx, k SigningKey, status string) error {
 }
 
 // GetActiveSigningKeys returns the keys that sign, one per algorithm.
-func GetActiveSigningKeys() ([]SigningKey, error) {
-	return querySigningKeys(`SELECT ` + signingKeyColumns + ` FROM signing_key WHERE status = 'active' ORDER BY alg`)
+func GetActiveSigningKeys(ctx context.Context) ([]SigningKey, error) {
+	return querySigningKeys(ctx, `SELECT `+signingKeyColumns+` FROM signing_key WHERE status = 'active' ORDER BY alg`)
 }
 
 // GetPublishedSigningKeys returns the keys in the JWKS: pending, active and retiring.
-func GetPublishedSigningKeys() ([]SigningKey, error) {
-	return querySigningKeys(`SELECT ` + signingKeyColumns + ` FROM signing_key
+func GetPublishedSigningKeys(ctx context.Context) ([]SigningKey, error) {
+	return querySigningKeys(ctx, `SELECT `+signingKeyColumns+` FROM signing_key
 		WHERE status IN ('pending', 'active', 'retiring') ORDER BY created_at`)
 }
 
 // ListSigningKeys returns every key, the newest first.
-func ListSigningKeys() ([]SigningKey, error) {
-	return querySigningKeys(`SELECT ` + signingKeyColumns + ` FROM signing_key ORDER BY created_at DESC`)
+func ListSigningKeys(ctx context.Context) ([]SigningKey, error) {
+	return querySigningKeys(ctx, `SELECT `+signingKeyColumns+` FROM signing_key ORDER BY created_at DESC`)
 }
 
 // KeySchedule is what the rotation schedule needs to know.
@@ -122,8 +123,8 @@ type RotationStep struct {
 // one is due for replacement, activates a pending key that has been published long enough (the old one of
 // the same algorithm starts retiring), and retires keys whose tokens have all expired. generate is called
 // only when a key is created.
-func AdvanceSigningKeys(s KeySchedule, generate func(alg string) (SigningKey, error)) ([]RotationStep, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func AdvanceSigningKeys(ctx context.Context, s KeySchedule, generate func(alg string) (SigningKey, error)) ([]RotationStep, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +189,7 @@ func AdvanceSigningKeys(s KeySchedule, generate func(alg string) (SigningKey, er
 // activate makes kid the active key of its algorithm; the previous one starts retiring. It stays published
 // until the longest token lifetime of any app, plus skew, has passed, so apps can still check its tokens; it
 // never signs again, so its private key goes now instead of lingering where a leaked keyring could open it.
-func activate(tx *sql.Tx, kid, alg string, skew time.Duration) error {
+func activate(tx *txn, kid, alg string, skew time.Duration) error {
 	if _, err := tx.Exec(`UPDATE signing_key SET status = 'retiring', private_key_encrypted = NULL,
 			retire_at = now() + make_interval(secs => $1 + COALESCE((SELECT max(access_token_ttl_seconds) FROM app), 300))
 		WHERE status = 'active' AND alg = $2`, skew.Seconds(), alg); err != nil {
@@ -200,8 +201,8 @@ func activate(tx *sql.Tx, kid, alg string, skew time.Duration) error {
 
 // AddPendingSigningKey publishes a new key now; the schedule activates it once it has been published long
 // enough (`guardian keys rotate`). It refuses while another key of its algorithm is pending (ErrKeyPending).
-func AddPendingSigningKey(k SigningKey) error {
-	tx, err := GetDatabaseConnection().Begin()
+func AddPendingSigningKey(ctx context.Context, k SigningKey) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -228,8 +229,8 @@ var ErrKeyPending = errors.New("a new signing key is already pending")
 // EmergencyRotate is the emergency path: k signs at once, and every other key of its algorithm that apps
 // accept (active, pending and retiring) is retired at once (no longer published, its private key wiped), so
 // tokens they signed stop verifying wherever the JWKS is fetched again. It returns the retired keys.
-func EmergencyRotate(k SigningKey) ([]string, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func EmergencyRotate(ctx context.Context, k SigningKey) ([]string, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}

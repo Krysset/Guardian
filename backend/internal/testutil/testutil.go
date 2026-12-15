@@ -194,7 +194,7 @@ func defaultHash() string {
 // CreateAccount makes an active account whose password is DefaultPassword.
 func CreateAccount(t testing.TB, username string) db.Account {
 	t.Helper()
-	acct, err := db.CreateAccount(username, defaultHash())
+	acct, err := db.CreateAccount(t.Context(), username, defaultHash())
 	if err != nil {
 		t.Fatalf("create account %s: %v", username, err)
 	}
@@ -254,7 +254,7 @@ func CreateApp(t testing.TB, name string, o AppOptions) (db.App, string) {
 		backchannel = append(backchannel, o.BackchannelURI)
 	}
 	backchannel = append(backchannel, o.MoreBackchannelURIs...)
-	app, err := db.AddApp(db.App{
+	app, err := db.AddApp(t.Context(), db.App{
 		Name: name, PrettyName: "App " + name, Description: "test app", ClientType: clientType,
 		RedirectURIs: o.RedirectURIs, PostLogoutRedirectURIs: o.PostLogoutURIs, RefreshMode: o.RefreshMode, OwnerGroupID: o.OwnerGroupID,
 		BackchannelLogoutURIs: backchannel, IsFirstParty: o.FirstParty, AccessTokenTTL: o.TTLSeconds,
@@ -267,7 +267,7 @@ func CreateApp(t testing.TB, name string, o AppOptions) (db.App, string) {
 		if _, err := db.GetDatabaseConnection().Exec(`UPDATE app SET machine_api = TRUE WHERE id = $1`, app.ID); err != nil {
 			t.Fatalf("machine access for %s: %v", name, err)
 		}
-		if app, err = db.GetApp(app.ID); err != nil {
+		if app, err = db.GetApp(t.Context(), app.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -277,7 +277,7 @@ func CreateApp(t testing.TB, name string, o AppOptions) (db.App, string) {
 // GroupID returns the id of the group with this key.
 func GroupID(t testing.TB, key string) string {
 	t.Helper()
-	groups, err := db.ListGroups()
+	groups, err := db.ListGroups(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func GroupID(t testing.TB, key string) string {
 // Group creates a group and returns its id. ownerGroupID may be "".
 func Group(t testing.TB, key, ownerGroupID string) string {
 	t.Helper()
-	id, err := db.CreateGroup(key, "Group "+key, "test group", ownerGroupID, "")
+	id, err := db.CreateGroup(t.Context(), key, "Group "+key, "test group", ownerGroupID, "")
 	if err != nil {
 		t.Fatalf("create group %s: %v", key, err)
 	}
@@ -303,7 +303,7 @@ func Group(t testing.TB, key, ownerGroupID string) string {
 // AddMember adds the account to the group without an expiry.
 func AddMember(t testing.TB, groupID, accountID string) {
 	t.Helper()
-	if err := db.AddGroupMember(groupID, accountID, "", nil); err != nil {
+	if err := db.AddGroupMember(t.Context(), groupID, accountID, "", nil); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
 }
@@ -342,7 +342,7 @@ func EnableTOTP(t testing.TB, accountID string) string {
 			t.Fatal(err)
 		}
 	}
-	if err := db.SaveTOTP(accountID, sealed, nil, 0); err != nil {
+	if err := db.SaveTOTP(t.Context(), accountID, sealed, nil, 0); err != nil {
 		t.Fatalf("enable TOTP: %v", err)
 	}
 	totpMu.Lock()
@@ -377,7 +377,7 @@ func Session(t testing.TB, accountID string) (db.Session, string) {
 		t.Fatal(err)
 	}
 	// As if signed in with two-factor, so administrators may use their rights.
-	s, err := db.CreateSession(accountID, auth.HashToken(cookie), "", "test", time.Hour, "pwd", "otp")
+	s, err := db.CreateSession(t.Context(), accountID, auth.HashToken(cookie), "", "test", time.Hour, "pwd", "otp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func Session(t testing.TB, accountID string) (db.Session, string) {
 // AccountID returns the id of the account with this username.
 func AccountID(t testing.TB, username string) string {
 	t.Helper()
-	acct, _, err := db.GetAccountForLogin(username)
+	acct, _, err := db.GetAccountForLogin(t.Context(), username)
 	if err != nil {
 		t.Fatalf("account %s: %v", username, err)
 	}
@@ -401,7 +401,7 @@ func SetProfile(t testing.TB, accountID, displayName, email string) {
 	if email != "" {
 		u.Email = &email
 	}
-	if _, _, err := db.UpdateAccount(accountID, u); err != nil {
+	if _, _, err := db.UpdateAccount(t.Context(), accountID, u); err != nil {
 		t.Fatal(err)
 	}
 }

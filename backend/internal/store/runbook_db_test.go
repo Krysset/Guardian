@@ -37,7 +37,7 @@ func TestTheRunbookRecoversALockedOutAdministrator(t *testing.T) {
 			t.Fatalf("run %d of the runbook SQL: %v", i+1, err)
 		}
 	}
-	if admin, err := db.IsAdmin(acct.ID); err != nil || !admin {
+	if admin, err := db.IsAdmin(t.Context(), acct.ID); err != nil || !admin {
 		t.Fatalf("after the runbook the account is an administrator: %v (%v)", admin, err)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM group_member m JOIN user_group g ON g.id = m.group_id
@@ -53,7 +53,7 @@ func TestTheRunbookRecoversALockedOutAdministrator(t *testing.T) {
 	if _, err := conn.Exec(runbookSQL(t, "yiga")); err != nil {
 		t.Fatal(err)
 	}
-	if admin, _ := db.IsAdmin(disabled.ID); admin {
+	if admin, _ := db.IsAdmin(t.Context(), disabled.ID); admin {
 		t.Error("the runbook made a disabled account an administrator")
 	}
 }

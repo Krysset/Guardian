@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -45,8 +46,8 @@ func scanKey(row interface{ Scan(...any) error }) (StoredKey, error) {
 }
 
 // ListSecurityKeys returns the account's security keys and passkeys, oldest first.
-func ListSecurityKeys(accountID string) ([]StoredKey, error) {
-	rows, err := GetDatabaseConnection().Query(
+func ListSecurityKeys(ctx context.Context, accountID string) ([]StoredKey, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT `+keyColumns+` FROM account_mfa WHERE account_id = $1 AND type = 'webauthn' ORDER BY created_at, id`, accountID)
 	if err != nil {
 		return nil, err
@@ -64,17 +65,17 @@ func ListSecurityKeys(accountID string) ([]StoredKey, error) {
 }
 
 // AccountForCredential returns the account a credential id is registered to, or sql.ErrNoRows.
-func AccountForCredential(credentialID []byte) (string, error) {
+func AccountForCredential(ctx context.Context, credentialID []byte) (string, error) {
 	var id string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT account_id FROM account_mfa WHERE type = 'webauthn' AND credential_id = $1`, credentialID).Scan(&id)
 	return id, err
 }
 
 // AddSecurityKey saves a new security key. codeHashes are recovery codes to save with it, for an account
 // that had no second factor yet (nil otherwise).
-func AddSecurityKey(accountID, name string, credentialID, credential []byte, signCount uint32, codeHashes []string) (SecurityKey, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func AddSecurityKey(ctx context.Context, accountID, name string, credentialID, credential []byte, signCount uint32, codeHashes []string) (SecurityKey, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return SecurityKey{}, err
 	}
@@ -100,19 +101,19 @@ func AddSecurityKey(accountID, name string, credentialID, credential []byte, sig
 }
 
 // UseSecurityKey records a successful use: the new stored credential (its counter moves) and the time.
-func UseSecurityKey(id string, credential []byte, signCount uint32) error {
-	_, err := GetDatabaseConnection().Exec(
+func UseSecurityKey(ctx context.Context, id string, credential []byte, signCount uint32) error {
+	_, err := pool(ctx).Exec(
 		`UPDATE account_mfa SET credential = $2, sign_count = $3, last_used_at = now() WHERE id = $1 AND type = 'webauthn'`,
 		id, credential, int64(signCount))
 	return err
 }
 
 // RenameSecurityKey changes a key's name.
-func RenameSecurityKey(accountID, id, name string) (SecurityKey, error) {
+func RenameSecurityKey(ctx context.Context, accountID, id, name string) (SecurityKey, error) {
 	if !IsUUID(id) {
 		return SecurityKey{}, ErrKeyNotFound
 	}
-	k, err := scanKey(GetDatabaseConnection().QueryRow(
+	k, err := scanKey(pool(ctx).QueryRow(
 		`UPDATE account_mfa SET name = $3 WHERE id = $2 AND account_id = $1 AND type = 'webauthn' RETURNING `+keyColumns,
 		accountID, id, name))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -127,11 +128,11 @@ var ErrLastFactor = errors.New("the last two-factor method of an account that mu
 // RemoveFactor removes one two-factor method: the authenticator app (id "totp") or a security key. The
 // recovery codes go with the last method. required refuses removing the last one (ErrLastFactor). It returns
 // the removed key's name ("" for the app) and how many methods are left.
-func RemoveFactor(accountID, id string, required bool) (name string, left int, err error) {
+func RemoveFactor(ctx context.Context, accountID, id string, required bool) (name string, left int, err error) {
 	if id != "totp" && !IsUUID(id) {
 		return "", 0, ErrKeyNotFound
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return "", 0, err
 	}
@@ -182,8 +183,8 @@ func RemoveFactor(accountID, id string, required bool) (name string, left int, e
 }
 
 // UseChallenge marks a WebAuthn challenge as answered, and reports false if it was answered already.
-func UseChallenge(challenge string, expires time.Time) (bool, error) {
-	res, err := GetDatabaseConnection().Exec(
+func UseChallenge(ctx context.Context, challenge string, expires time.Time) (bool, error) {
+	res, err := pool(ctx).Exec(
 		`INSERT INTO used_challenge (challenge, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`, challenge, expires)
 	if err != nil {
 		return false, err

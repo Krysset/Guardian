@@ -15,12 +15,12 @@ import (
 func SetOwnPassword(ctx context.Context, acct db.Account, password, ip string, detail map[string]any) error {
 	hash, err := auth.HashPassword(password)
 	if err == nil {
-		err = db.UpdatePasswordHash(acct.ID, hash)
+		err = db.UpdatePasswordHash(ctx, acct.ID, hash)
 	}
 	if err != nil {
 		return err
 	}
-	db.Audit("password.changed", acct.ID, "", ip, detail)
+	db.Audit(ctx, "password.changed", acct.ID, "", ip, detail)
 	NotifyPasswordChanged(ctx, acct)
 	return nil
 }

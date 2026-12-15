@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ const appsUsage = `usage:
 --credentials-file writes CLIENT_ID=... and CLIENT_SECRET=... there (mode 0600) instead of printing the
 secret. Without --execute, the command only checks the file and shows what it would do.`
 
-func runAppsCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
+func runAppsCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, loadConfig func() (config.Config, error)) int {
 	c := cli{stderr, appsUsage}
 	if len(args) < 2 || args[1] != "create" {
 		return c.usage("")
@@ -75,18 +76,18 @@ func runAppsCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, lo
 	if _, _, err := connect(cfg); err != nil {
 		return c.fail(err)
 	}
-	return createApp(c, ch, data, ifMissing, credentials, stdout)
+	return createApp(ctx, c, ch, data, ifMissing, credentials, stdout)
 }
 
 // createApp registers the app of a registration file (apps create).
-func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string, stdout io.Writer) int {
+func createApp(ctx context.Context, c cli, ch change, data []byte, ifMissing bool, credentials string, stdout io.Writer) int {
 	// Before the file is checked: on a rerun its groups exist already, which would fail the check.
 	if ifMissing {
 		var name struct {
 			Name string `json:"name"`
 		}
 		if err := json.Unmarshal(data, &name); err == nil {
-			if app, found, err := appNamed(name.Name); err != nil {
+			if app, found, err := appNamed(ctx, name.Name); err != nil {
 				return c.fail(err)
 			} else if found {
 				// The secret is shown only when the app is made: without the file it wrote then, whatever
@@ -102,7 +103,7 @@ func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string
 			}
 		}
 	}
-	reg, err := api.ParseRegistration(data)
+	reg, err := api.ParseRegistration(ctx, data)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -118,7 +119,7 @@ func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string
 		fmt.Fprintln(c.stderr, ".")
 		return 0
 	}
-	app, secret, err := api.Register(reg, ch.event("app.created", map[string]any{"name": reg.AppName(), "groups": len(reg.Groups)}))
+	app, secret, err := api.Register(ctx, reg, ch.event("app.created", map[string]any{"name": reg.AppName(), "groups": len(reg.Groups)}))
 	if err != nil {
 		return c.fail(err)
 	}
@@ -143,8 +144,8 @@ func createApp(c cli, ch change, data []byte, ifMissing bool, credentials string
 }
 
 // appNamed finds an app by its name.
-func appNamed(name string) (db.App, bool, error) {
-	apps, err := db.GetApps()
+func appNamed(ctx context.Context, name string) (db.App, bool, error) {
+	apps, err := db.GetApps(ctx)
 	if err != nil {
 		return db.App{}, false, err
 	}

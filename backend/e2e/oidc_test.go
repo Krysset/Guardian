@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
@@ -804,5 +805,45 @@ func TestE2ESilentLogoutNeedsATokenOfThisSession(t *testing.T) {
 	drain(resp)
 	if testutil.Count(t, `SELECT count(*) FROM session WHERE revoked_at IS NULL`) != 1 {
 		t.Error("a token of this session did not sign it out (only the earlier browser's session should be left)")
+	}
+}
+
+// Covers: U1
+// A new consent adds to the one given before. When what was given before cannot be read (the table is
+// locked here, past the lock timeout), the flow ends with server_error and the stored consent stays as it
+// was, rather than being replaced by the new scopes alone.
+func TestE2EConsentIsNotReplacedWhenTheEarlierOneCannotBeRead(t *testing.T) {
+	testutil.Reset(t)
+	acct := testutil.CreateAccount(t, "alice")
+	app, _ := testutil.CreateApp(t, "thirdparty", testutil.AppOptions{Scopes: []string{"openid", "profile", "email", "groups"}})
+	testutil.Exec(t, `INSERT INTO account_consent (account_id, app_id, scopes) VALUES ($1, $2, '{openid,email}')`, acct.ID, app.ID)
+	b := newBrowser(t)
+	b.mustLogin("alice")
+	_, ch := newPKCE(t)
+	resp := b.get("/authorize?" + authParams{app: app, scope: "openid groups", state: "s", challenge: ch}.values().Encode())
+	wantStatus(t, resp, 200)
+	page := readBody(t, resp)
+	csrf, req := csrfRe.FindStringSubmatch(page)[1], html.UnescapeString(reqRe.FindStringSubmatch(page)[1])
+
+	tx, err := db.GetDatabaseConnection().BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`LOCK TABLE account_consent IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	// The read of the earlier consent gives up after the 5s lock timeout; the lock goes at 6.5s, while a
+	// save that went ahead regardless would still be waiting for it, and would then be made.
+	time.AfterFunc(6500*time.Millisecond, func() { tx.Rollback() })
+	allow := b.postForm("/consent", url.Values{"csrf": {csrf}, "req": {req}, "decision": {"allow"}})
+	tx.Rollback()
+	loc := allow.Header.Get("Location")
+	drain(allow)
+	if !strings.Contains(loc, "error=server_error") {
+		t.Fatalf("redirected to %q, want error=server_error", loc)
+	}
+	if n := testutil.Count(t, `SELECT count(*) FROM account_consent WHERE account_id = $1 AND app_id = $2
+		AND scopes = '{openid,email}'`, acct.ID, app.ID); n != 1 {
+		t.Error("the consent given before was replaced")
 	}
 }

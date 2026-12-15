@@ -8,7 +8,7 @@ Guardian is a hobby project under active development. It is not ready for produc
 ## Status
 
 Everything planned for 1.0 is built (see [CHANGELOG.md](CHANGELOG.md)): OIDC with signed access tokens,
-two-factor and passkeys, groups with owners, requests to join and app admins, the management UI (the account
+two-factor and passkeys, groups with owners, requests for access to apps and app admins, the management UI (the account
 and admin areas, in `frontend/`), the Helm chart, encrypted backups, metrics and key rotation. The release
 waits for the checks that need a real Kubernetes cluster; the plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 

@@ -39,27 +39,27 @@ var ErrTooManyAttempts = errors.New("too many wrong codes")
 
 // VerifySecondFactor checks an authenticator code, or a recovery code, for the account. method is "totp"
 // or "recovery_code"; left is how many recovery codes remain after one was used.
-func VerifySecondFactor(accountID, code string, recovery bool) (ok bool, method string, left int, err error) {
+func VerifySecondFactor(ctx context.Context, accountID, code string, recovery bool) (ok bool, method string, left int, err error) {
 	// Counted before it is checked, so codes sent together cannot all slip under the limit; a right one
 	// clears the count.
 	key, limit := "mfa:account:"+accountID, mfaAttempts
 	if recovery {
 		key, limit = "mfa-recovery:account:"+accountID, recoveryAttempts
 	}
-	n, err := db.RateLimitHit(key, mfaWindow)
+	n, err := db.RateLimitHit(ctx, key, mfaWindow)
 	if err != nil {
 		return false, "", 0, err
 	}
 	if n > limit {
-		httpx.CountRefused("mfa")
+		httpx.CountRefused(ctx, "mfa")
 		return false, "", 0, ErrTooManyAttempts
 	}
 	if recovery {
 		method = "recovery_code"
-		ok, left, err = db.UseRecoveryCode(accountID, auth.HashRecoveryCode(accountID, code))
+		ok, left, err = db.UseRecoveryCode(ctx, accountID, auth.HashRecoveryCode(accountID, code))
 	} else {
 		method = "totp"
-		ok, err = verifyTOTP(accountID, code)
+		ok, err = verifyTOTP(ctx, accountID, code)
 	}
 	if err != nil {
 		return false, method, 0, err
@@ -67,25 +67,25 @@ func VerifySecondFactor(accountID, code string, recovery bool) (ok bool, method 
 	if !ok {
 		return false, method, 0, nil
 	}
-	db.RateLimitReset(key, mfaWindow)
+	db.RateLimitReset(ctx, key, mfaWindow)
 	return true, method, left, nil
 }
 
 // VerifyKey checks a security key's answer (see passkey.BeginLogin) for the account and returns the key's
 // name. A key that is not recognised is passkey.ErrNotRecognised; a
 // stale or reused token passkey.ErrExpired.
-func VerifyKey(accountID, token string, response []byte) (string, error) {
+func VerifyKey(ctx context.Context, accountID, token string, response []byte) (string, error) {
 	// A key's answer is a signature nobody can guess, so wrong codes never lock keys out: the owner can
 	// always get in with their key, however many codes someone else typed.
-	name, err := passkey.FinishLogin(accountID, token, response)
+	name, err := passkey.FinishLogin(ctx, accountID, token, response)
 	if err == nil {
-		db.RateLimitReset("mfa:account:"+accountID, mfaWindow)
+		db.RateLimitReset(ctx, "mfa:account:"+accountID, mfaWindow)
 	}
 	return name, err
 }
 
-func verifyTOTP(accountID, code string) (bool, error) {
-	f, err := db.GetTOTP(accountID)
+func verifyTOTP(ctx context.Context, accountID, code string) (bool, error) {
+	f, err := db.GetTOTP(ctx, accountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -100,7 +100,7 @@ func verifyTOTP(accountID, code string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	return db.UseTOTPStep(f.ID, step)
+	return db.UseTOTPStep(ctx, f.ID, step)
 }
 
 // totpSecretAAD is the associated data of an account's stored authenticator-app secret.
@@ -240,10 +240,10 @@ func FinishSetup(ctx context.Context, acct db.Account, token, typed, ip string) 
 	if err != nil {
 		return "", err
 	}
-	if err := db.SaveTOTP(acct.ID, sealed, hashCodes(acct.ID, s.Codes), s.Step); err != nil {
+	if err := db.SaveTOTP(ctx, acct.ID, sealed, hashCodes(acct.ID, s.Codes), s.Step); err != nil {
 		return "", err
 	}
-	db.Audit("mfa.totp_added", acct.ID, "", ip, nil)
+	db.Audit(ctx, "mfa.totp_added", acct.ID, "", ip, nil)
 	if acct.Email != "" {
 		mail.Enqueue(ctx, mail.TwoFactorChanged(acct.Email, true, "Authenticator app", time.Now(), acct.Zoneinfo))
 	}
@@ -254,11 +254,11 @@ func FinishSetup(ctx context.Context, acct db.Account, token, typed, ip string) 
 func KeyMethod(name string) string { return "Security key or passkey “" + name + "”" }
 
 func saveKey(ctx context.Context, acct db.Account, k *pendingKey, codeHashes []string, ip string) (db.SecurityKey, error) {
-	saved, err := db.AddSecurityKey(acct.ID, k.Name, k.ID, k.Cred, k.SignCount, codeHashes)
+	saved, err := db.AddSecurityKey(ctx, acct.ID, k.Name, k.ID, k.Cred, k.SignCount, codeHashes)
 	if err != nil {
 		return db.SecurityKey{}, err
 	}
-	db.Audit("mfa.key_added", acct.ID, "", ip, map[string]any{"key_name": k.Name, "passkey": saved.Passkey})
+	db.Audit(ctx, "mfa.key_added", acct.ID, "", ip, map[string]any{"key_name": k.Name, "passkey": saved.Passkey})
 	if acct.Email != "" {
 		mail.Enqueue(ctx, mail.TwoFactorChanged(acct.Email, true, KeyMethod(k.Name), time.Now(), acct.Zoneinfo))
 	}
@@ -270,7 +270,7 @@ func saveKey(ctx context.Context, acct db.Account, k *pendingKey, codeHashes []s
 // them with a token for FinishSetup, and nothing is saved until one code is typed back.
 func AddKey(ctx context.Context, acct db.Account, name string, k passkey.NewKey, ip string) (saved *db.SecurityKey, codes []string, token string, err error) {
 	pk := &pendingKey{Name: name, ID: k.ID, Cred: k.Credential, SignCount: k.SignCount}
-	has, err := db.HasSecondFactor(acct.ID)
+	has, err := db.HasSecondFactor(ctx, acct.ID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -307,7 +307,7 @@ func NewRecoveryCodeSet(accountID string) (codes []string, token string, err err
 }
 
 // FinishRecoveryCodes replaces the account's recovery codes with the new set, once one is typed back.
-func FinishRecoveryCodes(accountID, token, typed, ip string) error {
+func FinishRecoveryCodes(ctx context.Context, accountID, token, typed, ip string) error {
 	s, err := openSetup(token, accountID, "renew")
 	if err != nil {
 		return err
@@ -315,10 +315,10 @@ func FinishRecoveryCodes(accountID, token, typed, ip string) error {
 	if !typedOneOf(typed, s.Codes) {
 		return ErrWrongCode
 	}
-	if err := db.ReplaceRecoveryCodes(accountID, hashCodes(accountID, s.Codes)); err != nil {
+	if err := db.ReplaceRecoveryCodes(ctx, accountID, hashCodes(accountID, s.Codes)); err != nil {
 		return err
 	}
-	db.Audit("mfa.recovery_codes_renewed", accountID, "", ip, nil)
+	db.Audit(ctx, "mfa.recovery_codes_renewed", accountID, "", ip, nil)
 	return nil
 }
 

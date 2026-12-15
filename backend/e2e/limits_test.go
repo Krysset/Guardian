@@ -16,7 +16,7 @@ import (
 func fill(t *testing.T, key string, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		if _, err := db.RateLimitHit(key, time.Hour); err != nil {
+		if _, err := db.RateLimitHit(t.Context(), key, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 	}

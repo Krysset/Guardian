@@ -11,6 +11,7 @@
 		{ href: '/account/sessions', label: 'Sessions', icon: 'sessions' },
 		{ href: '/account/apps', label: 'Connected apps', icon: 'apps' },
 		{ href: '/account/groups', label: 'Groups', icon: 'groups' },
+		{ href: '/account/requests', label: 'Requests', icon: 'inbox' },
 		{ href: '/account/data', label: 'Your data', icon: 'data' }
 	];
 </script>

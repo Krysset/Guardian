@@ -71,7 +71,7 @@ func populate(t *testing.T) {
 	for i := range pixels {
 		pixels[i] = byte(i)
 	}
-	if _, err := db.SetImage("account", alice.ID, "image/png", pixels); err != nil {
+	if _, err := db.SetImage(t.Context(), "account", alice.ID, "image/png", pixels); err != nil {
 		t.Fatal(err)
 	}
 	owners := testutil.Group(t, "owners", "")
@@ -80,14 +80,14 @@ func populate(t *testing.T) {
 	testutil.Exec(t, `UPDATE user_group SET owner_group_id = $1 WHERE id = $2`, staff, owners)
 	testutil.Exec(t, `UPDATE user_group SET owner_group_id = NULL WHERE id = $1`, staff)
 	app, _ := testutil.CreateApp(t, "billing", testutil.AppOptions{GroupIDs: []string{staff}, Scopes: []string{"openid", "groups"}})
-	if _, err := db.CreateGroup("billing-admins", "Billing admins", "", "", app.ID); err != nil {
+	if _, err := db.CreateGroup(t.Context(), "billing-admins", "Billing admins", "", "", app.ID); err != nil {
 		t.Fatal(err)
 	}
 	exp := time.Now().Add(48 * time.Hour)
-	if err := db.AddGroupMember(staff, alice.ID, bob.ID, &exp); err != nil {
+	if err := db.AddGroupMember(t.Context(), staff, alice.ID, bob.ID, &exp); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SaveConsent(alice.ID, app.ID, []string{"openid", "groups"}); err != nil {
+	if err := db.SaveConsent(t.Context(), alice.ID, app.ID, []string{"openid", "groups"}); err != nil {
 		t.Fatal(err)
 	}
 	testutil.Exec(t, `INSERT INTO scope (name, description, claims) VALUES ('billing:read', 'Your invoices', ARRAY['inv'])`)
@@ -210,7 +210,7 @@ func TestBackupRestoresIntoAFreshInstallationExactly(t *testing.T) {
 		t.Error("the restore is not in the audit log")
 	}
 	// New audit entries continue after the restored ids.
-	db.Audit("test.after_restore", "", "", "", nil)
+	db.Audit(ctx, "test.after_restore", "", "", "", nil)
 	if testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'test.after_restore'
 		AND id > (SELECT max(id) FROM audit_log WHERE event_type <> 'test.after_restore')`) != 1 {
 		t.Error("the audit log's identity was not moved past the restored rows")
@@ -299,10 +299,10 @@ func TestRestoreAppliesANewerDeletionLog(t *testing.T) {
 	file, identity := takeBackup(t, true)
 
 	// After the backup, "gone" is deleted and erased; the deletion log says so.
-	if _, err := db.SoftDeleteAccount(gone.ID, ""); err != nil {
+	if _, err := db.SoftDeleteAccount(ctx, gone.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.EraseAccount(gone.ID); err != nil {
+	if err := db.EraseAccount(ctx, gone.ID); err != nil {
 		t.Fatal(err)
 	}
 	var exported bytes.Buffer

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 )
@@ -23,11 +24,11 @@ var (
 
 // RemovePassword removes the account's password. The caller has checked that one of its passkeys signs in
 // on its own.
-func RemovePassword(accountID string) error {
+func RemovePassword(ctx context.Context, accountID string) error {
 	if !IsUUID(accountID) {
 		return sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -55,16 +56,16 @@ func RemovePassword(accountID string) error {
 
 // CredentialRegistered reports whether a security key or passkey with this credential id is registered to
 // any account.
-func CredentialRegistered(credentialID []byte) (bool, error) {
+func CredentialRegistered(ctx context.Context, credentialID []byte) (bool, error) {
 	var found bool
-	err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM account_mfa WHERE credential_id = $1)`, credentialID).Scan(&found)
+	err := pool(ctx).QueryRow(`SELECT EXISTS (SELECT 1 FROM account_mfa WHERE credential_id = $1)`, credentialID).Scan(&found)
 	return found, err
 }
 
 // ResetWithPasskey uses a password reset link of an account without a password to add a passkey instead,
 // in one transaction, and ends the account's sessions.
-func ResetWithPasskey(tokenHash, name string, credentialID, credential []byte, signCount uint32) (AccountToken, []LogoutNotice, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func ResetWithPasskey(ctx context.Context, tokenHash, name string, credentialID, credential []byte, signCount uint32) (AccountToken, []LogoutNotice, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return AccountToken{}, nil, err
 	}

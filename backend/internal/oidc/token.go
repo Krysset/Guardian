@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -69,17 +70,17 @@ func authenticateClient(r *http.Request) (app db.App, ok bool, label, reason str
 		clientID, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
 	}
 	if secret != "" {
-		app, err = db.GetAppByClientIDAndSecret(clientID, auth.HashToken(secret))
+		app, err = db.GetAppByClientIDAndSecret(r.Context(), clientID, auth.HashToken(secret))
 		if err == nil {
 			return app, true, app.Name, "", nil
 		}
-	} else if app, err = db.GetAppByClientID(clientID); err == nil && app.Enabled && app.ClientType == "public" {
+	} else if app, err = db.GetAppByClientID(r.Context(), clientID); err == nil && app.Enabled && app.ClientType == "public" {
 		return app, true, app.Name, "", nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return db.App{}, false, "unknown", "server_error", err
 	}
-	known, err := db.GetAppByClientID(clientID)
+	known, err := db.GetAppByClientID(r.Context(), clientID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return db.App{}, false, "unknown", "unknown_client", nil
@@ -140,11 +141,11 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 
 	switch grant {
 	case "authorization_code":
-		ac, err := db.ConsumeAuthCode(auth.HashToken(r.PostFormValue("code")), app.ID)
+		ac, err := db.ConsumeAuthCode(r.Context(), auth.HashToken(r.PostFormValue("code")), app.ID)
 		if errors.Is(err, db.ErrCodeReused) {
 			// The code was redeemed before: someone else has it. The refresh tokens it gave are revoked; the
 			// access tokens run out within their lifetime.
-			db.Audit("token.code_reuse_detected", ac.AccountID, ac.AppID, httpx.ClientIP(r), nil)
+			db.Audit(r.Context(), "token.code_reuse_detected", ac.AccountID, ac.AppID, httpx.ClientIP(r), nil)
 			slog.WarnContext(r.Context(), "an authorization code was used again; the refresh tokens it gave were revoked", "app", app.Name)
 			refuse(w, r, app.Name, grant, "code_reused", http.StatusBadRequest, "invalid_grant", "Invalid, expired or already used code")
 			return
@@ -173,7 +174,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		if issueTokens(w, r, grant, app, ac.AccountID, ac.SessionID, ac.Scopes, ac.Nonce, family, "") {
 			// Remember that this account has used the app, so the app may look it up later.
-			if err := db.RecordAppUser(app.ID, ac.AccountID); err != nil {
+			if err := db.RecordAppUser(r.Context(), app.ID, ac.AccountID); err != nil {
 				slog.ErrorContext(r.Context(), "failed to record an app user", "error", err)
 			}
 		}
@@ -184,7 +185,7 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A stable refresh token never changes. What it returns is decided now, from live data.
-		rt, err := db.GetRefreshToken(auth.HashToken(r.PostFormValue("refresh_token")), app.ID)
+		rt, err := db.GetRefreshToken(r.Context(), auth.HashToken(r.PostFormValue("refresh_token")), app.ID)
 		if errors.Is(err, db.ErrInvalidGrant) {
 			refuse(w, r, app.Name, grant, "unknown_refresh_token", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
 			return
@@ -208,10 +209,10 @@ func tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 // sign-in's chain, since someone else has a copy. Within the grace period a retry gets the same new token.
 func refreshRotating(w http.ResponseWriter, r *http.Request, app db.App) {
 	const grant = "refresh_token"
-	rot, err := db.RotateRefreshToken(r.PostFormValue("refresh_token"), app.ID, settings.Get().RefreshReuseGrace, refreshKeys)
+	rot, err := db.RotateRefreshToken(r.Context(), r.PostFormValue("refresh_token"), app.ID, settings.Get().RefreshReuseGrace, refreshKeys)
 	switch {
 	case errors.Is(err, db.ErrRefreshTokenReused):
-		db.Audit("token.reuse_detected", rot.Token.AccountID, app.ID, httpx.ClientIP(r),
+		db.Audit(r.Context(), "token.reuse_detected", rot.Token.AccountID, app.ID, httpx.ClientIP(r),
 			map[string]any{"session": rot.Token.SessionID})
 		slog.WarnContext(r.Context(), "a replaced refresh token was used again; its sign-in's tokens were revoked", "app", app.Name)
 		refuse(w, r, app.Name, grant, "refresh_token_reused", http.StatusBadRequest, "invalid_grant", "Invalid or revoked refresh token")
@@ -241,8 +242,8 @@ var accessRefusals = map[string]string{
 // answer and every /userinfo call passes through here, which is why logout, disabling, group changes and
 // changes to the app or consent reach an app within one token lifetime. reason is "" when access holds, else
 // one of accessRefusals; err is Guardian's own failure.
-func liveAccess(app db.App, accountID, sessionID string, requested []string) (g db.Grant, scopes []string, reason string, err error) {
-	g, err = db.GetGrant(sessionID, app.ID, settings.Get().SessionIdleTimeout)
+func liveAccess(ctx context.Context, app db.App, accountID, sessionID string, requested []string) (g db.Grant, scopes []string, reason string, err error) {
+	g, err = db.GetGrant(ctx, sessionID, app.ID, settings.Get().SessionIdleTimeout)
 	switch {
 	case errors.Is(err, sql.ErrNoRows) || (err == nil && g.Session.AccountID != accountID):
 		return g, nil, "session_ended", nil
@@ -284,7 +285,7 @@ var refreshKeys = db.RefreshKeys{Seal: auth.Encrypt, Open: auth.Decrypt}
 func issueTokens(w http.ResponseWriter, r *http.Request, grant string, app db.App, accountID, sessionID string, scopes []string,
 	nonce string, newRefreshFamily string, refreshToken string) bool {
 
-	g, scopes, reason, err := liveAccess(app, accountID, sessionID, scopes)
+	g, scopes, reason, err := liveAccess(r.Context(), app, accountID, sessionID, scopes)
 	if err != nil {
 		tokenFailed(w, r, app.Name, grant, err)
 		return false
@@ -321,7 +322,7 @@ func issueTokens(w http.ResponseWriter, r *http.Request, grant string, app db.Ap
 		accessClaims["groups"] = groups
 		idClaims["groups"] = groups
 	}
-	for k, v := range BuildClaims(acct, db.ScopeClaims(scopes)) {
+	for k, v := range BuildClaims(acct, db.ScopeClaims(r.Context(), scopes)) {
 		if _, exists := idClaims[k]; !exists {
 			idClaims[k] = v
 		}
@@ -346,9 +347,9 @@ func issueTokens(w http.ResponseWriter, r *http.Request, grant string, app db.Ap
 		var refresh string
 		var err error
 		if app.RefreshMode == "rotating" {
-			refresh, err = db.NewRotatingRefresh(newRefreshFamily, app.ID, acct.ID, sess.ID, scopes, refreshKeys)
+			refresh, err = db.NewRotatingRefresh(r.Context(), newRefreshFamily, app.ID, acct.ID, sess.ID, scopes, refreshKeys)
 		} else if refresh, err = auth.RandomToken(32); err == nil {
-			err = db.SaveRefreshToken(auth.HashToken(refresh), newRefreshFamily, app.ID, acct.ID, sess.ID, scopes)
+			err = db.SaveRefreshToken(r.Context(), auth.HashToken(refresh), newRefreshFamily, app.ID, acct.ID, sess.ID, scopes)
 		}
 		if err != nil {
 			tokenFailed(w, r, app.Name, grant, err)
@@ -361,7 +362,7 @@ func issueTokens(w http.ResponseWriter, r *http.Request, grant string, app db.Ap
 	if grant == "authorization_code" {
 		// So back-channel logout knows to notify this app. Once per sign-in: refreshes of the same sign-in
 		// find it there already.
-		db.TrackSessionApp(sess.ID, app.ID)
+		db.TrackSessionApp(r.Context(), sess.ID, app.ID)
 	}
 
 	tokensIssued.WithLabelValues(app.Name, grantLabel(grant)).Inc()
@@ -436,13 +437,13 @@ func revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, r, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
-	revoked, err := db.RevokeRefreshToken(token, auth.HashToken(token), app.ID, refreshKeys)
+	revoked, err := db.RevokeRefreshToken(r.Context(), token, auth.HashToken(token), app.ID, refreshKeys)
 	if err != nil {
 		oauthFailed(w, r, err)
 		return
 	}
 	if revoked {
-		db.Audit("token.revoked", "", app.ID, httpx.ClientIP(r), nil)
+		db.Audit(r.Context(), "token.revoked", "", app.ID, httpx.ClientIP(r), nil)
 	}
 	w.WriteHeader(http.StatusOK)
 }

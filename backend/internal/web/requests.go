@@ -10,10 +10,10 @@ import (
 	db "guardian/internal/store"
 )
 
-// "Ask to join" on the no-access page (S7). Requests themselves (A33) are in package account.
+// "Ask for access" on the no-access page (S7). Requests themselves (A33) are in package account.
 
-// requestAccessSubmit is "Ask to join" on the no-access page (S7): it asks for one of the app's requestable
-// groups and shows the page again with what happened.
+// requestAccessSubmit is "Ask for access" on the no-access page (S7): it asks for access to the app and
+// shows the page again with what happened.
 func requestAccessSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
 	sess, ok := httpx.SessionFromRequest(r)
@@ -22,7 +22,7 @@ func requestAccessSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	returnTo := httpx.SafeReturnTo(r.PostFormValue("return_to"))
-	_, err := account.AskToJoin(r, sess.AccountID, r.PostFormValue("group"), r.PostFormValue("message"))
+	_, err := account.AskForAccess(r, sess.AccountID, r.PostFormValue("app"), r.PostFormValue("message"))
 	outcome := "sent"
 	switch {
 	case errors.Is(err, db.ErrAlreadyRequested):
@@ -32,18 +32,18 @@ func requestAccessSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, db.ErrNotRequestable):
 		outcome = "closed"
 	case err != nil:
-		Fail(w, r, fault.Internal.From(err).With("failed to record a group request"))
+		Fail(w, r, fault.Internal.From(err).With("failed to record a request for access"))
 		return
 	}
 	if returnTo == "" {
-		http.Redirect(w, r, "/account/groups", http.StatusSeeOther)
+		http.Redirect(w, r, "/account/apps", http.StatusSeeOther)
 		return
 	}
 	// Back to the app's sign-in, which shows the no-access page again with what happened.
 	http.Redirect(w, r, returnTo+"&requested="+outcome, http.StatusSeeOther)
 }
 
-// RequestNotice is what the no-access page says after "Ask to join" (requested=...), or "".
+// RequestNotice is what the no-access page says after "Ask for access" (requested=...), or "".
 func RequestNotice(outcome string) string {
 	switch outcome {
 	case "sent":

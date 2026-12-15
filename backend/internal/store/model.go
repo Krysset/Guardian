@@ -43,6 +43,7 @@ type App struct {
 	RequireMFA             bool     `json:"require_mfa"`              // signing in to the app needs two-factor
 	RequirePKCE            bool     `json:"require_pkce"`             // sign-ins must use PKCE (always for apps without a secret)
 	MemberDetails          bool     `json:"member_details"`           // the machine API gives every listed member's full claims
+	Requestable            bool     `json:"requestable"`              // people who may not sign in may ask for access
 	SigningAlg             string   `json:"signing_alg"`              // RS256 or ES256: the algorithm of the app's tokens
 	OwnerGroupID           string   `json:"owner_group_id,omitempty"` // its members are the app's admins
 	GroupIDs               []string `json:"group_ids"`                // groups linked to the app

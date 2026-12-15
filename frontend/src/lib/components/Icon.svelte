@@ -18,7 +18,8 @@
 		check: '<path d="M5 12l5 5 9-10"/>',
 		shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/>',
 		plus: '<path d="M12 5v14M5 12h14"/>',
-		key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/>'
+		key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/>',
+		inbox: '<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1 3h6l1-3h5"/>'
 	} as const;
 	export type IconName = keyof typeof paths;
 </script>

@@ -58,7 +58,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		show(http.StatusForbidden)
 		return
 	}
-	acct, err := db.GetAccount(accountID)
+	acct, err := db.GetAccount(r.Context(), accountID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -69,7 +69,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Checking against the temporary password and hashing the new one use the hasher sign-in shares.
 	if auth.Busy() {
-		httpx.CountRefused("busy")
+		httpx.CountRefused(r.Context(), "busy")
 		page.Error = fault.Busy.Message
 		show(http.StatusServiceUnavailable)
 		return
@@ -79,7 +79,7 @@ func passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		page.FieldErrors["password"] = msg
 	} else if password != password2 {
 		page.FieldErrors["password2"] = fault.PasswordsDiffer.Message
-	} else if hash, err := db.GetPasswordHash(acct.ID); err == nil && hash != "" && auth.VerifyPassword(password, hash) {
+	} else if hash, err := db.GetPasswordHash(r.Context(), acct.ID); err == nil && hash != "" && auth.VerifyPassword(password, hash) {
 		page.FieldErrors["password"] = fault.TemporaryReused.Message
 	}
 	if len(page.FieldErrors) > 0 {

@@ -90,16 +90,16 @@ func CreateAccount(r *http.Request, username, password string, pending bool) (db
 	if PasswordProblem(password, username) != "" {
 		return db.Account{}, errPasswordRule
 	}
-	n, err := db.RateLimitHit("register:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), signupWindow)
+	n, err := db.RateLimitHit(r.Context(), "register:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), signupWindow)
 	if err != nil {
 		return db.Account{}, err
 	}
 	if n > signupLimit {
-		httpx.CountRefused("register")
+		httpx.CountRefused(r.Context(), "register")
 		return db.Account{}, ErrTooManySignups
 	}
 	if auth.Busy() {
-		httpx.CountRefused("busy")
+		httpx.CountRefused(r.Context(), "busy")
 		return db.Account{}, ErrBusy
 	}
 	hash, err := auth.HashPassword(password)
@@ -110,14 +110,14 @@ func CreateAccount(r *http.Request, username, password string, pending bool) (db
 	if pending {
 		create = db.CreatePendingAccount
 	}
-	acct, err := create(username, hash)
+	acct, err := create(r.Context(), username, hash)
 	if db.IsUniqueViolation(err) {
 		return db.Account{}, ErrUsernameTaken
 	}
 	if err != nil {
 		return db.Account{}, err
 	}
-	db.Audit("account.signed_up", acct.ID, "", httpx.ClientIP(r), nil)
+	db.Audit(r.Context(), "account.signed_up", acct.ID, "", httpx.ClientIP(r), nil)
 	if pending {
 		signups.WithLabelValues("awaiting_email").Inc()
 	} else {

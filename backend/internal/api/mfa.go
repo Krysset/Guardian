@@ -37,7 +37,7 @@ import (
 func factorGuard(w http.ResponseWriter, r *http.Request) bool {
 	// Two-factor first, so the person is not asked to confirm it's them and then sent away to step up.
 	if !httpx.PassedMFA(r) {
-		has, err := db.HasSecondFactor(httpx.AccountID(r))
+		has, err := db.HasSecondFactor(r.Context(), httpx.AccountID(r))
 		if err != nil {
 			accountFail(w, r, err)
 			return false
@@ -76,7 +76,7 @@ func startTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	if !factorGuard(w, r) {
 		return
 	}
-	acct, err := db.GetAccount(httpx.AccountID(r))
+	acct, err := db.GetAccount(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -114,7 +114,7 @@ func finishSetup(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) || !factorGuard(w, r) {
 		return
 	}
-	acct, err := db.GetAccount(httpx.AccountID(r))
+	acct, err := db.GetAccount(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -128,7 +128,7 @@ func finishSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The session has just shown it holds the app or the key.
-	if err := db.StepUpSession(httpx.SessionID(r), amr); err != nil {
+	if err := db.StepUpSession(r.Context(), httpx.SessionID(r), amr); err != nil {
 		accountFail(w, r, err)
 		return
 	}
@@ -139,7 +139,7 @@ func startKeySetup(w http.ResponseWriter, r *http.Request) {
 	if !factorGuard(w, r) {
 		return
 	}
-	opts, token, err := passkey.BeginRegistration(httpx.AccountID(r))
+	opts, token, err := passkey.BeginRegistration(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		mfaFail(w, r, err)
 		return
@@ -161,12 +161,12 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Invalid.With("name must be at most 64 characters"))
 		return
 	}
-	acct, err := db.GetAccount(httpx.AccountID(r))
+	acct, err := db.GetAccount(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	k, err := passkey.FinishRegistration(acct.ID, req.SetupToken, req.Credential)
+	k, err := passkey.FinishRegistration(r.Context(), acct.ID, req.SetupToken, req.Credential)
 	if err != nil {
 		mfaFail(w, r, err)
 		return
@@ -183,7 +183,7 @@ func finishKeySetup(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"recovery_codes": codes, "setup_token": token})
 		return
 	}
-	if err := db.StepUpSession(httpx.SessionID(r), "hwk"); err != nil {
+	if err := db.StepUpSession(r.Context(), httpx.SessionID(r), "hwk"); err != nil {
 		accountFail(w, r, err)
 		return
 	}
@@ -203,12 +203,12 @@ func renameKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := httpx.AccountID(r)
-	k, err := db.RenameSecurityKey(id, chi.URLParam(r, "key"), name)
+	k, err := db.RenameSecurityKey(r.Context(), id, chi.URLParam(r, "key"), name)
 	if err != nil {
 		mfaFail(w, r, err)
 		return
 	}
-	db.Audit("mfa.key_renamed", id, "", httpx.ClientIP(r), map[string]any{"key_name": name})
+	db.Audit(r.Context(), "mfa.key_renamed", id, "", httpx.ClientIP(r), map[string]any{"key_name": name})
 	httpx.JSON(w, http.StatusOK, k)
 }
 
@@ -222,12 +222,12 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 		return
 	}
 	id := httpx.AccountID(r)
-	reason, err := db.MFARequirement(id)
+	reason, err := db.MFARequirement(r.Context(), id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	name, _, err := db.RemoveFactor(id, factor, reason != "")
+	name, _, err := db.RemoveFactor(r.Context(), id, factor, reason != "")
 	if errors.Is(err, db.ErrLastPasskey) {
 		httpx.Fail(w, r, fault.LastPasskey)
 		return
@@ -243,8 +243,8 @@ func removeFactor(w http.ResponseWriter, r *http.Request, factor string) {
 	if factor != "totp" {
 		method, event, detail = account.KeyMethod(name), "mfa.key_removed", map[string]any{"key_name": name}
 	}
-	db.Audit(event, id, "", httpx.ClientIP(r), detail)
-	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
+	db.Audit(r.Context(), event, id, "", httpx.ClientIP(r), detail)
+	if acct, err := db.GetAccount(r.Context(), id); err == nil && acct.Email != "" {
 		mail.Enqueue(r.Context(), mail.TwoFactorChanged(acct.Email, false, method, time.Now(), acct.Zoneinfo))
 	}
 	httpx.NoContent(w)
@@ -256,7 +256,7 @@ func renewRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := httpx.AccountID(r)
-	if has, err := db.HasSecondFactor(id); err != nil {
+	if has, err := db.HasSecondFactor(r.Context(), id); err != nil {
 		accountFail(w, r, err)
 		return
 	} else if !has {
@@ -282,7 +282,7 @@ func finishRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	if hashingBusy(w, r) {
 		return
 	}
-	if err := account.FinishRecoveryCodes(httpx.AccountID(r), req.SetupToken, req.RecoveryCode, httpx.ClientIP(r)); err != nil {
+	if err := account.FinishRecoveryCodes(r.Context(), httpx.AccountID(r), req.SetupToken, req.RecoveryCode, httpx.ClientIP(r)); err != nil {
 		mfaFail(w, r, err)
 		return
 	}
@@ -306,7 +306,7 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 	if !httpx.RequireReauth(w, r) {
 		return
 	}
-	acct, err := db.GetAccount(chi.URLParam(r, "account"))
+	acct, err := db.GetAccount(r.Context(), chi.URLParam(r, "account"))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -315,7 +315,7 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Passwordless)
 		return
 	}
-	n, err := db.RemoveMFA(acct.ID, db.Event("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
+	n, err := db.RemoveMFA(r.Context(), acct.ID, db.Event("mfa.reset", httpx.AccountID(r), "", httpx.ClientIP(r),
 		map[string]any{"account": acct.ID, "reasons": reasons, "sessions_ended": true}))
 	if err != nil {
 		accountFail(w, r, err)
@@ -325,7 +325,7 @@ func resetAccountMFA(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.NoFactors)
 		return
 	}
-	notices, err := db.RevokeOtherSessions(acct.ID, "")
+	notices, err := db.RevokeOtherSessions(r.Context(), acct.ID, "")
 	if err != nil {
 		accountFail(w, r, err)
 		return

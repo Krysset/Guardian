@@ -36,8 +36,8 @@ func scanDeleted(s scanner) (DeletedAccount, error) {
 }
 
 // ListDeletedAccounts returns the accounts waiting to be erased, the soonest first.
-func ListDeletedAccounts() ([]DeletedAccount, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT ` + deletedColumns + ` FROM account
+func ListDeletedAccounts(ctx context.Context) ([]DeletedAccount, error) {
+	rows, err := pool(ctx).Query(`SELECT ` + deletedColumns + ` FROM account
 		WHERE deleted_at IS NOT NULL ORDER BY erase_after, id`)
 	if err != nil {
 		return nil, err
@@ -55,22 +55,22 @@ func ListDeletedAccounts() ([]DeletedAccount, error) {
 }
 
 // GetDeletedAccount returns an account in its grace period, or sql.ErrNoRows.
-func GetDeletedAccount(id string) (DeletedAccount, error) {
+func GetDeletedAccount(ctx context.Context, id string) (DeletedAccount, error) {
 	if !IsUUID(id) {
 		return DeletedAccount{}, sql.ErrNoRows
 	}
-	return scanDeleted(GetDatabaseConnection().QueryRow(
+	return scanDeleted(pool(ctx).QueryRow(
 		`SELECT `+deletedColumns+` FROM account WHERE id = $1 AND deleted_at IS NOT NULL`, id))
 }
 
 // RestoreAccount brings a deleted account back during its grace period: it is active again and gets back
 // the group memberships it had, except in groups deleted since and memberships that have expired since.
 // Its sessions stay ended. It returns the groups it is a member of again.
-func RestoreAccount(id string, events ...AuditEvent) (int, error) {
+func RestoreAccount(ctx context.Context, id string, events ...AuditEvent) (int, error) {
 	if !IsUUID(id) {
 		return 0, sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -115,11 +115,11 @@ type execQuerier interface {
 }
 
 // EraseAccount erases a deleted account now. It refuses an account that is not deleted (ErrNotDeleted).
-func EraseAccount(id string, events ...AuditEvent) error {
+func EraseAccount(ctx context.Context, id string, events ...AuditEvent) error {
 	if !IsUUID(id) {
 		return sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -172,8 +172,8 @@ func EraseAccountTx(tx execQuerier, id string) error {
 }
 
 // EraseDueAccounts erases the accounts whose grace period has ended and returns their ids.
-func EraseDueAccounts() ([]string, error) {
-	rows, err := GetDatabaseConnection().Query(
+func EraseDueAccounts(ctx context.Context) ([]string, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT id FROM account WHERE deleted_at IS NOT NULL AND erase_after <= now() ORDER BY erase_after LIMIT 500`)
 	if err != nil {
 		return nil, err
@@ -190,7 +190,7 @@ func EraseDueAccounts() ([]string, error) {
 	rows.Close()
 	var erased []string
 	for _, id := range ids {
-		if err := EraseAccount(id, Event("account.erased", "", "", "", map[string]any{"by": "schedule"})); err != nil {
+		if err := EraseAccount(ctx, id, Event("account.erased", "", "", "", map[string]any{"by": "schedule"})); err != nil {
 			return erased, err
 		}
 		erased = append(erased, id)
@@ -224,12 +224,12 @@ func ListDeletions(ctx context.Context, db *sql.DB) ([]Deletion, error) {
 
 // ExportAccountData is "download my data": everything Guardian holds about the account, except secrets
 // (password hash, two-factor secrets, token hashes) and other people's addresses.
-func ExportAccountData(id string) (map[string]any, error) {
-	acct, err := GetAccount(id)
+func ExportAccountData(ctx context.Context, id string) (map[string]any, error) {
+	acct, err := GetAccount(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	mfa, err := GetMFAStatus(id)
+	mfa, err := GetMFAStatus(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +237,9 @@ func ExportAccountData(id string) (map[string]any, error) {
 	queries := []struct{ key, q string }{
 		{"groups", `SELECT g.key, g.display_name, m.added_at, m.expires_at FROM group_member m
 			JOIN user_group g ON g.id = m.group_id WHERE m.account_id = $1 ORDER BY g.key`},
-		{"group_requests", `SELECT g.display_name AS group, q.message, q.created_at, q.decision, q.decided_at FROM group_request q
-			JOIN user_group g ON g.id = q.group_id WHERE q.account_id = $1 ORDER BY q.created_at DESC`},
+		{"access_requests", `SELECT p.pretty_name AS app, q.message, q.created_at, q.decision, q.decided_at,
+			g.display_name AS added_to FROM access_request q JOIN app p ON p.id = q.app_id
+			LEFT JOIN user_group g ON g.id = q.group_id WHERE q.account_id = $1 ORDER BY q.created_at DESC`},
 		{"notification_settings", `SELECT kind, delivery FROM notification_setting WHERE account_id = $1 ORDER BY kind`},
 		{"notifications_waiting", `SELECT kind, title, created_at FROM notification_pending WHERE account_id = $1 ORDER BY created_at`},
 		{"consents", `SELECT a.pretty_name AS app, c.scopes, c.granted_at FROM account_consent c
@@ -256,7 +257,7 @@ func ExportAccountData(id string) (map[string]any, error) {
 	}
 	for _, q := range queries {
 		var raw []byte
-		if err := GetDatabaseConnection().QueryRow(
+		if err := pool(ctx).QueryRow(
 			`SELECT COALESCE(json_agg(row_to_json(x)), '[]') FROM (`+q.q+`) x`, id).Scan(&raw); err != nil {
 			return nil, err
 		}

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -27,7 +28,7 @@ import (
 type Keys struct {
 	mu   sync.RWMutex
 	set  keySet
-	load func() (keySet, error)
+	load func(context.Context) (keySet, error)
 }
 
 type signer struct {
@@ -46,17 +47,17 @@ var Algorithms = db.SigningAlgs
 
 // LoadKeys makes sure every algorithm has an active signing key (creating them on first run) and loads the
 // keys.
-func LoadKeys() (*Keys, error) {
-	if err := db.EnsureSigningKeys(NewSigningKey); err != nil {
+func LoadKeys(ctx context.Context) (*Keys, error) {
+	if err := db.EnsureSigningKeys(ctx, NewSigningKey); err != nil {
 		return nil, fmt.Errorf("ensuring signing keys: %w", err)
 	}
 	k := &Keys{load: loadKeySet}
-	return k, k.Reload()
+	return k, k.Reload(ctx)
 }
 
 // Reload reads the keys from the database again. On failure the keys stay as they were.
-func (k *Keys) Reload() error {
-	set, err := k.load()
+func (k *Keys) Reload(ctx context.Context) error {
+	set, err := k.load(ctx)
 	if err != nil {
 		return err
 	}
@@ -75,8 +76,8 @@ func (k *Keys) current() keySet {
 // ActiveKID is the id of the key that signs with alg ("" if there is none).
 func (k *Keys) ActiveKID(alg string) string { return k.current().active[alg].kid }
 
-func loadKeySet() (keySet, error) {
-	actives, err := db.GetActiveSigningKeys()
+func loadKeySet(ctx context.Context) (keySet, error) {
+	actives, err := db.GetActiveSigningKeys(ctx)
 	if err != nil {
 		return keySet{}, err
 	}
@@ -100,7 +101,7 @@ func loadKeySet() (keySet, error) {
 		return keySet{}, errors.New("there is no active RS256 signing key")
 	}
 
-	published, err := db.GetPublishedSigningKeys()
+	published, err := db.GetPublishedSigningKeys(ctx)
 	if err != nil {
 		return keySet{}, err
 	}

@@ -304,40 +304,41 @@ func twoFactorReset(to, reason string, when time.Time, zone string) Message {
 	}.message(to)
 }
 
-// GroupRequested is E7, sent to the people who decide when someone asks to join a group. The display name
-// and the message are written by the person asking, so the subject and first line name them only by
+// AccessRequested is E7, sent to the people who decide when someone asks for access to an app. The display
+// name and the message are written by the person asking, so the subject and first line name them only by
 // username (letters, digits and . _ -), and the display name and message appear quoted, as theirs, without
 // control or direction-changing characters: Guardian's sender must not lend them its voice.
-func GroupRequested(to, username, displayName, group, message, link, settings string, when time.Time, zone string) Message {
+func AccessRequested(to, username, displayName, app, message, link, settings string, when time.Time, zone string) Message {
 	facts := []fact{{"Who", username}}
 	if displayName = PlainText(displayName); displayName != "" {
 		facts = append(facts, fact{"Their display name", "“" + displayName + "”"})
 	}
-	facts = append(facts, fact{"Group", group}, fact{"When", When(when, zone)})
+	facts = append(facts, fact{"App", app}, fact{"When", When(when, zone)})
 	if message = PlainText(message); message != "" {
 		facts = append(facts, fact{"Their message (their words, not ours)", "“" + message + "”"})
 	}
 	return email{
-		Subject: username + " asks to join " + group,
-		Lines:   []string{username + " asks to join the group " + group + " in " + SiteName() + ". You can approve or deny the request."},
-		Button:  &button{"Open the request", link},
-		Facts:   facts,
-		Footer:  "You get this because you decide who may join " + group + ". Choose how you get these under Notifications in your account: " + settings,
+		Subject: username + " asks for access to " + app,
+		Lines: []string{username + " asks for access to " + app + " in " + SiteName() + ". To approve, choose the group " +
+			"to add them to; or deny the request. The first decision counts."},
+		Button: &button{"Open the request", link},
+		Facts:  facts,
+		Footer: "You get this because you own a group linked to " + app + ", or decide its requests as an administrator. Choose how you get these under Notifications in your account: " + settings,
 	}.message(to)
 }
 
-// GroupRequestDecided is E8, sent to the person who asked to join a group when the request is decided.
-func GroupRequestDecided(to, group string, approved bool, link string, when time.Time, zone string) Message {
-	subject, line := "You were added to "+group, "Your request to join "+group+" was approved. Apps that use the group see it at your next sign-in to them."
+// AccessRequestDecided is E8, sent to the person who asked for access to an app when the request is decided.
+func AccessRequestDecided(to, app string, approved bool, link string, when time.Time, zone string) Message {
+	subject, line := "You can now use "+app, "Your request for access to "+app+" was approved. You can sign in to it now."
 	if !approved {
-		subject, line = "Your request to join "+group+" was denied", "Your request to join "+group+" was denied. Ask the group's owners if you think this is a mistake."
+		subject, line = "Your request for access to "+app+" was denied", "Your request for access to "+app+" was denied. Ask an administrator if you think this is a mistake."
 	}
 	return email{
 		Subject: subject,
 		Lines:   []string{line},
-		Button:  &button{"See your groups", link},
+		Button:  &button{"See your requests", link},
 		Facts:   []fact{{"When", When(when, zone)}},
-		Footer:  "You get this because you asked to join " + group + ".",
+		Footer:  "You get this because you asked for access to " + app + ".",
 	}.message(to)
 }
 

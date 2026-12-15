@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -25,12 +26,12 @@ func idleSeconds(idle time.Duration) float64 {
 // maxLifetime from now at the latest, whatever the activity.
 // amr says how the user signed in (RFC 8176): "pwd", and "otp" or "hwk" after two-factor; a passkey is
 // {"hwk", "user"}. Without it, {"pwd"}.
-func CreateSession(accountID, sessionHash, ip, userAgent string, maxLifetime time.Duration, amr ...string) (Session, error) {
+func CreateSession(ctx context.Context, accountID, sessionHash, ip, userAgent string, maxLifetime time.Duration, amr ...string) (Session, error) {
 	s := Session{AccountID: accountID}
 	if len(amr) == 0 {
 		amr = []string{"pwd"}
 	}
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`INSERT INTO session (session_hash, account_id, ip_address, user_agent, expires_at, amr)
 		 VALUES ($1, $2, NULLIF($3, '')::inet, NULLIF($4, ''), $5, $6)
 		 RETURNING id, auth_time, confirmed_at, amr, expires_at, last_seen_at`,
@@ -51,21 +52,21 @@ const liveSession = `SELECT s.id, s.account_id, s.auth_time, s.confirmed_at, s.a
 	  AND s.last_seen_at > now() - make_interval(secs => $2)
 	  AND a.status = 'active' AND a.deleted_at IS NULL`
 
-func loadLiveSession(column, value string, idleTimeout time.Duration) (Session, error) {
+func loadLiveSession(ctx context.Context, column, value string, idleTimeout time.Duration) (Session, error) {
 	var s Session
-	err := GetDatabaseConnection().QueryRow(fmt.Sprintf(liveSession, column), value, idleSeconds(idleTimeout), AdminGroupKey).
+	err := pool(ctx).QueryRow(fmt.Sprintf(liveSession, column), value, idleSeconds(idleTimeout), AdminGroupKey).
 		Scan(&s.ID, &s.AccountID, &s.AuthTime, &s.ConfirmedAt, scanArray(&s.AMR), &s.ExpiresAt, &s.LastSeenAt, &s.MustChangePassword, &s.Username, &s.IsAdmin)
 	if err != nil {
 		return Session{}, err
 	}
-	touch(s, idleTimeout)
+	touch(ctx, s, idleTimeout)
 	return s, nil
 }
 
 // touch keeps a session that is used from going idle. The write is skipped when the last one was recent.
-func touch(s Session, idle time.Duration) {
+func touch(ctx context.Context, s Session, idle time.Duration) {
 	if time.Since(s.LastSeenAt) > touchEvery(idle) {
-		GetDatabaseConnection().Exec(`UPDATE session SET last_seen_at = now() WHERE id = $1`, s.ID)
+		pool(ctx).Exec(`UPDATE session SET last_seen_at = now() WHERE id = $1`, s.ID)
 	}
 }
 
@@ -79,13 +80,13 @@ type Grant struct {
 
 // GetGrant reads the live session (see liveSession), its account, the account's groups linked to the app and
 // its consent to the app, in one round trip. sql.ErrNoRows: the session is not live.
-func GetGrant(sessionID, appID string, idleTimeout time.Duration) (Grant, error) {
+func GetGrant(ctx context.Context, sessionID, appID string, idleTimeout time.Duration) (Grant, error) {
 	if !IsUUID(sessionID) || !IsUUID(appID) {
 		return Grant{}, sql.ErrNoRows
 	}
 	var g Grant
 	s := &g.Session
-	acct, err := scanAccount(GetDatabaseConnection().QueryRow(
+	acct, err := scanAccount(pool(ctx).QueryRow(
 		`SELECT a.*, s.id, s.account_id, s.auth_time, s.confirmed_at, s.amr, s.expires_at, s.last_seen_at,
 		        ARRAY(SELECT gr.key FROM group_member m
 		              JOIN user_group gr ON gr.id = m.group_id
@@ -106,30 +107,30 @@ func GetGrant(sessionID, appID string, idleTimeout time.Duration) (Grant, error)
 	if g.Groups == nil {
 		g.Groups = []string{}
 	}
-	touch(*s, idleTimeout)
+	touch(ctx, *s, idleTimeout)
 	return g, nil
 }
 
 // GetSessionByHash returns the session for a cookie value's hash, only if it is live (see liveSession).
-func GetSessionByHash(sessionHash string, idleTimeout time.Duration) (Session, error) {
-	return loadLiveSession("s.session_hash", sessionHash, idleTimeout)
+func GetSessionByHash(ctx context.Context, sessionHash string, idleTimeout time.Duration) (Session, error) {
+	return loadLiveSession(ctx, "s.session_hash", sessionHash, idleTimeout)
 }
 
 // GetLiveSession returns the session with this id, only if it is live (see liveSession). Token refreshes
 // and userinfo use it, so an app that keeps refreshing keeps the session from going idle.
-func GetLiveSession(sessionID string, idleTimeout time.Duration) (Session, error) {
+func GetLiveSession(ctx context.Context, sessionID string, idleTimeout time.Duration) (Session, error) {
 	if !IsUUID(sessionID) {
 		return Session{}, sql.ErrNoRows
 	}
-	return loadLiveSession("s.id", sessionID, idleTimeout) // by uuid, so the primary key is used
+	return loadLiveSession(ctx, "s.id", sessionID, idleTimeout) // by uuid, so the primary key is used
 }
 
 // RevokeSession ends a session and every refresh token issued under it, and returns the apps that
 // need a back-channel logout notification. Access tokens already issued under the session cannot be
 // refreshed any more and are refused by userinfo; they expire within the app's token lifetime.
 // Returns no targets if already revoked.
-func RevokeSession(sessionID string) ([]LogoutNotice, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func RevokeSession(ctx context.Context, sessionID string) ([]LogoutNotice, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +173,8 @@ func RevokeSession(sessionID string) ([]LogoutNotice, error) {
 }
 
 // TrackSessionApp records that an app received tokens under this session.
-func TrackSessionApp(sessionID, appID string) {
-	_, err := GetDatabaseConnection().Exec(
+func TrackSessionApp(ctx context.Context, sessionID, appID string) {
+	_, err := pool(ctx).Exec(
 		`INSERT INTO session_app (session_id, app_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, sessionID, appID)
 	if err != nil {
 		slog.Error("failed to track a session app", "error", err)
@@ -181,9 +182,9 @@ func TrackSessionApp(sessionID, appID string) {
 }
 
 // GetConsent returns the scopes the account has granted to the app (empty if none/revoked).
-func GetConsent(accountID, appID string) ([]string, error) {
+func GetConsent(ctx context.Context, accountID, appID string) ([]string, error) {
 	var scopes []string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT scopes FROM account_consent WHERE account_id = $1 AND app_id = $2`,
 		accountID, appID).Scan(scanArray(&scopes))
 	if err == sql.ErrNoRows {
@@ -192,8 +193,8 @@ func GetConsent(accountID, appID string) ([]string, error) {
 	return scopes, err
 }
 
-func SaveConsent(accountID, appID string, scopes []string) error {
-	_, err := GetDatabaseConnection().Exec(
+func SaveConsent(ctx context.Context, accountID, appID string, scopes []string) error {
+	_, err := pool(ctx).Exec(
 		`INSERT INTO account_consent (account_id, app_id, scopes) VALUES ($1, $2, $3)
 		 ON CONFLICT (account_id, app_id)
 		 DO UPDATE SET scopes = EXCLUDED.scopes, granted_at = now()`,
@@ -206,9 +207,9 @@ func SaveConsent(accountID, appID string, scopes []string) error {
 // (AuditFailures), never returned: such auditing must not break a request. A change to who may sign in or
 // do what (A35) writes its entry in the change's own transaction instead (AuditEvent), so the two commit
 // together or not at all.
-func Audit(eventType, accountID, appID, ip string, meta map[string]any) {
+func Audit(ctx context.Context, eventType, accountID, appID, ip string, meta map[string]any) {
 	e := AuditEvent{Event: eventType, Actor: accountID, App: appID, IP: ip, Meta: meta}
-	if err := e.write(GetDatabaseConnection()); err != nil {
+	if err := e.write(pool(ctx)); err != nil {
 		auditFailures.Add(1)
 		slog.Error("failed to write the audit log", "event", eventType, "error", err)
 	}
@@ -217,17 +218,17 @@ func Audit(eventType, accountID, appID, ip string, meta map[string]any) {
 // Reauthenticate records that the session's user has just confirmed it's them in the management UI: it moves
 // the session's confirmed_at to now, which opens the window for protected changes. The OIDC auth_time stays:
 // that is a sign-in, and a code typed into the account area is not one.
-func Reauthenticate(sessionID string) (time.Time, error) {
+func Reauthenticate(ctx context.Context, sessionID string) (time.Time, error) {
 	var t time.Time
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`UPDATE session SET confirmed_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING confirmed_at`, sessionID).Scan(&t)
 	return t, err
 }
 
 // RenewSessionSignIn records a fresh sign-in on an existing session of the same account: its sign-in time,
 // the methods used now (which replace the old ones), and a new token, so the cookie changes with the sign-in.
-func RenewSessionSignIn(sessionID, tokenHash string, amr []string) error {
-	_, err := GetDatabaseConnection().Exec(
+func RenewSessionSignIn(ctx context.Context, sessionID, tokenHash string, amr []string) error {
+	_, err := pool(ctx).Exec(
 		`UPDATE session SET auth_time = now(), confirmed_at = now(), amr = $2, session_hash = $3
 		 WHERE id = $1 AND revoked_at IS NULL`,
 		sessionID, strArray(amr), tokenHash)

@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -68,11 +69,11 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "configuration:", err)
 			os.Exit(1)
 		}
-		if err := server.UseKeyring(cfg); err != nil {
+		if err := server.UseKeyring(context.Background(), cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "keyring:", err)
 			os.Exit(1)
 		}
-		k, err := auth.LoadKeys()
+		k, err := auth.LoadKeys(context.Background())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "load keys:", err)
 			os.Exit(1)
@@ -302,12 +303,13 @@ func (b *browser) mustLogin(username string) {
 // testutil.EnableTOTP, which it calls first if Guardian asks to set two-factor up.
 func (b *browser) mustLoginWith(username, password string) {
 	b.t.Helper()
+	ctx := b.t.Context()
 	resp := b.login(username, password, "")
 	wantStatus(b.t, resp, http.StatusSeeOther)
 	drain(resp)
 	switch resp.Header.Get("Location") {
 	case "/mfa/setup":
-		acct, _, err := db.GetAccountForLogin(username)
+		acct, _, err := db.GetAccountForLogin(ctx, username)
 		if err != nil {
 			b.t.Fatal(err)
 		}
@@ -321,7 +323,8 @@ func (b *browser) mustLoginWith(username, password string) {
 // passMFA answers the two-factor page with the account's current code.
 func (b *browser) passMFA(username string) *http.Response {
 	b.t.Helper()
-	acct, _, err := db.GetAccountForLogin(username)
+	ctx := b.t.Context()
+	acct, _, err := db.GetAccountForLogin(ctx, username)
 	if err != nil {
 		b.t.Fatal(err)
 	}

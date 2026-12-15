@@ -18,12 +18,13 @@ var (
 	// No session needed: open sign-up (rate limited per address).
 	openRoutes = map[string]bool{}
 	// Any signed-in user: their own account, groups (the handlers let a group's owners in, and only them),
-	// and apps and their audit entries (the handlers let an app's admins in, and only them).
+	// apps and their audit entries (the handlers let an app's admins in, and only them), and requests for
+	// access (each sees and decides only the requests for apps whose linked groups it owns).
 	userRoutes = map[string]bool{
 		"GET /groups": true, "GET /groups/{group}": true, "GET /groups/{group}/members": true,
 		"POST /groups/{group}/members": true, "PUT /groups/{group}/members/{account}": true,
 		"DELETE /groups/{group}/members/{account}": true,
-		"GET /groups/{group}/requests":             true, "POST /groups/{group}/requests/{request}": true,
+		"GET /access-requests":                     true, "POST /access-requests/{request}": true,
 		"GET /apps": true, "GET /apps/{app}": true, "PATCH /apps/{app}": true, "PUT /apps/{app}/access": true,
 		"POST /apps/{app}/secret": true, "PUT /apps/{app}/logo": true, "DELETE /apps/{app}/logo": true,
 		"GET /audit": true, "GET /scopes": true,

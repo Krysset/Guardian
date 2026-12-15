@@ -39,7 +39,7 @@ func hashingBusy(w http.ResponseWriter, r *http.Request) bool {
 
 // answerBusy answers 503 busy: the password hasher that sign-in shares is full.
 func answerBusy(w http.ResponseWriter, r *http.Request) {
-	httpx.CountRefused("busy")
+	httpx.CountRefused(r.Context(), "busy")
 	w.Header().Set("Retry-After", "5")
 	httpx.Fail(w, r, fault.Busy)
 }
@@ -110,7 +110,7 @@ func accountFail(w http.ResponseWriter, r *http.Request, err error) {
 
 // getMe returns the signed-in account, and whether it is an administrator (for the management UI).
 func getMe(w http.ResponseWriter, r *http.Request) {
-	me, err := db.MeSummary(httpx.AccountID(r))
+	me, err := db.MeSummary(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -153,13 +153,13 @@ func updateMe(w http.ResponseWriter, r *http.Request) {
 	if req.Username != nil && !httpx.RequireReauth(w, r) {
 		return
 	}
-	acct, _, err := db.UpdateAccount(httpx.AccountID(r), req.update())
+	acct, _, err := db.UpdateAccount(r.Context(), httpx.AccountID(r), req.update())
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
 	if req.Username != nil {
-		db.Audit("account.username_changed", acct.ID, "", httpx.ClientIP(r), map[string]any{"username": acct.Username})
+		db.Audit(r.Context(), "account.username_changed", acct.ID, "", httpx.ClientIP(r), map[string]any{"username": acct.Username})
 	}
 	httpx.JSON(w, http.StatusOK, acct)
 }
@@ -184,7 +184,7 @@ func changeMyEmail(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Invalid.With("email must be an address such as name@example.com"))
 		return
 	}
-	acct, err := db.GetAccount(httpx.AccountID(r))
+	acct, err := db.GetAccount(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -208,7 +208,7 @@ func changeMyEmail(w http.ResponseWriter, r *http.Request) {
 	if acct.Email != "" {
 		mail.Enqueue(r.Context(), mail.EmailChanging(acct.Email, req.Email, time.Now(), acct.Zoneinfo))
 	}
-	db.Audit("email.change_requested", acct.ID, "", httpx.ClientIP(r), nil)
+	db.Audit(r.Context(), "email.change_requested", acct.ID, "", httpx.ClientIP(r), nil)
 	httpx.JSON(w, http.StatusAccepted, map[string]string{"pending_email": req.Email})
 }
 
@@ -228,7 +228,7 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ip := httpx.AccountID(r), httpx.ClientIP(r)
 	// Every way of confirming counts against the same limit (account.CountReauthAttempt); success clears it.
-	if err := account.CountReauthAttempt(id); errors.Is(err, account.ErrTooManyAttempts) {
+	if err := account.CountReauthAttempt(r.Context(), id); errors.Is(err, account.ErrTooManyAttempts) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(account.ReauthAttemptWindow.Seconds())))
 		httpx.Fail(w, r, fault.TooManyPasswords)
 		return
@@ -248,7 +248,7 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 	}
 	var ok bool
 	if req.Key != nil {
-		_, err := account.VerifyKey(id, req.Key.Token, req.Key.Credential)
+		_, err := account.VerifyKey(r.Context(), id, req.Key.Token, req.Key.Credential)
 		switch {
 		case errors.Is(err, passkey.ErrExpired):
 			httpx.Fail(w, r, fault.TookTooLong)
@@ -260,7 +260,7 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 		ok = err == nil
 	} else if req.Code != "" {
 		var err error
-		if ok, _, _, err = account.VerifySecondFactor(id, req.Code, false); errors.Is(err, account.ErrTooManyAttempts) {
+		if ok, _, _, err = account.VerifySecondFactor(r.Context(), id, req.Code, false); errors.Is(err, account.ErrTooManyAttempts) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(account.ReauthAttemptWindow.Seconds())))
 			httpx.Fail(w, r, fault.TooManyCodes)
 			return
@@ -270,7 +270,7 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var err error
-		if ok, err = account.ReauthPasswordOK(id, req.Password); errors.Is(err, account.ErrBusy) {
+		if ok, err = account.ReauthPasswordOK(r.Context(), id, req.Password); errors.Is(err, account.ErrBusy) {
 			answerBusy(w, r)
 			return
 		} else if err != nil {
@@ -279,7 +279,7 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !ok {
-		db.Audit("reauth.failure", id, "", ip, nil)
+		db.Audit(r.Context(), "reauth.failure", id, "", ip, nil)
 		if req.Key != nil {
 			httpx.Fail(w, r, fault.KeyNotYours)
 		} else if req.Code != "" {
@@ -289,13 +289,13 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	account.ReauthSucceeded(id)
-	t, err := db.Reauthenticate(httpx.SessionID(r))
+	account.ReauthSucceeded(r.Context(), id)
+	t, err := db.Reauthenticate(r.Context(), httpx.SessionID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	db.Audit("reauth.success", id, "", ip, nil)
+	db.Audit(r.Context(), "reauth.success", id, "", ip, nil)
 	httpx.JSON(w, http.StatusOK, map[string]any{"reauthenticated_until": t.Add(httpx.ReauthWindow).UTC()})
 }
 
@@ -316,7 +316,7 @@ func changeMyPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := httpx.AccountID(r)
-	me, err := db.GetAccount(id)
+	me, err := db.GetAccount(r.Context(), id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -328,7 +328,7 @@ func changeMyPassword(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	notices, err := db.RevokeOtherSessions(id, httpx.SessionID(r))
+	notices, err := db.RevokeOtherSessions(r.Context(), id, httpx.SessionID(r))
 	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to end other sessions after a password change", "error", err)
 	}
@@ -356,12 +356,12 @@ func listAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := db.AccountFilter{Query: q.Get("q"), Status: status, After: q.Get("cursor"), Limit: limit + 1}
-	accounts, err := db.ListAccounts(filter)
+	accounts, err := db.ListAccounts(r.Context(), filter)
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	total, err := db.CountAccounts(filter)
+	total, err := db.CountAccounts(r.Context(), filter)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -404,7 +404,7 @@ func createAccount(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
-	acct, err := db.CreateAccountWithEmail(req.Username, hash, req.Email,
+	acct, err := db.CreateAccountWithEmail(r.Context(), req.Username, hash, req.Email,
 		db.Event("account.created", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"username": req.Username}))
 	if err != nil {
 		accountFail(w, r, err)
@@ -415,22 +415,22 @@ func createAccount(w http.ResponseWriter, r *http.Request) {
 
 // getAccount returns an account and the groups it is in.
 func getAccount(w http.ResponseWriter, r *http.Request) {
-	acct, err := db.GetAccount(chi.URLParam(r, "account"))
+	acct, err := db.GetAccount(r.Context(), chi.URLParam(r, "account"))
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	groups, err := db.AccountGroups(acct.ID)
+	groups, err := db.AccountGroups(r.Context(), acct.ID)
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	mfa, err := db.GetMFAStatus(acct.ID)
+	mfa, err := db.GetMFAStatus(r.Context(), acct.ID)
 	if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	admin, err := db.IsAdmin(acct.ID)
+	admin, err := db.IsAdmin(r.Context(), acct.ID)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -485,7 +485,7 @@ func updateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.Username != nil {
 		detail["username"] = *req.Username
 	}
-	acct, notices, err := db.UpdateAccount(id, u, db.Event("account.updated", httpx.AccountID(r), "", httpx.ClientIP(r), detail))
+	acct, notices, err := db.UpdateAccount(r.Context(), id, u, db.Event("account.updated", httpx.AccountID(r), "", httpx.ClientIP(r), detail))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -519,7 +519,7 @@ func setAccountPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "account")
-	notices, err := db.SetPasswordByAdmin(id, hash,
+	notices, err := db.SetPasswordByAdmin(r.Context(), id, hash,
 		db.Event("password.set_by_admin", httpx.AccountID(r), "", httpx.ClientIP(r), map[string]any{"target": id}))
 	if err != nil {
 		accountFail(w, r, err)
@@ -532,7 +532,7 @@ func setAccountPassword(w http.ResponseWriter, r *http.Request) {
 // startKeyReauth begins confirming it's you with a security key: the options for
 // navigator.credentials.get and the token to send back to POST /me/reauth as {key: {token, credential}}.
 func startKeyReauth(w http.ResponseWriter, r *http.Request) {
-	opts, token, err := passkey.BeginLogin(httpx.AccountID(r))
+	opts, token, err := passkey.BeginLogin(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		mfaFail(w, r, err)
 		return

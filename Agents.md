@@ -45,6 +45,8 @@ current: they are the hand-off between sessions.
   - **Owner's PC shell** (`device_bash`, a Linux VM with the repo at `$HOME/mnt/Guardian`): git, python3, tar,
     gcc, node 22. No Postgres or Docker. Since 2026-12-13 it reaches **github.com** (not proxy.golang.org, not
     golang.org vanity paths), and the Go 1.27 tarball in `.tools` runs there (unpack to `$HOME/gt`).
+    It also reaches registry.npmjs.org: for `npm run api` / `npm run check`, copy `frontend` and
+    `docs/openapi.yaml` to `$HOME/fe`, `npm ci` there (never in the repo), copy back only what changed.
   - **Docker runs only on the owner's PC.** The owner checks the image, compose and the Grafana flow.
 - **Go modules (since 2026-12-13):** fetched in the PC VM from their GitHub mirrors. Copy `backend` to
   `$HOME/bk`, append `replace` lines for the vanity paths (`golang.org/x/crypto => github.com/golang/crypto
@@ -102,10 +104,25 @@ current: they are the hand-off between sessions.
   layout sends app admins to `/admin/apps`. Proof of work (V9): `web/pow.go`, the `pow` template in
   `layout.html`, the solver at the end of `guardian.js`; e2e `postForm` answers puzzles like the script does
   (`pow=-` sends none) and `web.PoWMax` is 200 there.
-- **Groups (2026-11-21):** `hidden`, `requestable`, `join_by_default` on `user_group`; `group_request` table
-  (`store/requests.go`); `web/requests.go` (`AskToJoin`, `DecideRequest`, the no-access page's
-  `/request-access`); emails E7/E8 carry a `Footer` instead of the security-email line;
-  `withDefaultGroups` wraps every account INSERT. UI: `GroupRequests.svelte` on AD5 and AC6; AC5 asks.
+- **Groups (2026-11-21):** `hidden`, `join_by_default` on `user_group`; emails E7/E8 carry a `Footer` instead
+  of the security-email line; `withDefaultGroups` wraps every account INSERT.
+- **Access requests (A33, 2026-12-15; were group requests, owner's redesign):** people ask for an **app**,
+  never a group ("reduces risk of accidentally granting elevated privileges"); whoever decides picks the
+  group. `app.requestable` (only meaningful with `access_rule = 'groups'`; turning it off or the rule to
+  anyone withdraws open requests in `SetAppAccess`); table `access_request` (`group_id` set on approval).
+  Store `store/requests.go`: `requestableApp` condition (requestable, enabled, groups rule, not a member of
+  a linked group, not an owner of one), `decidesFor` (owner of a linked group only; owner: "Owner groups should only be the ones to approve/deny as they control"; app admins as such neither told nor see; admins see all),
+  `OfferedGroups(acct, app, admin)` (linked groups it owns; all for admins; `other_apps` per group),
+  `AccessDeciders` (each linked group's owner group, admins for unowned/admin-owned ones;
+  admins when nobody; `ByAdmin` picks kind `access_request_admin` vs `access_request`). `account/requests.go`:
+  `AskForAccess`, `DeciderFor` → `Decider{Admin, Groups}`, `DecideRequest`. API `GET/POST /me/access-requests`,
+  `DELETE /me/access-requests/{request}`, `GET /access-requests`, `POST /access-requests/{request}`
+  (`{approve, group_id, expires_at}`; non-deciders get 404 before any body check; approving into a rights
+  group → `rightsReauth`). `/me/home` has `requests_to_decide`. UI: AC10 `/account/requests` (decide, own
+  requests, ask), Home attention row, the switch in AD8 Access; the no-access page posts `app`. Only an admin
+  can meet a request with no groups to offer (app without linked groups): deny only. `GroupSummary.Managed` (owners other than the admins'
+  group) drives AD8's heads-up when the switch is on and no linked group is managed (owner: that case is fine,
+  just warn; requestable is off by default).
 - **ES256 per app** (2026-11-21): `app.signing_alg` (RS256 default); store functions for signing keys work per
   algorithm; `LogoutTarget` carries the alg. `keys rotate --alg`. Changing `00001_init.sql` changes the schema
   revision: the test database (and the owner's Compose volume) must be recreated.
@@ -125,8 +142,7 @@ current: they are the hand-off between sessions.
   `StartSummaries`/`SendDueSummaries(now)` (slot = latest chosen hour in the account's zone; only items older
   than the slot trigger it). Tables `notification_setting`, `notification_schedule` (backed up),
   `notification_pending` (not). API `GET/PUT /me/notifications`; page `/account/notifications` (AC9). E9 and E10
-  are new emails; E7 takes the settings link. Group requests for groups without owners, or owned by
-  guardian-admins, are kind `group_request_unowned`.
+  are new emails; E7 takes the settings link. Kinds for requests: `access_request` (owner panel: group owners) and `access_request_admin` (admins, for what nobody else decides).
 - **CI triggers:** backend/frontend/chart run on push to `main`, on pull requests, by hand and from release
   (`workflow_call`); a push to a branch with a PR runs once. Concurrency groups are named per workflow
   (`backend-…`), never `github.workflow` (that is "release" when called). Chart helpers: pod labels from
@@ -179,7 +195,7 @@ current: they are the hand-off between sessions.
   `passwordRefused`; `BootstrapAdmin` checks while `db.AdminPasswordUnset`. `mail.Capture.WaitCount`.
 - **Re-review before 1.0 (2026-12-01):** report in scratchpad `security-review-3.md` (not in the repo).
   Fixed: `resetSubmit` peeks the token, `reset:ip:` limit 20/h, `auth.Busy` before hashing;
-  `decideGroupRequest` approval and `updateGroup` requestable=true use `rightsReauth`; `voidResetLinks`
+  approving a request into a rights group uses `rightsReauth`; `voidResetLinks`
   (store/tokens.go) in UpdatePasswordHash, SetPasswordByAdmin, UpdateAccount(email), RemoveEmail, RemoveMFA,
   ConfirmEmail; login counter for unknown names `name:`+`auth.KeyedHash`; `ConsumeAuthCode(hash, appID)`;
   `ErrRequesterUnavailable` (409 requester_unavailable), DeleteAccount withdraws open requests; API router
@@ -196,7 +212,7 @@ current: they are the hand-off between sessions.
   /me/mfa change routes; web `startReplacingSession` for sign-in, sign-up and confirm; RemoveFactor (last)
   and RemoveAllTOTP void reset links; resetSubmit peeks the link first and checks the username; restore
   needs reauth; rightsReauth before the account lookup in add-member; listApps/listGroups need MFA when
-  non-empty for non-admins; `mail.GroupRequested(to, username, displayName, ...)`; KeyName uses PlainText.
+  non-empty for non-admins; `mail.AccessRequested(to, username, displayName, ...)`; KeyName uses PlainText.
   Tests: `e2e/accounts_test.go`.
   Batch C done: `activate` wipes the retiring key's private part (CHECK: NULL iff retiring/retired);
   EmergencyRotate retires retiring too; table `keyring_replica` (not backed up) + `db.ReportPrimaryKey` in
@@ -329,7 +345,7 @@ current: they are the hand-off between sessions.
   handler). `httpx.Trace` (first middleware: X-Trace-Id, keeps a valid incoming traceparent) and
   `httpx.Recover` (replaces chi's Recoverer; pages via `httpx.PanicPage`, set by web). Request handlers log
   with `slog.*Context(r.Context(), ...)`; helpers that queue mail take a ctx (`mail.Enqueue(ctx, m)`,
-  `logout.Send(ctx, notices)`, `web.SendConfirmation(ctx, ...)` and friends). OAuth errors carry trace_id;
+  `logout.Send(ctx, notices)`, `account.SendConfirmation(ctx, ...)` and friends). OAuth errors carry trace_id;
   server_error descriptions name it (`oauthFailed`, `tokenFailed`, `authorizeFailed`). Mail metrics:
   `guardian_mail_total{status=queued|sent|failed|dropped}` + `guardian_mail_in_queue` (was mail_sent_total /
   mail_queue_depth). UI: `ApiError(status, code, message, detail, traceId)`, `messageOf` adds the detail for
@@ -415,6 +431,28 @@ current: they are the hand-off between sessions.
   `continueas.html` (S8b) when signed in.
   - Backup PVC is a pre-install/pre-upgrade hook rendered only while lookup finds none (helm --wait waited
     forever on a WaitForFirstConsumer claim: the CI upgrade step timed out).
+- **Request contexts (2026-12-14, P16).** Every store function takes `ctx context.Context` first and reaches
+  Postgres only through `pool(ctx)` (Exec/Query/QueryRow/Begin) or a `*txn` from `pool(ctx).Begin()`
+  (`store/pool.go`). Reads (SQL without INSERT/UPDATE/DELETE/TRUNCATE/MERGE) run under ctx and stop when it
+  is cancelled; writes, locking reads and every transaction run under `context.WithoutCancel(ctx)`. Helpers
+  that take a `*txn` need no ctx (it carries one). `httpx.FinishChanges` (public router) detaches POST,
+  PUT, PATCH and DELETE requests from the client, so a change and its follow-up always finish; `account.Notify`
+  detaches too. Handlers pass `r.Context()`, jobs their own ctx, tests `t.Context()` (`browser` methods use
+  `b.t.Context()`), `main` and the metrics collectors `context.Background()`. **New store functions: ctx
+  first, `pool(ctx)`, never `GetDatabaseConnection()` (tests and testutil excepted).** Tests:
+  `store/cancel_db_test.go`, `TestFinishChangesKeepsChangesRunning`, `e2e/hangup_test.go`.
+- **Second review (2026-12-14).** Abandoned reads: `httpx.Abandoned(r)` (request ctx done); `LogProblem`,
+  `lookupSession` and similar log sites skip the error log for them (debug only), and `Metrics` records a
+  read's 5xx as `statusAbandoned` (499) (`TestAnAbandonedReadIsNotAServerError`). Clean-up:
+  `StartMaintenance(ctx)` (idle timeout read from `settings` each run), hourly, each step a named
+  `cleanupDelete` in its own transaction with `SET LOCAL statement_timeout` = `cleanupStatementLimit` (5m),
+  one `clean-up done` info line with `took` and `removed.<step>` (`store/cleanup_db_test.go`). Consent POST:
+  a `GetConsent` error stops the save (it would replace the earlier consent;
+  `TestE2EConsentIsNotReplacedWhenTheEarlierOneCannotBeRead`). `account.AskForAccess` reads
+  `AccessDeciders` **before** `RequestAccess` (was AskToJoin; replaced the same day by app requests); any
+  error → nothing saved. **Pattern: read what a follow-up needs before
+  saving, so a failed read can't leave a half-announced change.** ARCHITECTURE has the package map and the
+  path of a request.
 - **Exports (2026-12-14, owner: "only export what is necessary or intended as a public interface").** 65
   package-level names that no other package used (66 with `tlspolicy.Mode`) became unexported, with a type-checked tool (scratch
   `unexport`: go/types over every package and its tests; a name stays exported when another package or test
@@ -432,7 +470,7 @@ current: they are the hand-off between sessions.
   (`guardian_audit_write_failures_total`). **A new rights change passes its event to the store, not db.Audit.**
   Chart: `guardian.dbConnection` helper, `guardian.spread` (`spreadAcrossNodes`), `extraEnv` refuses chart-set
   names (`TestExtraEnvRefusesWhatTheChartSets`). `httpx.lookupSession` tells a DB error from no session (503).
-  `web.ReauthAttemptWindow` (was `ReauthWindow`, clashing with httpx's). Tests: `e2e/route_rights_test.go`
+  `account.ReauthAttemptWindow` (was `ReauthWindow`, clashing with httpx's). Tests: `e2e/route_rights_test.go`
   (handler-checked routes vs outsiders), `cmd/guardian/commands_test.go` (keys, mfa reset, scheduled backup).
   CI: govulncheck job (weekly too), `-shuffle=on`. Patch 2 (done): `internal/account` (see the layout below),
   moved mechanically (declarations with their docs; `auth.SealJSON`/`OpenJSON` replace web's seal/unseal).
@@ -632,7 +670,7 @@ current: they are the hand-off between sessions.
     password (5 failures per 15 minutes per account) and moves `auth_time` (`db.Reauthenticate`). Protected
     today: username (`PATCH /me` only when `username` is in the body), email, password. **Every new protected
     change (two-factor, recovery codes, sessions, connected apps, deletion) must call `RequireReauth`.**
-- Tests: 387 (2026-12-14), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
+- Tests: 396 (2026-12-14), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
 
 ## Repository map
 - `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
@@ -665,7 +703,7 @@ current: they are the hand-off between sessions.
     `internalapi` uses only `httpx`.
     - `internal/account/` — the account rules the sign-in pages and the API share (2026-12-14, review): names
       and passwords and sign-up (`account.go`), the second factor and its setup (`secondfactor.go`), confirming
-      it's you (`reauth.go`), confirmation emails (`email.go`), group requests (`requests.go`), notifications and
+      it's you (`reauth.go`), confirmation emails (`email.go`), requests for access (`requests.go`), notifications and
       summaries (`notifications.go`), `ScopeLines`. Renders nothing; `doc.go` says what belongs there. **A rule
       both web and api need goes here, never in web.**
     - `internal/httpx/` — settings (`Issuer`, session timeouts, cookie names), JSON responses and errors

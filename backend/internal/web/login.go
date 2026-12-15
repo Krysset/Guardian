@@ -4,6 +4,7 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -158,12 +159,12 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 // appSigningIn names the app a sign-in continues to (return_to is its /authorize request), so the sign-in
 // and sign-up pages can say "to continue to Mastro": people check it against the app they came from. An
 // unknown or disabled app is never named.
-func appSigningIn(returnTo string) string {
+func appSigningIn(ctx context.Context, returnTo string) string {
 	u, err := url.Parse(returnTo)
 	if err != nil || u.Path != "/authorize" {
 		return ""
 	}
-	app, err := db.GetAppByClientID(u.Query().Get("client_id"))
+	app, err := db.GetAppByClientID(ctx, u.Query().Get("client_id"))
 	if err != nil || !app.Enabled {
 		return ""
 	}
@@ -187,7 +188,7 @@ const passkeyCookie = "guardian_passkey"
 // browser's passkey suggestions in the username field; without JavaScript they are simply not offered.
 func renderLogin(w http.ResponseWriter, r *http.Request, page Page, status int) {
 	page.Title, page.CSRF = "Sign in", httpx.CSRFToken(w, r)
-	page.AppName = appSigningIn(page.ReturnTo)
+	page.AppName = appSigningIn(r.Context(), page.ReturnTo)
 	if page.PoW == nil && loginNeedsPoW(r) {
 		if p, err := newPoW(); err != nil {
 			slog.ErrorContext(r.Context(), "failed to make a proof-of-work puzzle", "error", err)
@@ -224,16 +225,16 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	ipKey := "login:ip:" + httpx.LimitAddress(ip)
 	// Counted before it is checked, so attempts sent together cannot all slip under the limit; a passkey
 	// that works gives it back.
-	if n, _ := db.RateLimitHit(ipKey, loginLimits().Window); n > loginLimits().PerIP {
-		httpx.CountRefused("login")
+	if n, _ := db.RateLimitHit(r.Context(), ipKey, loginLimits().Window); n > loginLimits().PerIP {
+		httpx.CountRefused(r.Context(), "login")
 		showError(http.StatusTooManyRequests, fault.TooManyFailures.Message)
 		return
 	}
-	accountID, name, err := passkey.FinishPasskeyLogin(token, []byte(r.PostFormValue("credential")))
+	accountID, name, err := passkey.FinishPasskeyLogin(r.Context(), token, []byte(r.PostFormValue("credential")))
 	var acct db.Account
 	reason := "not_recognised"
 	if err == nil {
-		if acct, err = db.GetAccount(accountID); err == nil && acct.Status != "active" {
+		if acct, err = db.GetAccount(r.Context(), accountID); err == nil && acct.Status != "active" {
 			err, reason = passkey.ErrNotRecognised, "account_disabled"
 		}
 	}
@@ -247,11 +248,11 @@ func passkeySubmit(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(r.Context(), "failed to check a passkey", "error", err)
 		}
 		loginFailures.WithLabelValues("passkey", reason).Inc()
-		db.Audit("login.failure", accountID, "", ip, map[string]any{"method": "passkey"})
+		db.Audit(r.Context(), "login.failure", accountID, "", ip, map[string]any{"method": "passkey"})
 		showError(http.StatusUnauthorized, fault.PasskeyUnknown.Message)
 		return
 	}
-	db.RateLimitRefund(ipKey, loginLimits().Window)
+	db.RateLimitRefund(r.Context(), ipKey, loginLimits().Window)
 	finishSignIn(w, r, acct, "passkey", map[string]any{"method": "passkey", "key_name": name}, returnTo, "hwk", "user")
 }
 
@@ -288,7 +289,14 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		showError(http.StatusUnauthorized, wrongLogin)
 		return
 	}
-	acct, hash, err := db.GetAccountForLogin(login)
+	acct, hash, err := db.GetAccountForLogin(r.Context(), login)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// The database did not answer, which is not "no such account": say so in the log and to the person,
+		// and count nothing against anyone, since no password was checked.
+		slog.ErrorContext(r.Context(), "could not look up the account to sign in", "error", err)
+		showError(http.StatusServiceUnavailable, fault.Unavailable.Message)
+		return
+	}
 	// What was typed, as a keyed hash: a password typed into the name field is never stored, and the
 	// per-address limit follows the name typed, not the account, so a username's failures never show on
 	// its email address (which would tell whose address it is).
@@ -304,13 +312,13 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	refuse := func() {
 		// No password is checked, and the answer is the same for every account, so nothing needs hiding by
 		// spending the time a check takes: a refusal must stay cheap, or the limit would not limit the load.
-		httpx.CountRefused("login")
+		httpx.CountRefused(r.Context(), "login")
 		showError(http.StatusTooManyRequests, fault.TooManyFailures.Message)
 	}
 	// Right passwords are limited too, per account: one self-made account signing in over and over would
 	// otherwise keep the password checks busy for everyone.
 	successKey := "login-ok:account:" + acct.ID
-	counts, cerr := db.CountLoginAttempt(ipKey, userKey, successKey, accountKey, loginLimits().PerIP, loginLimits().Window)
+	counts, cerr := db.CountLoginAttempt(r.Context(), ipKey, userKey, successKey, accountKey, loginLimits().PerIP, loginLimits().Window)
 	if cerr != nil {
 		slog.ErrorContext(r.Context(), "failed to count a sign-in attempt", "error", cerr)
 	}
@@ -321,8 +329,8 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		if counts.Successes >= signInsPerAccount {
-			db.RateLimitRefund(ipKey, loginLimits().Window, userKey)
-			httpx.CountRefused("login")
+			db.RateLimitRefund(r.Context(), ipKey, loginLimits().Window, userKey)
+			httpx.CountRefused(r.Context(), "login")
 			showError(http.StatusTooManyRequests, fault.TooManyForAccount.Message)
 			return
 		}
@@ -344,8 +352,8 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if auth.Busy() {
-		db.RateLimitRefund(ipKey, loginLimits().Window, userKey)
-		httpx.CountRefused("busy")
+		db.RateLimitRefund(r.Context(), ipKey, loginLimits().Window, userKey)
+		httpx.CountRefused(r.Context(), "busy")
 		showError(http.StatusServiceUnavailable, fault.Busy.Message)
 		return
 	}
@@ -353,7 +361,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil && hash != "" && (acct.Status == "active" || acct.Status == "pending"):
 		valid = auth.VerifyPassword(password, hash)
-	case err != nil:
+	case err != nil: // sql.ErrNoRows: no account has that name or address
 		reason = "unknown_account"
 		auth.DummyVerify(password) // same cost whether or not the account exists
 	default: // no password (only a passkey, or never set), or disabled
@@ -363,7 +371,7 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		auth.DummyVerify(password)
 	}
 	if !valid {
-		db.RateLimitHit(accountKey, loginLimits().Window)
+		db.RateLimitHit(r.Context(), accountKey, loginLimits().Window)
 		loginFailures.WithLabelValues("password", reason).Inc()
 		// What was typed is recorded only when it names an account: an unknown name is sometimes a password
 		// typed into the wrong field.
@@ -371,13 +379,13 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		if acct.ID != "" {
 			meta["username"] = acct.Username
 		}
-		db.Audit("login.failure", acct.ID, "", ip, meta)
+		db.Audit(r.Context(), "login.failure", acct.ID, "", ip, meta)
 		showError(http.StatusUnauthorized, wrongLogin)
 		return
 	}
 
 	// The right password: the account's owner, so the guessing stops counting against it.
-	db.LoginSucceeded(ipKey, userKey, successKey, accountKey, loginLimits().Window)
+	db.LoginSucceeded(r.Context(), ipKey, userKey, successKey, accountKey, loginLimits().Window)
 	if acct.Status == "pending" {
 		// The right password, but the sign-up waits for its email confirmation.
 		loginFailures.WithLabelValues("password", "email_unconfirmed").Inc()
@@ -388,14 +396,14 @@ func loginSubmit(w http.ResponseWriter, r *http.Request) {
 		showError(http.StatusForbidden, msg)
 		return
 	}
-	next, reason, err := mfaAfterPassword(acct.ID)
+	next, reason, err := mfaAfterPassword(r.Context(), acct.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
 	if next != "" {
 		// The password was right; the session starts once the second factor is passed (or set up).
-		db.Audit("login.password_ok", acct.ID, "", ip, map[string]any{"next": next})
+		db.Audit(r.Context(), "login.password_ok", acct.ID, "", ip, map[string]any{"next": next})
 		f := mfaFlow{Account: acct.ID, Purpose: "signin", Setup: next == "setup", Reason: reason, ReturnTo: returnTo}
 		if f.Setup {
 			// A temporary password is replaced before two-factor is set up on it.

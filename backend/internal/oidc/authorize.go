@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -58,8 +59,8 @@ type authError struct {
 	Detail string
 }
 
-func parseAuthRequest(q url.Values) (*authRequest, *authError) {
-	app, err := db.GetAppByClientID(q.Get("client_id"))
+func parseAuthRequest(ctx context.Context, q url.Values) (*authRequest, *authError) {
+	app, err := db.GetAppByClientID(ctx, q.Get("client_id"))
 	if err != nil || !app.Enabled {
 		return nil, &authError{"invalid_client", "Unknown application.", false,
 			"The client_id does not name a registered, enabled app. Check the client id in the app's configuration, and that the app is not disabled in Guardian."}
@@ -317,14 +318,14 @@ func sealConfirmation(sessionID string, req *authRequest) string {
 
 // confirmed reports whether the request carries the person's confirmation for this session, app and
 // redirect URI, and uses it up.
-func confirmed(sealed, sessionID string, req *authRequest) bool {
+func confirmed(ctx context.Context, sealed, sessionID string, req *authRequest) bool {
 	var c nativeConfirmation
 	b, err := auth.Open("native-confirm", sealed)
 	if sealed == "" || err != nil || json.Unmarshal(b, &c) != nil || c.Session != sessionID ||
 		c.ClientID != req.App.ClientID || c.Redirect != req.RedirectURI || time.Now().Unix() > c.Expires {
 		return false
 	}
-	fresh, err := db.UseChallenge("native-confirm:"+c.Nonce, time.Unix(c.Expires, 0))
+	fresh, err := db.UseChallenge(ctx, "native-confirm:"+c.Nonce, time.Unix(c.Expires, 0))
 	return err == nil && fresh
 }
 
@@ -339,7 +340,7 @@ func nativeTarget(redirect string) string {
 }
 
 func authorize(w http.ResponseWriter, r *http.Request) {
-	req, aerr := parseAuthRequest(r.URL.Query())
+	req, aerr := parseAuthRequest(r.Context(), r.URL.Query())
 	if aerr != nil {
 		refuseAuthRequest(w, r, req, aerr)
 		return
@@ -375,7 +376,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	if loggedIn && !forceLogin {
 		create := slices.Contains(req.Prompts, "create")
 		// Someone who just signed in on the page the hint filled in chose their account there: no second ask.
-		other := req.LoginHint != "" && !justSignedIn && !hintMatches(sess, req.LoginHint)
+		other := req.LoginHint != "" && !justSignedIn && !hintMatches(r.Context(), sess, req.LoginHint)
 		if other && refuseSilently("login_required", "") {
 			return
 		}
@@ -436,7 +437,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 
 	// The app's access rule: with "groups", only members of a group linked to the app may sign in to it.
 	// Nobody else gets a code, so the app never has to notice and refuse them itself.
-	allowed, err := db.AccountMayUseApp(sess.AccountID, req.App)
+	allowed, err := db.AccountMayUseApp(r.Context(), sess.AccountID, req.App)
 	if err != nil {
 		authorizeFailed(w, r, req, err)
 		return
@@ -445,23 +446,28 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		appAccessDenied.WithLabelValues(req.App.Name).Inc()
 		// Audited once an hour per account and app: an account could otherwise fill the audit log by asking
 		// again and again.
-		if first, err := db.RateLimitFirst("audit-denied:"+sess.AccountID+":"+req.App.ID, time.Hour); err == nil && first {
-			db.Audit("authorize.denied", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"reason": "access_rule"})
+		if first, err := db.RateLimitFirst(r.Context(), "audit-denied:"+sess.AccountID+":"+req.App.ID, time.Hour); err == nil && first {
+			db.Audit(r.Context(), "authorize.denied", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"reason": "access_rule"})
 		}
 		if refuseSilently("access_denied", "The account has no access to this app") {
 			return
 		}
-		// The app's groups that may be asked for (A33). The notice says what the last "Ask to join" did.
-		requestable, err := db.RequestableGroups(sess.AccountID, req.App.ID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "failed to list requestable groups", "error", err)
+		// Whether the app may be asked for (A33). The notice says what the last "Ask for access" did. If
+		// that cannot be read, the page still says what it can: ask an administrator.
+		var request *db.RequestableApp
+		requestable, err := db.RequestableApps(r.Context(), sess.AccountID, req.App.ID)
+		if err != nil && !httpx.Abandoned(r) {
+			slog.ErrorContext(r.Context(), "failed to read whether the app may be asked for", "error", err)
+		}
+		if len(requestable) > 0 {
+			request = &requestable[0]
 		}
 		q := r.URL.Query()
 		notice := web.RequestNotice(q.Get("requested"))
 		q.Del("requested")
 		web.Render(w, http.StatusForbidden, "noaccess", web.Page{
 			Title: "No access to " + req.App.PrettyName, App: req.App, Username: sess.Username,
-			CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + q.Encode(), Requestable: requestable, Notice: notice,
+			CSRF: httpx.CSRFToken(w, r), ReturnTo: "/authorize?" + q.Encode(), Request: request, Notice: notice,
 			Req: q.Encode(), // "Back to the app" answers it access_denied, as Deny on the consent page does
 		})
 		return
@@ -470,7 +476,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	// A first-party app is never asked about, so its consent is not read.
 	needConsent := false
 	if !req.App.IsFirstParty {
-		granted, err := db.GetConsent(sess.AccountID, req.App.ID)
+		granted, err := db.GetConsent(r.Context(), sess.AccountID, req.App.ID)
 		if err != nil {
 			authorizeFailed(w, r, req, err)
 			return
@@ -482,7 +488,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 	// So the person confirms every such sign-in with a click (RFC 8252 section 8.6), and is shown where it
 	// goes. A claimed https link belongs to the app's domain, so it is not asked.
 	native := req.App.ClientType == "public" && httpx.NativeRedirect(req.RedirectURI)
-	needConfirm := native && !confirmed(r.URL.Query().Get(confirmParam), sess.ID, req)
+	needConfirm := native && !confirmed(r.Context(), r.URL.Query().Get(confirmParam), sess.ID, req)
 	if needConsent || needConfirm {
 		code := "consent_required"
 		if !needConsent {
@@ -496,7 +502,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 			App: req.App, Username: sess.Username, Req: r.URL.RawQuery, ReturnTo: "/authorize?" + r.URL.RawQuery,
 		}
 		if needConsent {
-			scopes, _ := db.GetScopes(req.Scopes)
+			scopes, _ := db.GetScopes(r.Context(), req.Scopes)
 			page.Scopes = account.ScopeLines(req.App.PrettyName, web.Title(), scopes)
 		} else {
 			page.Title, page.Confirm = "Continue to "+req.App.PrettyName+"?", true
@@ -513,7 +519,7 @@ func authorize(w http.ResponseWriter, r *http.Request) {
 		authorizeFailed(w, r, req, err)
 		return
 	}
-	err = db.SaveAuthCode(auth.HashToken(code), db.AuthCode{
+	err = db.SaveAuthCode(r.Context(), auth.HashToken(code), db.AuthCode{
 		AppID: req.App.ID, AccountID: sess.AccountID, SessionID: sess.ID, RedirectURI: req.RedirectURI,
 		Scopes: req.Scopes, Nonce: req.Nonce, CodeChallenge: req.Challenge, AuthTime: sess.AuthTime,
 	}, 60*time.Second)
@@ -541,7 +547,7 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 		web.Fail(w, r, fault.BrokenLink.With("the consent form's request could not be read"))
 		return
 	}
-	req, aerr := parseAuthRequest(q)
+	req, aerr := parseAuthRequest(r.Context(), q)
 	if aerr != nil {
 		refuseAuthRequest(w, r, req, aerr)
 		return
@@ -550,14 +556,19 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 		redirectWithError(w, r, req, "access_denied", "The user denied the request")
 		return
 	}
-	existing, _ := db.GetConsent(sess.AccountID, req.App.ID)
-	if err := db.SaveConsent(sess.AccountID, req.App.ID, union(existing, req.Scopes)); err != nil {
+	// The new consent adds to what was given before; without knowing that, saving would replace it.
+	existing, err := db.GetConsent(r.Context(), sess.AccountID, req.App.ID)
+	if err != nil {
+		authorizeFailed(w, r, req, err)
+		return
+	}
+	if err := db.SaveConsent(r.Context(), sess.AccountID, req.App.ID, union(existing, req.Scopes)); err != nil {
 		authorizeFailed(w, r, req, err)
 		return
 	}
 	// Audited when the consent grows, not each time the same one is given again.
 	if !subset(req.Scopes, existing) {
-		db.Audit("consent.granted", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"scopes": req.Scopes})
+		db.Audit(r.Context(), "consent.granted", sess.AccountID, req.App.ID, httpx.ClientIP(r), map[string]any{"scopes": req.Scopes})
 	}
 
 	// Continue the flow; drop prompt=consent so we don't ask again, and carry the confirmation of a native
@@ -575,11 +586,11 @@ func consentSubmit(w http.ResponseWriter, r *http.Request) {
 
 // hintMatches reports whether a login_hint names the signed-in account: its username or its email
 // address, in any case.
-func hintMatches(sess db.Session, hint string) bool {
+func hintMatches(ctx context.Context, sess db.Session, hint string) bool {
 	if strings.EqualFold(hint, sess.Username) {
 		return true
 	}
-	acct, err := db.GetAccount(sess.AccountID)
+	acct, err := db.GetAccount(ctx, sess.AccountID)
 	return err == nil && acct.Email != "" && strings.EqualFold(hint, acct.Email)
 }
 

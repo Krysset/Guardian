@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 
@@ -37,7 +38,7 @@ func parseIDTokenHint(hint string) (jwt.MapClaims, bool) {
 
 // resolvePostLogoutRedirect returns uri only if it is registered for the client identified by the hint / client_id,
 // and the hint, when one is sent, is a valid ID token of Guardian's.
-func resolvePostLogoutRedirect(hint, clientID, uri string) string {
+func resolvePostLogoutRedirect(ctx context.Context, hint, clientID, uri string) string {
 	if uri == "" {
 		return ""
 	}
@@ -59,7 +60,7 @@ func resolvePostLogoutRedirect(hint, clientID, uri string) string {
 	if cid == "" {
 		return ""
 	}
-	app, err := db.GetAppByClientID(cid)
+	app, err := db.GetAppByClientID(ctx, cid)
 	if err != nil || !httpx.RedirectURIMatches(app.PostLogoutRedirectURIs, uri, app.ClientType == "public") {
 		return ""
 	}
@@ -84,21 +85,21 @@ func finishLogout(w http.ResponseWriter, r *http.Request, redirectURI, state str
 // page (with its reference) and reports false: saying "Signed out" then would be wrong, as the session and
 // its apps' refresh tokens would go on.
 func performLogout(w http.ResponseWriter, r *http.Request, sess db.Session) bool {
-	notices, err := db.RevokeSession(sess.ID)
+	notices, err := db.RevokeSession(r.Context(), sess.ID)
 	if err != nil {
 		web.Fail(w, r, fault.Internal.From(err).With("ending the session"))
 		return false
 	}
 	httpx.ClearSessionCookie(w)
 	logout.Send(r.Context(), notices)
-	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
+	db.Audit(r.Context(), "logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"apps_notified": len(notices)})
 	return true
 }
 
 func logoutPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	hint, clientID, uri, state := q.Get("id_token_hint"), q.Get("client_id"), q.Get("post_logout_redirect_uri"), q.Get("state")
-	redirectURI := resolvePostLogoutRedirect(hint, clientID, uri)
+	redirectURI := resolvePostLogoutRedirect(r.Context(), hint, clientID, uri)
 
 	sess, loggedIn := httpx.SessionFromRequest(r)
 	if !loggedIn {
@@ -135,7 +136,7 @@ func logoutSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?return_to="+url.QueryEscape(returnTo), http.StatusSeeOther)
 		return
 	}
-	redirectURI := resolvePostLogoutRedirect(r.PostFormValue("id_token_hint"), r.PostFormValue("client_id"),
+	redirectURI := resolvePostLogoutRedirect(r.Context(), r.PostFormValue("id_token_hint"), r.PostFormValue("client_id"),
 		r.PostFormValue("post_logout_redirect_uri"))
 	finishLogout(w, r, redirectURI, r.PostFormValue("state"))
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"guardian/internal/settings"
 )
 
@@ -41,9 +42,9 @@ type Overview struct {
 }
 
 // GetOverview computes the figures in one round trip.
-func GetOverview() (Overview, error) {
+func GetOverview(ctx context.Context) (Overview, error) {
 	var o Overview
-	err := GetDatabaseConnection().QueryRow(`SELECT
+	err := pool(ctx).QueryRow(`SELECT
 		(SELECT count(*) FROM account WHERE deleted_at IS NULL AND status = 'active'),
 		(SELECT count(*) FROM account WHERE deleted_at IS NULL AND status = 'disabled'),
 		(SELECT count(*) FROM account WHERE deleted_at IS NULL AND status = 'active' AND must_change_password),

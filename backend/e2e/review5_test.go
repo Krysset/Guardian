@@ -42,7 +42,7 @@ func TestE2EAnOwnerGroupAtCreationNeedsAConfirmation(t *testing.T) {
 	admin.call("POST", "/api/v1/me/reauth", map[string]any{"code": testutil.TOTPCode(t, root.ID)}, http.StatusOK)
 	g := admin.call("POST", "/api/v1/groups", map[string]any{"key": "payroll", "display_name": "Payroll", "owner_group_id": crew},
 		http.StatusCreated)["id"].(string)
-	if _, owns, _ := db.OwnsGroup(mallory.ID, g); !owns {
+	if _, owns, _ := db.OwnsGroup(t.Context(), mallory.ID, g); !owns {
 		t.Error("after confirming, the owner group was not set")
 	}
 }

@@ -123,7 +123,7 @@ func TestKeysCommandLine(t *testing.T) {
 		{[]string{"keys", "list"}, 1, "ISSUER_URL"},
 	} {
 		var out, errOut bytes.Buffer
-		code := runKeysCommand(c.args, &out, &errOut, noConfig)
+		code := runKeysCommand(t.Context(), c.args, &out, &errOut, noConfig)
 		if code != c.code || !strings.Contains(errOut.String(), c.stderr) {
 			t.Errorf("%v: exit %d, stderr %q; want %d and %q", c.args, code, errOut.String(), c.code, c.stderr)
 		}

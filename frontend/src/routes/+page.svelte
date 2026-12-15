@@ -20,6 +20,7 @@
 	};
 	const needsTwoFactor = $derived(me.mfa.required && !me.mfa.totp && !(me.mfa.security_keys ?? []).length);
 	const pendingEmail = $derived(!!me.email_settings.pending);
+	const toDecide = $derived(home.requests_to_decide);
 </script>
 
 <svelte:head><title>Home · {home.site_name}</title></svelte:head>
@@ -44,7 +45,7 @@
 	<!-- Arriving from the sign-up's confirmation link. -->
 	{#if page.url.searchParams.has('welcome')}<p class="ok-msg" role="status">Your account is ready. Welcome, {me.username}.</p>{/if}
 
-	{#if needsTwoFactor || pendingEmail}
+	{#if needsTwoFactor || pendingEmail || toDecide}
 		<section class="card">
 			<h2 class="sec-h">Needs your attention</h2>
 			<div class="rows">
@@ -52,6 +53,12 @@
 					<div class="row">
 						<span><strong>Set up two-factor</strong><span class="hint block">{me.mfa.required_reason}</span></span>
 						<a class="btn" href="/account/security">Set up</a>
+					</div>
+				{/if}
+				{#if toDecide}
+					<div class="row">
+						<span><strong>{toDecide === 1 ? '1 request for access' : `${toDecide} requests for access`}</strong><span class="hint block">People are waiting for your decision.</span></span>
+						<a class="btn" href="/account/requests">Decide</a>
 					</div>
 				{/if}
 				{#if pendingEmail}
@@ -67,7 +74,7 @@
 	{#if !home.connected.length && !home.available.length}
 		<section class="card">
 			<h2 class="sec-h">Apps</h2>
-			<p class="empty">No apps yet. Ask an administrator for access.</p>
+			<p class="empty">No apps yet. <a href="/account/requests">Ask for access</a> to one.</p>
 		</section>
 	{/if}
 
@@ -85,7 +92,7 @@
 			<h2 class="sec-h">Available apps</h2>
 			<p class="hint intro">Apps you can use but haven't signed in to yet.</p>
 			{@render tiles(home.available)}
-			<p class="hint more">Missing an app? Ask an administrator.</p>
+			<p class="hint more">Missing an app? <a href="/account/requests">Ask for access</a>.</p>
 		</section>
 	{/if}
 

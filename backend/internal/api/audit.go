@@ -43,7 +43,7 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = n
 	}
-	if _, ok := delegated(w, r, func(account string) (string, bool, error) { return db.AppAdminVia(account, f.App) },
+	if _, ok := delegated(w, r, func(account string) (string, bool, error) { return db.AppAdminVia(r.Context(), account, f.App) },
 		"Only administrators, and an app's admins for that app (?app=), may read the audit log"); !ok {
 		return
 	}
@@ -53,7 +53,7 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, r, fault.Invalid.With("use about or username, not both"))
 			return
 		}
-		id, err := db.AccountIDByUsername(u)
+		id, err := db.AccountIDByUsername(r.Context(), u)
 		if errors.Is(err, sql.ErrNoRows) && !admin {
 			// An app's admins learn nothing about accounts beyond their app's entries: an unknown username
 			// looks like one with no entries. Administrators can list accounts anyway, so they are told.
@@ -68,7 +68,7 @@ func listAudit(w http.ResponseWriter, r *http.Request) {
 		}
 		f.About = id
 	}
-	entries, err := db.ListAudit(f)
+	entries, err := db.ListAudit(r.Context(), f)
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err).With("failed to read the audit log"))
 		return

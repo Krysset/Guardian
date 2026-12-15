@@ -29,7 +29,7 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
 | `guardian_app_access_denied_total` | `app` | Sign-ins to an app refused because the account is in none of its groups. |
 | `guardian_tokens_issued_total` | `app`, `grant`: authorization_code, refresh_token, client_credentials | Tokens issued. Refreshes are the steady load: one per signed-in user per app per token lifetime. |
 | `guardian_token_refusals_total` | `app`, `grant` (also `other`), `reason` (below) | Token requests answered without tokens. |
-| `guardian_rate_limited_total` | `endpoint`: login, register, reauth, mfa, mail, forgot, reset, honeypot, group_request, busy | Requests refused by a rate limiter, and honeypot hits (bots). `busy` is a sign-in refused because too many passwords were already waiting to be checked. |
+| `guardian_rate_limited_total` | `endpoint`: login, register, reauth, mfa, mail, forgot, reset, honeypot, access_request, busy | Requests refused by a rate limiter, and honeypot hits (bots). `busy` is a sign-in refused because too many passwords were already waiting to be checked. |
 | `guardian_csrf_refusals_total` | `check`: form, origin | Requests refused as possibly cross-site (below). |
 | `guardian_passkey_clone_warnings_total` | none | Security key uses refused because the key may have been copied (below). |
 | `guardian_pow_checks_total` | `form`: signup, forgot, login. `result`: passed, missing, invalid | Proof-of-work answers checked (below). |
@@ -37,7 +37,7 @@ Counters are per replica. Use `sum(rate(...))` across replicas.
 | `guardian_mail_total` | `status`: queued, sent, failed, dropped | Emails: queued for sending, sent, given up after retries, or dropped (never queued) because the queue was full. Each email counts once as queued and once more when it ends as sent or failed; `queued - sent - failed` over a replica's life is what it still holds (`guardian_mail_in_queue`). |
 | `guardian_backchannel_logouts_total` | `result`: sent, failed, dropped | Back-channel logout notices to apps: delivered, given up after 3 retries, or dropped because the queue was full. |
 | `guardian_audit_write_failures_total` | none | Audit entries written on their own (sign-ins, refusals, a user's own settings) that could not be written. Changes to accounts, groups, apps and rights write theirs in the same transaction, so those fail as a whole instead. Anything above 0 is worth a look. |
-| `guardian_http_requests_total` | `listener`, `route` (pattern), `method` (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, other), `code` | Every HTTP request. |
+| `guardian_http_requests_total` | `listener`, `route` (pattern), `method` (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, other), `code` | Every HTTP request. A read (GET, HEAD, OPTIONS) whose caller went away before the answer counts as `code="499"`, not as a server error. |
 | `guardian_http_request_duration_seconds` | `listener`, `route`, `method` | Request latency (histogram). |
 
 **Token refusal reasons.**

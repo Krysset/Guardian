@@ -1,0 +1,67 @@
+package store_test
+
+import (
+	"fmt"
+	"testing"
+
+	db "guardian/internal/store"
+	"guardian/internal/testutil"
+)
+
+// Covers: A33
+// Who is told about a request for access, and as what: the owners of its linked groups as themselves, never
+// the app's admins as such; Guardian administrators for a linked group without owners (or owned by the
+// administrators' group); and Guardian administrators when nobody else would be told.
+func TestAccessDecidersAreTheOwnersOfTheAppsGroups(t *testing.T) {
+	testutil.Reset(t)
+	root := testutil.AdminAccount(t, "root")
+	owner := testutil.CreateAccount(t, "owner")
+	appAdmin := testutil.CreateAccount(t, "appadmin")
+	for _, a := range []db.Account{root, owner, appAdmin} {
+		testutil.SetProfile(t, a.ID, "", a.Username+"@x.test")
+	}
+	stewards := testutil.Group(t, "stewards", "")
+	testutil.AddMember(t, stewards, owner.ID)
+	admins := testutil.Group(t, "app-admins", "")
+	testutil.AddMember(t, admins, appAdmin.ID)
+	owned := testutil.Group(t, "owned", stewards)
+	unowned := testutil.Group(t, "unowned", "")
+
+	told := func(appID string) string {
+		ds, err := db.AccessDeciders(t.Context(), appID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, d := range ds {
+			out += fmt.Sprintf("%s:%v ", d.Username, d.ByAdmin)
+		}
+		return out
+	}
+	both, _ := testutil.CreateApp(t, "both", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{owned}, OwnerGroupID: admins})
+	if got := told(both.ID); got != "owner:false " {
+		t.Errorf("an app with admins and an owned group: %s", got)
+	}
+	mixed, _ := testutil.CreateApp(t, "mixed", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{owned, unowned}})
+	if got := told(mixed.ID); got != "owner:false root:true " {
+		t.Errorf("an app with an owned and an unowned group: %s", got)
+	}
+	lonely, _ := testutil.CreateApp(t, "lonely", testutil.AppOptions{AccessRule: "groups", OwnerGroupID: admins})
+	if got := told(lonely.ID); got != "root:true " {
+		t.Errorf("an app with admins but no linked groups: %s", got)
+	}
+	// The app's page warns when no linked group has owners of its own (only administrators would decide).
+	adminOwned := testutil.Group(t, "admin-owned", testutil.GroupID(t, db.AdminGroupKey))
+	sums, err := db.GroupSummaries(t.Context(), []string{owned, unowned, adminOwned})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintln(sums[0].Key, sums[0].Managed, sums[1].Key, sums[1].Managed, sums[2].Key, sums[2].Managed); got != "admin-owned false owned true unowned false\n" {
+		t.Errorf("which linked groups have owners who decide: %s", got)
+	}
+	// A Guardian administrator who also owns a linked group is told as its owner.
+	testutil.AddMember(t, stewards, root.ID)
+	if got := told(mixed.ID); got != "owner:false root:false " {
+		t.Errorf("an administrator who owns a linked group: %s", got)
+	}
+}

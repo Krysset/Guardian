@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"time"
 
 	"guardian/internal/auth"
@@ -20,13 +21,13 @@ func reauthKey(accountID string) string { return "reauth:account:" + accountID }
 
 // CountReauthAttempt counts an attempt to confirm it's you before it is checked, so attempts sent together
 // cannot all slip under the limit. ErrTooManyAttempts: over the limit, and the attempt is not to be checked.
-func CountReauthAttempt(accountID string) error {
-	n, err := db.RateLimitHit(reauthKey(accountID), ReauthAttemptWindow)
+func CountReauthAttempt(ctx context.Context, accountID string) error {
+	n, err := db.RateLimitHit(ctx, reauthKey(accountID), ReauthAttemptWindow)
 	if err != nil {
 		return err
 	}
 	if n > reauthLimit {
-		httpx.CountRefused("reauth")
+		httpx.CountRefused(ctx, "reauth")
 		return ErrTooManyAttempts
 	}
 	return nil
@@ -34,19 +35,19 @@ func CountReauthAttempt(accountID string) error {
 
 // ReauthPasswordOK checks the account's password, after CountReauthAttempt. ErrBusy: the password hasher is
 // full, so nothing was checked and the attempt is given back.
-func ReauthPasswordOK(accountID, password string) (bool, error) {
-	hash, err := db.GetPasswordHash(accountID)
+func ReauthPasswordOK(ctx context.Context, accountID, password string) (bool, error) {
+	hash, err := db.GetPasswordHash(ctx, accountID)
 	if err != nil {
 		return false, err
 	}
 	if auth.Busy() {
-		db.RateLimitRefund(reauthKey(accountID), ReauthAttemptWindow)
+		db.RateLimitRefund(ctx, reauthKey(accountID), ReauthAttemptWindow)
 		return false, ErrBusy
 	}
 	return hash != "" && len(password) <= 1024 && auth.VerifyPassword(password, hash), nil
 }
 
 // ReauthSucceeded forgets the account's failed attempts once it has confirmed it's you.
-func ReauthSucceeded(accountID string) {
-	db.RateLimitReset(reauthKey(accountID), ReauthAttemptWindow)
+func ReauthSucceeded(ctx context.Context, accountID string) {
+	db.RateLimitReset(ctx, reauthKey(accountID), ReauthAttemptWindow)
 }

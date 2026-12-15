@@ -16,7 +16,7 @@ import (
 func TestCountsForMetrics(t *testing.T) {
 	testutil.Reset(t)
 	const idle = time.Hour
-	base, err := db.CountForMetrics(idle)
+	base, err := db.CountForMetrics(t.Context(), idle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestCountsForMetrics(t *testing.T) {
 	testutil.AddMember(t, testutil.GroupID(t, db.AdminGroupKey), bob.ID) // an administrator without two-factor
 	carol := testutil.CreateAccount(t, "carol")
 	testutil.Exec(t, `UPDATE account SET status = 'disabled' WHERE id = $1`, carol.ID)
-	if _, err := db.CreatePendingAccount("dave", "x"); err != nil {
+	if _, err := db.CreatePendingAccount(t.Context(), "dave", "x"); err != nil {
 		t.Fatal(err)
 	}
 	erin := testutil.CreateAccount(t, "erin")
@@ -38,7 +38,7 @@ func TestCountsForMetrics(t *testing.T) {
 	three, _ := testutil.CreateApp(t, "three", testutil.AppOptions{})
 	testutil.Exec(t, `UPDATE app SET enabled = FALSE WHERE id = $1`, three.ID)
 	testutil.Group(t, "shared-group", "")
-	if _, err := db.CreateGroup("one-only", "One only", "", "", one.ID); err != nil {
+	if _, err := db.CreateGroup(t.Context(), "one-only", "One only", "", "", one.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -47,18 +47,18 @@ func TestCountsForMetrics(t *testing.T) {
 	ended, _ := testutil.Session(t, bob.ID)
 	idleOne, _ := testutil.Session(t, bob.ID)
 	disabledOne, _ := testutil.Session(t, carol.ID)
-	db.TrackSessionApp(s1.ID, one.ID)
-	db.TrackSessionApp(s1.ID, two.ID)
-	db.TrackSessionApp(s2.ID, one.ID)
+	db.TrackSessionApp(t.Context(), s1.ID, one.ID)
+	db.TrackSessionApp(t.Context(), s1.ID, two.ID)
+	db.TrackSessionApp(t.Context(), s2.ID, one.ID)
 	for _, s := range []db.Session{ended, idleOne, disabledOne} {
-		db.TrackSessionApp(s.ID, one.ID)
+		db.TrackSessionApp(t.Context(), s.ID, one.ID)
 	}
-	if _, err := db.RevokeSession(ended.ID); err != nil {
+	if _, err := db.RevokeSession(t.Context(), ended.ID); err != nil {
 		t.Fatal(err)
 	}
 	testutil.Exec(t, `UPDATE session SET last_seen_at = now() - interval '2 hours' WHERE id = $1`, idleOne.ID)
 
-	c, err := db.CountForMetrics(idle)
+	c, err := db.CountForMetrics(t.Context(), idle)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -61,16 +61,16 @@ func Run(ctx context.Context, cfg config.Config) error {
 	}
 	warnIfSuperuser(ctx)
 
-	if err := UseKeyring(cfg); err != nil {
+	if err := UseKeyring(ctx, cfg); err != nil {
 		return err
 	}
-	keys, err := auth.LoadKeys()
+	keys, err := auth.LoadKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("load signing keys: %w", err)
 	}
 	schedule := auth.DefaultSchedule
 	schedule.Lifetime = cfg.SigningKeyLifetime
-	auth.MaintainKeys(keys, schedule, cfg.KeyringFile) // re-encrypts and sets the metrics at once
+	auth.MaintainKeys(ctx, keys, schedule, cfg.KeyringFile) // re-encrypts and sets the metrics at once
 	auth.RunKeyMaintenance(ctx, keys, schedule, cfg.KeyringFile)
 	look, err := theme.Build(cfg.Theme)
 	if err != nil {
@@ -90,11 +90,11 @@ func Run(ctx context.Context, cfg config.Config) error {
 	} else {
 		slog.WarnContext(ctx, "email is off (no SMTP_HOST): sign-up has no email field and only administrators can reset passwords")
 	}
-	if err := BootstrapAdmin(cfg.AdminInitialPassword); err != nil {
+	if err := BootstrapAdmin(ctx, cfg.AdminInitialPassword); err != nil {
 		return err
 	}
 	httpx.RegisterDBMetrics(schedule.Lifetime)
-	db.StartMaintenance(ctx, cfg.SessionIdleTimeout)
+	db.StartMaintenance(ctx)
 	account.StartSummaries(ctx)
 
 	// Two listeners: the public one goes through the ingress; the internal one (metrics and probes) is only exposed as a ClusterIP Service and protected by a NetworkPolicy.
@@ -152,12 +152,12 @@ var drainDelay = 5 * time.Second
 
 // UseKeyring parses the configured keyring and makes it the encryption keyring. It refuses one that lacks
 // a key the stored values need: Guardian would fail to decrypt its signing keys or authenticator apps.
-func UseKeyring(cfg config.Config) error {
+func UseKeyring(ctx context.Context, cfg config.Config) error {
 	ring, err := auth.ParseKeyring(cfg.Keyring)
 	if err != nil {
 		return fmt.Errorf("the encryption keyring: %w", err)
 	}
-	if err := auth.CheckKeyring(ring); err != nil {
+	if err := auth.CheckKeyring(ctx, ring); err != nil {
 		return err
 	}
 	auth.SetKeyring(ring)
@@ -212,7 +212,7 @@ func PublicRouter() http.Handler {
 	// No request logger on purpose: it would log authorization codes found in query strings. Trace first, so
 	// everything after it (a panic too) is logged under the request's trace id; Metrics before Recover, so a
 	// panic's 500 is counted.
-	r.Use(httpx.Trace, httpx.Metrics("public"), httpx.Recover, httpx.HSTS, httpx.MaxBody)
+	r.Use(httpx.Trace, httpx.Metrics("public"), httpx.Recover, httpx.HSTS, httpx.MaxBody, httpx.FinishChanges)
 	oidc.Mount(r) // /authorize /consent /token /revoke /userinfo /logout /jwks.json /.well-known/...
 	web.Mount(r)  // / /login /signup /password /static/
 	r.Mount("/api/v1", api.Router())
@@ -229,9 +229,9 @@ func InternalRouter() http.Handler {
 // It uses the given password, or generates one and logs it once. It does nothing once the admin has a password.
 // A given password must follow the same rule as every other (account.PasswordProblem), but only while it is
 // still to be used: once the admin has a password, ADMIN_INITIAL_PASSWORD is ignored.
-func BootstrapAdmin(password string) error {
+func BootstrapAdmin(ctx context.Context, password string) error {
 	// Usually the admin has a password already: then nothing is hashed (a hash costs 64 MiB at every start).
-	unset, err := db.AdminPasswordUnset()
+	unset, err := db.AdminPasswordUnset(ctx)
 	if err != nil || !unset {
 		return err
 	}
@@ -252,7 +252,7 @@ func BootstrapAdmin(password string) error {
 	if err != nil {
 		return err
 	}
-	set, err := db.SetAdminPasswordIfUnset(hash)
+	set, err := db.SetAdminPasswordIfUnset(ctx, hash)
 	if err != nil {
 		return fmt.Errorf("set the initial admin password: %w", err)
 	}

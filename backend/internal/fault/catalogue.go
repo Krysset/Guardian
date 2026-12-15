@@ -155,12 +155,13 @@ var (
 	BuiltInGroup     = Reason{"built_in_group", http.StatusForbidden, "Built-in groups cannot be changed or deleted."}
 	InvalidOwner     = Reason{"invalid_owner", http.StatusBadRequest, "The owner group must be another existing group."}
 	OwnerJoinsAll    = Reason{"owner_joins_by_default", http.StatusBadRequest, "A group that every new account joins cannot own groups or apps. Choose another owner group, or turn off \"New accounts join\"."}
-	HiddenRequest    = Reason{"hidden_requestable", http.StatusBadRequest, "A hidden group cannot be open to requests."}
-	NotRequestable   = Reason{"not_requestable", http.StatusBadRequest, "That group cannot be asked for, or you are in it already."}
-	NoLongerOpen     = Reason{"not_requestable", http.StatusBadRequest, "That group can no longer be asked for."}
-	AlreadyRequested = Reason{"already_requested", http.StatusConflict, "You have asked to join that group already. You get an email when it is decided."}
+	NotRequestable   = Reason{"not_requestable", http.StatusBadRequest, "You cannot ask for access to that app, or you can use it already."}
+	NoLongerOpen     = Reason{"not_requestable", http.StatusBadRequest, "That app can no longer be asked for."}
+	AlreadyRequested = Reason{"already_requested", http.StatusConflict, "You have asked for access to that app already. You get an email when it is decided."}
 	RequestNotOpen   = Reason{"request_not_open", http.StatusConflict, "The request was decided or withdrawn already."}
 	NoOpenRequest    = Reason{"not_found", http.StatusNotFound, "That request was decided or withdrawn already."}
+	RequestNotFound  = Reason{"not_found", http.StatusNotFound, "That request does not exist, or you do not decide it."}
+	GroupNotOffered  = Reason{"group_not_offered", http.StatusBadRequest, "Choose one of the app's groups that you can add people to."}
 	AlreadyBound     = Reason{"already_bound", http.StatusConflict, "The group is already bound to an app. A binding cannot be changed."}
 	LinkedElsewhere  = Reason{"linked_elsewhere", http.StatusConflict, "The group is linked to another app. Unlink it there first."}
 	GroupBound       = Reason{"group_bound", http.StatusConflict, "One of the groups is bound to another app."}

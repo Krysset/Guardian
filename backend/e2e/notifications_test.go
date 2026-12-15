@@ -23,9 +23,11 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	testutil.CreateAccount(t, "bob")
 	stewards := testutil.Group(t, "stewards", "")
 	testutil.AddMember(t, stewards, owner.ID)
-	wiki := testutil.Group(t, "wiki-users", stewards)
+	wikiUsers := testutil.Group(t, "wiki-users", stewards)
 	orphans := testutil.Group(t, "orphans", "")
-	testutil.Exec(t, `UPDATE user_group SET requestable = TRUE WHERE id IN ($1, $2)`, wiki, orphans)
+	wiki, _ := testutil.CreateApp(t, "wiki", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{wikiUsers}})
+	orphanage, _ := testutil.CreateApp(t, "orphanage", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{orphans}})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id IN ($1, $2)`, wiki.ID, orphanage.ID)
 
 	kinds := func(v map[string]any) []string {
 		var out []string
@@ -42,31 +44,32 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	if v := alice.call("GET", "/api/v1/me/notifications", nil, 200); strings.Join(kinds(v), ",") != "new_sign_in=now" || v["email"] != "" {
 		t.Errorf("a plain account's notifications: %v", v)
 	}
-	alice.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request": "off"}}, 400)
+	alice.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"access_request": "off"}}, 400)
 
-	// A group owner chooses for requests to join their groups; an administrator for groups without owners.
+	// A group owner chooses for requests for access to apps its groups are linked to; an administrator for
+	// those nobody else decides.
 	ob := newBrowser(t)
 	ob.mustLogin("owner")
 	v := ob.call("GET", "/api/v1/me/notifications", nil, 200)
-	if got := strings.Join(kinds(v), ","); got != "new_sign_in=now,group_request=now" || v["email"] != "owner@hyrule.example" || v["summary_hour"] != float64(8) {
+	if got := strings.Join(kinds(v), ","); got != "new_sign_in=now,access_request=now" || v["email"] != "owner@hyrule.example" || v["summary_hour"] != float64(8) {
 		t.Fatalf("the owner's notifications: %v", v)
 	}
-	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request_unowned": "off"}}, 400)
-	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request": "sometimes"}}, 400)
+	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"access_request_admin": "off"}}, 400)
+	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"access_request": "sometimes"}}, 400)
 	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"summary_hour": 24}, 400)
 	root := newBrowser(t)
 	root.mustLogin("root")
-	if got := strings.Join(kinds(root.call("GET", "/api/v1/me/notifications", nil, 200)), ","); got != "new_sign_in=now,group_request_unowned=now" {
+	if got := strings.Join(kinds(root.call("GET", "/api/v1/me/notifications", nil, 200)), ","); got != "new_sign_in=now,access_request_admin=now" {
 		t.Errorf("an administrator's notifications: %s", got)
 	}
 
 	// Daily: no email now; the request waits for the summary at the chosen hour, in UTC without a time zone.
-	v = ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request": "daily"}, "summary_hour": 9}, 200)
-	if got := strings.Join(kinds(v), ","); got != "new_sign_in=now,group_request=daily" || v["summary_hour"] != float64(9) {
+	v = ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"access_request": "daily"}, "summary_hour": 9}, 200)
+	if got := strings.Join(kinds(v), ","); got != "new_sign_in=now,access_request=daily" || v["summary_hour"] != float64(9) {
 		t.Fatalf("after the change: %v", v)
 	}
-	alice.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": wiki, "message": "I write docs"}, 201)
-	if _, ok := mailbox.WaitFor("owner@hyrule.example", "alice asks to join"); ok {
+	alice.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID, "message": "I write docs"}, 201)
+	if _, ok := mailbox.WaitFor("owner@hyrule.example", "alice asks for access"); ok {
 		t.Error("an owner who chose the daily summary was emailed right away")
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM notification_pending WHERE account_id = $1`, owner.ID); n != 1 {
@@ -86,7 +89,7 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	next := slot.Add(30 * time.Minute)
 	account.SendDueSummaries(next)
 	m, ok := mailbox.WaitFor("owner@hyrule.example", "Your daily summary: 1 thing")
-	if !ok || !strings.Contains(m.Text, "alice asks to join Group wiki-users") || !strings.Contains(m.Text, "/account/groups/"+wiki) ||
+	if !ok || !strings.Contains(m.Text, "alice asks for access to App wiki") || !strings.Contains(m.Text, "/account/requests") ||
 		!strings.Contains(m.Text, "/account/notifications") {
 		t.Fatalf("the summary: %v %s", ok, m.Text)
 	}
@@ -96,17 +99,17 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 		t.Error("a summary went out twice, or kept its notifications")
 	}
 
-	// Off: nothing at all. An administrator who did not choose gets requests for groups without owners
-	// right away.
-	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"group_request": "off"}}, 200)
+	// Off: nothing at all. An administrator who did not choose gets the requests nobody else decides right
+	// away.
+	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"settings": map[string]any{"access_request": "off"}}, 200)
 	bob := newBrowser(t)
 	bob.mustLogin("bob")
-	bob.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": wiki}, 201)
-	bob.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": orphans}, 201)
-	if m, ok := mailbox.WaitFor("root@hyrule.example", "bob asks to join Group orphans"); !ok || !strings.Contains(m.Text, "/account/notifications") {
+	bob.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID}, 201)
+	bob.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": orphanage.ID}, 201)
+	if m, ok := mailbox.WaitFor("root@hyrule.example", "bob asks for access to App orphanage"); !ok || !strings.Contains(m.Text, "/account/notifications") {
 		t.Errorf("the administrator's email: %v %s", ok, m.Text)
 	}
-	if _, ok := mailbox.WaitFor("owner@hyrule.example", "bob asks to join"); ok {
+	if _, ok := mailbox.WaitFor("owner@hyrule.example", "bob asks for access"); ok {
 		t.Error("an owner who turned requests off was emailed")
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM notification_pending`); n != 0 {

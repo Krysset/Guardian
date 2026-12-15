@@ -179,7 +179,7 @@ func TestE2EGroupAndAppAPIsAreForAdministrators(t *testing.T) {
 		anon.call(r.method, r.path, r.body, http.StatusUnauthorized)
 		plain.call(r.method, r.path, r.body, http.StatusForbidden)
 	}
-	if ok, _ := db.IsAdmin(plainAcct.ID); ok {
+	if ok, _ := db.IsAdmin(t.Context(), plainAcct.ID); ok {
 		t.Fatal("an ordinary account made itself an administrator")
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM user_group WHERE key = 'new-group'`); n != 0 {
@@ -247,14 +247,14 @@ func TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups(t *testing.T) {
 
 	// it can add and remove members there
 	lead.call("PUT", members(users, newcomer.ID), nil, 204)
-	if ok, _ := db.AccountInGroup(newcomer.ID, "billing-users"); !ok {
+	if ok, _ := db.AccountInGroup(t.Context(), newcomer.ID, "billing-users"); !ok {
 		t.Fatal("the owner could not add a member")
 	}
 	if body := readBody(t, lead.get("/api/v1/groups/"+users+"/members")); !strings.Contains(body, `"username":"newcomer"`) {
 		t.Errorf("member listing for the owner: %.200s", body)
 	}
 	lead.call("DELETE", members(users, newcomer.ID), nil, 204)
-	if ok, _ := db.AccountInGroup(newcomer.ID, "billing-users"); ok {
+	if ok, _ := db.AccountInGroup(t.Context(), newcomer.ID, "billing-users"); ok {
 		t.Fatal("the owner could not remove a member")
 	}
 
@@ -280,7 +280,7 @@ func TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups(t *testing.T) {
 	}
 
 	// ownership ends with membership of the owner group, at once and on the same session
-	if err := db.RemoveGroupMember(leads, leadAcct.ID); err != nil {
+	if err := db.RemoveGroupMember(t.Context(), leads, leadAcct.ID); err != nil {
 		t.Fatal(err)
 	}
 	lead.call("PUT", members(users, newcomer.ID), nil, http.StatusForbidden)
@@ -290,7 +290,7 @@ func TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups(t *testing.T) {
 func TestE2ETheLastAdministratorIsProtected(t *testing.T) {
 	testutil.Reset(t)
 	root := testutil.AdminAccount(t, "root")
-	seeded, _, _ := db.GetAccountByUsername("admin")
+	seeded, _, _ := db.GetAccountByUsername(t.Context(), "admin")
 	adminGroup := testutil.GroupID(t, db.AdminGroupKey)
 	admin := newBrowser(t)
 	admin.mustLogin("root")
@@ -303,7 +303,7 @@ func TestE2ETheLastAdministratorIsProtected(t *testing.T) {
 	admin.call("PUT", members(adminGroup, root.ID), map[string]any{"expires_at": "2999-01-01T00:00:00Z"}, http.StatusConflict)
 	admin.call("DELETE", "/api/v1/accounts/"+root.ID, nil, http.StatusConflict)
 	admin.call("PATCH", "/api/v1/accounts/"+root.ID, map[string]any{"status": "disabled"}, http.StatusConflict)
-	if ok, _ := db.IsAdmin(root.ID); !ok {
+	if ok, _ := db.IsAdmin(t.Context(), root.ID); !ok {
 		t.Fatal("the last administrator lost its rights")
 	}
 	admin.call("GET", "/api/v1/groups", nil, 200) // and can still work
@@ -364,7 +364,7 @@ func TestE2EAppAccessRuleDecidesWhoMaySignIn(t *testing.T) {
 		t.Fatalf("after joining the linked group sign-in must work, got %s", cb)
 	}
 	// leaving closes it again
-	if err := db.RemoveGroupMember(team, outsider.ID); err != nil {
+	if err := db.RemoveGroupMember(t.Context(), team, outsider.ID); err != nil {
 		t.Fatal(err)
 	}
 	again := ob.get("/authorize?" + params.Encode())
@@ -374,7 +374,7 @@ func TestE2EAppAccessRuleDecidesWhoMaySignIn(t *testing.T) {
 	}
 
 	// with the "anyone" rule every account may sign in
-	if err := db.SetAppAccess(app.ID, "anyone", []string{team}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), app.ID, "anyone", []string{team}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cb := ob.authorizeCallback(params, "outsider"); cb.Query().Get("code") == "" {
@@ -392,10 +392,10 @@ func TestE2EEachAppSeesOnlyItsOwnGroupsAndNoProfileInAccessTokens(t *testing.T) 
 	ga := testutil.Group(t, "a-group", "")
 	gb := testutil.Group(t, "b-group", "")
 	unlinked := testutil.Group(t, "hr-sensitive", "")
-	if err := db.SetAppAccess(a.ID, "anyone", []string{ga}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), a.ID, "anyone", []string{ga}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAppAccess(bApp.ID, "anyone", []string{gb}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), bApp.ID, "anyone", []string{gb}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range []string{ga, gb, unlinked} {
@@ -1091,7 +1091,7 @@ func TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers(t *testing.T) {
 	// an app without a secret cannot be given machine access, and the refused request changes nothing
 	spa, _ := testutil.CreateApp(t, "spa", testutil.AppOptions{Public: true, AccessRule: "groups"})
 	admin.call("PUT", "/api/v1/apps/"+spa.ID+"/access", map[string]any{"access_rule": "anyone", "group_ids": []string{}, "machine_api": true}, 400)
-	if fresh, _ := db.GetApp(spa.ID); fresh.AccessRule != "groups" {
+	if fresh, _ := db.GetApp(t.Context(), spa.ID); fresh.AccessRule != "groups" {
 		t.Error("a refused request changed the app's access rule")
 	}
 }
@@ -1106,13 +1106,12 @@ func TestE2EEveryAPIRouteRefusesWhoMayNotUseIt(t *testing.T) {
 	testutil.CreateAccount(t, "plain")
 	someone := testutil.CreateAccount(t, "someone")
 	// Real ids, so a delegated route gets as far as its permission check (an unknown id stops at 404 before
-	// it): a group, an app, a request to join the group and another account, none of them the user's.
+	// it): a group, an app, a request for access to the app and another account, none of them the user's.
 	group := testutil.Group(t, "staff", "")
-	testutil.Exec(t, `UPDATE user_group SET requestable = true WHERE id = $1`, group)
 	app, _ := testutil.CreateApp(t, "billing", testutil.AppOptions{})
 	var request string
-	if err := db.GetDatabaseConnection().QueryRow(`INSERT INTO group_request (group_id, account_id) VALUES ($1, $2) RETURNING id`,
-		group, someone.ID).Scan(&request); err != nil {
+	if err := db.GetDatabaseConnection().QueryRow(`INSERT INTO access_request (app_id, account_id) VALUES ($1, $2) RETURNING id`,
+		app.ID, someone.ID).Scan(&request); err != nil {
 		t.Fatal(err)
 	}
 	ids := map[string]string{"group": group, "app": app.ID, "request": request, "account": someone.ID}
@@ -1158,8 +1157,8 @@ func TestE2EEveryAPIRouteRefusesWhoMayNotUseIt(t *testing.T) {
 			}
 			drain(resp)
 		case strings.HasPrefix(path, "/me") || strings.HasPrefix(path, "/apps/self") || path == "/scopes" ||
-			(method == "POST" && path == "/groups/"+group+"/requests"):
-			// The user's own, the machine API (its own token), a list anyone may read, and asking to join.
+			(method == "GET" && path == "/access-requests"):
+			// The user's own, the machine API (its own token), and lists anyone may read (each sees their own).
 		case strings.Contains(path, group) || strings.Contains(path, app.ID) || strings.Contains(path, request):
 			// A route for those who manage this group, app or request: the user manages none of them.
 			delegated++

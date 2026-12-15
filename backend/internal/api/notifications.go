@@ -28,15 +28,15 @@ func notificationsOf(w http.ResponseWriter, r *http.Request, accountID string) (
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return notificationsView{}, false
 	}
-	acct, err := db.GetAccount(accountID)
+	acct, err := db.GetAccount(r.Context(), accountID)
 	if err != nil {
 		return fail(err)
 	}
-	kinds, err := account.NotificationKindsFor(accountID)
+	kinds, err := account.NotificationKindsFor(r.Context(), accountID)
 	if err != nil {
 		return fail(err)
 	}
-	chosen, hour, err := db.NotificationSettings(accountID)
+	chosen, hour, err := db.NotificationSettings(r.Context(), accountID)
 	if err != nil {
 		return fail(err)
 	}
@@ -78,7 +78,7 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := httpx.AccountID(r)
-	kinds, err := account.NotificationKindsFor(id)
+	kinds, err := account.NotificationKindsFor(r.Context(), id)
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -95,11 +95,11 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := db.SetNotificationSettings(id, req.Settings, req.SummaryHour); err != nil {
+	if err := db.SetNotificationSettings(r.Context(), id, req.Settings, req.SummaryHour); err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	db.Audit("account.notifications_changed", id, "", httpx.ClientIP(r), nil)
+	db.Audit(r.Context(), "account.notifications_changed", id, "", httpx.ClientIP(r), nil)
 	if v, ok := notificationsOf(w, r, id); ok {
 		httpx.JSON(w, http.StatusOK, v)
 	}

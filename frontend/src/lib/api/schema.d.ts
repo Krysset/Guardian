@@ -531,7 +531,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/me/group-requests": {
+    "/me/access-requests": {
         parameters: {
             query?: never;
             header?: never;
@@ -539,23 +539,23 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The signed-in user's requests to join groups
-         * @description Their requests (open, and decided in the last 30 days), and the groups they may ask to join (requestable groups they are not in). Hidden groups are never requestable.
+         * The signed-in user's requests for access to apps
+         * @description Their requests (open, and decided in the last 30 days), and the apps they may ask for (requestable, enabled apps open to their groups only, that they may not sign in to yet).
          */
-        get: operations["listMyGroupRequests"];
+        get: operations["listMyAccessRequests"];
         put?: never;
         /**
-         * Ask to join a group
-         * @description Only requestable groups the user is not in (not_requestable), one open request per group (409 already_requested), 10 an hour (429). The group's owners, or Guardian admins when it has none, are emailed.
+         * Ask for access to an app
+         * @description Names the app only: whoever decides picks the group. Only apps the user may ask for (400 not_requestable), one open request per app (409 already_requested), 10 an hour (429). The owners of its linked groups are told (Guardian admins for a linked group without owners, or when nobody else would be). The app's admins as such are not.
          */
-        post: operations["askToJoinGroup"];
+        post: operations["askForAccess"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/me/group-requests/{request}": {
+    "/me/access-requests/{request}": {
         parameters: {
             query?: never;
             header?: never;
@@ -568,8 +568,51 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Withdraw a request to join a group */
-        delete: operations["withdrawMyGroupRequest"];
+        /** Withdraw a request for access */
+        delete: operations["withdrawMyAccessRequest"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open requests for access that the signed-in user decides
+         * @description For the owners of the app's linked groups, who can approve every request they see; every open request for Guardian admins. Oldest first. Each lists the app's groups this user may add the requester to; an app with no linked groups gives an administrator none, who may then only deny.
+         */
+        get: operations["listAccessRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-requests/{request}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A request to join a group. */
+                request: components["parameters"]["RequestID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve or deny a request for access
+         * @description An approval names group_id, one of the app's linked groups this user may add members to (400 group_not_offered), and adds the membership (until expires_at, if given). The requester is emailed. A request this user does not decide answers 404, as one that does not exist; one already decided or withdrawn answers 409 request_not_open; approving one from a disabled or deleted account answers 409 requester_unavailable (deny it instead). Approving into a group that gives rights (the administrators' group, or one that owns groups or apps) is a protected change (403 reauth_required), like adding the member directly.
+         */
+        post: operations["decideAccessRequest"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -890,52 +933,6 @@ export interface paths {
          *     (linked_elsewhere). A binding can never be removed or moved.
          */
         post: operations["bindGroup"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/groups/{group}/requests": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                group: components["parameters"]["GroupID"];
-            };
-            cookie?: never;
-        };
-        /**
-         * Open requests to join a group
-         * @description For the group's owners and Guardian admins. Oldest first.
-         */
-        get: operations["listGroupRequests"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/groups/{group}/requests/{request}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                group: components["parameters"]["GroupID"];
-                /** @description A request to join a group. */
-                request: components["parameters"]["RequestID"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Approve or deny a request to join
-         * @description An approval adds the membership (until expires_at, if given). The requester is emailed. A request already decided or withdrawn answers 409 request_not_open; approving one from a disabled or deleted account answers 409 requester_unavailable (deny it instead). Approving for a group that gives rights (one that owns groups or apps) is a protected change (403 reauth_required), like adding the member directly.
-         */
-        post: operations["decideGroupRequest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1564,19 +1561,15 @@ export interface components {
             bound_app_deleted_at?: string;
             /** @description Left out of its members' own group list. Apps still get it. */
             hidden: boolean;
-            /** @description People may ask to join it. Never together with hidden. */
-            requestable: boolean;
             /** @description Every new account joins it. */
             join_by_default: boolean;
-            /** @description Requests to join waiting for a decision. */
-            open_requests: number;
         };
-        GroupRequest: {
+        AccessRequest: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
-            group_id: string;
-            group_name: string;
+            app_id: string;
+            app_name: string;
             /** Format: uuid */
             account_id: string;
             username: string;
@@ -1591,6 +1584,20 @@ export interface components {
             decision?: "approved" | "denied" | "withdrawn";
             /** Format: date-time */
             decided_at?: string;
+            /**
+             * Format: uuid
+             * @description The group an approval added the requester to.
+             */
+            group_id?: string;
+            group_name?: string;
+        };
+        OfferedGroup: {
+            /** Format: uuid */
+            id: string;
+            display_name: string;
+            description: string;
+            /** @description The other apps the group is linked to */
+            other_apps: string[];
         };
         GroupMember: {
             /** Format: uuid */
@@ -1643,6 +1650,8 @@ export interface components {
              * @description The app's owner group: its members are the app's admins.
              */
             owner_group_id?: string;
+            /** @description People who may not sign in may ask for access; the owners of its linked groups (and Guardian admins) decide. */
+            requestable: boolean;
             /** @description The machine API gives every listed member's full claims, also of people who never signed in to the app. Set by Guardian admins. */
             member_details: boolean;
         };
@@ -1735,6 +1744,15 @@ export interface components {
         };
         /** @description Not signed in (error unauthorized). */
         Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The session could not be read because Guardian cannot reach its database right now (error unavailable). Not a sign-out: try again in a moment. */
+        SessionUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1842,6 +1860,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     deleteMe: {
@@ -1875,6 +1894,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     updateMe: {
@@ -1903,6 +1923,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     exportMe: {
@@ -1935,6 +1956,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     reauth: {
@@ -1992,6 +2014,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     startKeyReauth: {
@@ -2025,6 +2048,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     startTOTPSetup: {
@@ -2054,6 +2078,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeTOTP: {
@@ -2083,6 +2108,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     confirmTOTPSetup: {
@@ -2121,6 +2147,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     finishSetup: {
@@ -2154,6 +2181,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     startKeySetup: {
@@ -2179,6 +2207,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     finishKeySetup: {
@@ -2239,6 +2268,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeKey: {
@@ -2271,6 +2301,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     renameKey: {
@@ -2302,6 +2333,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     renewRecoveryCodes: {
@@ -2333,6 +2365,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     finishRecoveryCodes: {
@@ -2375,6 +2408,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     changeMyPassword: {
@@ -2402,6 +2436,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     startPasswordRemoval: {
@@ -2435,6 +2470,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     finishPasswordRemoval: {
@@ -2488,6 +2524,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     putMyPicture: {
@@ -2505,6 +2542,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             413: components["responses"]["ImageTooLarge"];
             415: components["responses"]["ImageUnsupported"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeMyPicture: {
@@ -2526,6 +2564,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     changeMyEmail: {
@@ -2577,6 +2616,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeMyEmail: {
@@ -2598,6 +2638,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     cancelMyPendingEmail: {
@@ -2618,6 +2659,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     getHome: {
@@ -2637,12 +2679,15 @@ export interface operations {
                 content: {
                     "application/json": {
                         site_name: string;
+                        /** @description Open requests for access this user decides (GET /access-requests). */
+                        requests_to_decide: number;
                         connected: components["schemas"]["HomeApp"][];
                         available: components["schemas"]["HomeApp"][];
                     };
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     getMyNotifications: {
@@ -2664,6 +2709,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     updateMyNotifications: {
@@ -2696,6 +2742,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["CrossOrigin"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listMySessions: {
@@ -2719,6 +2766,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     endMyOtherSessions: {
@@ -2739,6 +2787,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     endMySession: {
@@ -2762,6 +2811,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listMyApps: {
@@ -2785,6 +2835,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeMyApp: {
@@ -2809,6 +2860,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ProtectedChange"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listMyGroups: {
@@ -2843,16 +2895,15 @@ export interface operations {
                             member_count: number;
                             /** @description The linked apps' display names. */
                             apps: string[];
-                            /** @description Requests to join waiting for a decision. */
-                            open_requests: number;
                         }[];
                     };
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
-    listMyGroupRequests: {
+    listMyAccessRequests: {
         parameters: {
             query?: never;
             header?: never;
@@ -2861,19 +2912,20 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Requests and requestable groups. */
+            /** @description Requests and requestable apps. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        requests: components["schemas"]["GroupRequest"][];
+                        requests: components["schemas"]["AccessRequest"][];
                         requestable: {
                             /** Format: uuid */
                             id: string;
                             display_name: string;
                             description: string;
+                            logo_url?: string;
                             /** @description An open request exists. */
                             requested: boolean;
                         }[];
@@ -2881,9 +2933,10 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
-    askToJoinGroup: {
+    askForAccess: {
         parameters: {
             query?: never;
             header?: never;
@@ -2894,7 +2947,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** Format: uuid */
-                    group_id: string;
+                    app_id: string;
                     message?: string;
                 };
             };
@@ -2906,16 +2959,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GroupRequest"];
+                    "application/json": components["schemas"]["AccessRequest"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["Conflict"];
             429: components["responses"]["BadRequest"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
-    withdrawMyGroupRequest: {
+    withdrawMyAccessRequest: {
         parameters: {
             query?: never;
             header?: never;
@@ -2936,6 +2990,78 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
+        };
+    };
+    listAccessRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The open requests. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: (components["schemas"]["AccessRequest"] & {
+                            groups: components["schemas"]["OfferedGroup"][];
+                        })[];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
+        };
+    };
+    decideAccessRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A request to join a group. */
+                request: components["parameters"]["RequestID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    approve: boolean;
+                    /**
+                     * Format: uuid
+                     * @description With an approval only
+                     */
+                    group_id?: string;
+                    /**
+                     * Format: date-time
+                     * @description With an approval only.
+                     */
+                    expires_at?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The decided request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listAccounts: {
@@ -2972,6 +3098,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     createAccount: {
@@ -3005,6 +3132,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     getAccount: {
@@ -3030,6 +3158,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     deleteAccount: {
@@ -3054,6 +3183,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     updateAccount: {
@@ -3090,6 +3220,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listDeletedAccounts: {
@@ -3114,6 +3245,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     endAccountSessions: {
@@ -3137,6 +3269,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     getOverview: {
@@ -3159,6 +3292,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listScopes: {
@@ -3187,6 +3321,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     restoreAccount: {
@@ -3212,6 +3347,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     eraseAccount: {
@@ -3243,6 +3379,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     putAccountPicture: {
@@ -3262,6 +3399,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             413: components["responses"]["ImageTooLarge"];
             415: components["responses"]["ImageUnsupported"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeAccountPicture: {
@@ -3285,6 +3423,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     setAccountPassword: {
@@ -3315,6 +3454,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     resetAccountMFA: {
@@ -3354,6 +3494,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listGroups: {
@@ -3377,6 +3518,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     createGroup: {
@@ -3403,7 +3545,6 @@ export interface operations {
                      */
                     bound_app_id?: string;
                     hidden?: boolean;
-                    requestable?: boolean;
                     join_by_default?: boolean;
                 };
             };
@@ -3422,6 +3563,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     getGroup: {
@@ -3447,6 +3589,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     deleteGroup: {
@@ -3470,6 +3613,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     updateGroup: {
@@ -3488,10 +3632,8 @@ export interface operations {
                     description?: string;
                     /** @description A group id, or "" to remove the owner. */
                     owner_group_id?: string;
-                    /** @description Leave it out of its members' own group list. Not with requestable (hidden_requestable). */
+                    /** @description Leave it out of its members' own group list. */
                     hidden?: boolean;
-                    /** @description Let people ask to join. Turning it off withdraws the open requests. */
-                    requestable?: boolean;
                     /** @description Every account created from now on joins it. */
                     join_by_default?: boolean;
                 };
@@ -3511,6 +3653,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     bindGroup: {
@@ -3545,73 +3688,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-        };
-    };
-    listGroupRequests: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                group: components["parameters"]["GroupID"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The open requests. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        items: components["schemas"]["GroupRequest"][];
-                    };
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    decideGroupRequest: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                group: components["parameters"]["GroupID"];
-                /** @description A request to join a group. */
-                request: components["parameters"]["RequestID"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    approve: boolean;
-                    /**
-                     * Format: date-time
-                     * @description With an approval only.
-                     */
-                    expires_at?: string;
-                };
-            };
-        };
-        responses: {
-            /** @description The decided request. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GroupRequest"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     copyGroup: {
@@ -3649,6 +3726,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listGroupMembers: {
@@ -3676,6 +3754,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     addGroupMemberByLogin: {
@@ -3718,6 +3797,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     addGroupMember: {
@@ -3754,6 +3834,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeGroupMember: {
@@ -3779,6 +3860,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listApps: {
@@ -3803,6 +3885,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     createApp: {
@@ -3867,6 +3950,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     getApp: {
@@ -3893,6 +3977,8 @@ export interface operations {
                             id: string;
                             key: string;
                             display_name: string;
+                            /** @description The group has owners other than the administrators' group; they decide requests for access to the app. */
+                            managed: boolean;
                         }[];
                     };
                 };
@@ -3900,6 +3986,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     deleteApp: {
@@ -3924,6 +4011,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     updateApp: {
@@ -3975,6 +4063,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     setAppAccess: {
@@ -3994,6 +4083,8 @@ export interface operations {
                     group_ids?: string[];
                     machine_api?: boolean;
                     member_details?: boolean;
+                    /** @description People who may not sign in may ask for access. Turning it off (or the rule to anyone) withdraws the open requests. */
+                    requestable?: boolean;
                 };
             };
         };
@@ -4012,6 +4103,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     putAppLogo: {
@@ -4032,6 +4124,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             413: components["responses"]["ImageTooLarge"];
             415: components["responses"]["ImageUnsupported"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     removeAppLogo: {
@@ -4056,6 +4149,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     rotateAppSecret: {
@@ -4093,6 +4187,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     listAudit: {
@@ -4134,6 +4229,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["SessionUnavailable"];
         };
     };
     machineSelf: {

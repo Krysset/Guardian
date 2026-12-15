@@ -42,10 +42,12 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 ### Groups and apps
 - Groups decide who may sign in to which app and what the app is told. Owner groups manage members;
   single-app groups are bound to one app for good; memberships can expire.
-- Groups can be copied, hidden from their members, opened to requests to join (decided by their owners,
-  with emails both ways), and joined by every new account.
-- Notifications that are not about security (requests to join a group, for its owners or for Guardian
-  admins) come right away, in a daily summary at the hour each person chooses, or not at all.
+- Groups can be copied, hidden from their members, and joined by every new account.
+- People ask for access to an app (when the app allows it), never for a group: the owners of its linked
+  groups decide (and Guardian admins), and whoever approves picks the group, seeing what else it gives.
+  Emails both ways; a Requests page in the account area, and a count on Home.
+- Notifications that are not about security (requests for access, for the people who decide them) come
+  right away, in a daily summary at the hour each person chooses, or not at all.
 - App admins: an app's owner group manages the app, links only groups it owns, and reads the app's audit
   entries.
 
@@ -90,6 +92,19 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - The chart spreads the backend's and the UI's replicas over nodes by default (`spreadAcrossNodes`), and
   refuses `config.extraEnv` names it sets itself.
 - `/api/v1` answers 503 instead of 401 when the session cannot be read because the database is down.
+- Signing in while the database cannot answer shows "try again in a moment" (503) and logs the cause,
+  instead of counting it as a failed sign-in with an unknown account.
+- Reads stop when their caller goes away: every database call takes the request's context. Changes (POST,
+  PUT, PATCH, DELETE, and every write or transaction) run to the end regardless, so hanging up never skips
+  a rate limit, an audit entry or an email.
+- A read whose caller went away is counted as 499 in `guardian_http_requests_total` and logged at debug
+  level, not as a server error.
+- The clean-up runs hourly with its own statement limit (5 minutes instead of the 15 seconds meant for
+  requests), and logs one `clean-up done` line per run with how long it took and what it removed.
+- Consent: if the consent given before cannot be read, saving a new one fails (`server_error`) instead of
+  replacing it with only the scopes asked for this time.
+- Asking to join a group reads the group and who decides before saving the request: if a read fails, the
+  request fails and nothing is saved, instead of being saved and announced to nobody or as the wrong kind.
 - The log line while waiting for the schema says "waiting for the database schema to be applied (guardian
   migrate)".
 

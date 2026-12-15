@@ -9,6 +9,7 @@ package oidc
 // do with its own tokens. The management API keeps its own origin check (ALLOWED_ORIGINS).
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,8 +57,8 @@ func originAllowedFor(origin string, redirectURIs []string, anyPort bool) bool {
 // originRegistered reports whether any enabled app has a redirect URI at origin. The URIs are read at most
 // every CORSCacheFor, so preflights (which anyone can send, without credentials) cost no database query
 // each; a new app's origin works within that time.
-func originRegistered(origin string) bool {
-	return originAllowedFor(origin, registeredRedirectURIs(), true) // narrowed per app by corsForApp
+func originRegistered(ctx context.Context, origin string) bool {
+	return originAllowedFor(origin, registeredRedirectURIs(ctx), true) // narrowed per app by corsForApp
 }
 
 // CORSCacheFor is how long the registered origins are kept; tests set it to 0.
@@ -69,11 +70,11 @@ var corsCache struct {
 	at   time.Time
 }
 
-func registeredRedirectURIs() []string {
+func registeredRedirectURIs(ctx context.Context) []string {
 	corsCache.Lock()
 	defer corsCache.Unlock()
 	if time.Since(corsCache.at) >= CORSCacheFor {
-		if uris, err := db.EnabledAppRedirectURIs(); err == nil {
+		if uris, err := db.EnabledAppRedirectURIs(ctx); err == nil {
 			corsCache.uris, corsCache.at = uris, time.Now()
 		}
 	}
@@ -100,7 +101,7 @@ func corsApps(methods string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		w.Header().Add("Vary", "Origin")
-		allowed := origin != "" && originRegistered(origin)
+		allowed := origin != "" && originRegistered(r.Context(), origin)
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 		}

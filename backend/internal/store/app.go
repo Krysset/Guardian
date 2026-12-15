@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -21,14 +22,14 @@ const appColumns = `id, name, pretty_name, description, COALESCE('/media/' || lo
 	backchannel_logout_uris, is_first_party, access_token_ttl_seconds, refresh_mode, enabled,
 	ARRAY(SELECT scope_name FROM app_scope WHERE app_scope.app_id = app.id ORDER BY scope_name),
 	access_rule, ARRAY(SELECT group_id::text FROM app_group WHERE app_group.app_id = app.id ORDER BY 1), require_mfa,
-	signing_alg, COALESCE(owner_group_id::text, ''), member_details, require_pkce`
+	signing_alg, COALESCE(owner_group_id::text, ''), member_details, require_pkce, requestable`
 
 // appFields are the scan destinations for appColumns, in order; a query may select more after them.
 func appFields(a *App) []any {
 	return []any{&a.ID, &a.Name, &a.PrettyName, &a.Description, &a.LogoURL, &a.HomepageURL,
 		&a.ClientID, &a.ClientType, &a.MachineAPI, scanArray(&a.RedirectURIs), scanArray(&a.PostLogoutRedirectURIs),
 		scanArray(&a.BackchannelLogoutURIs), &a.IsFirstParty, &a.AccessTokenTTL, &a.RefreshMode, &a.Enabled,
-		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID, &a.MemberDetails, &a.RequirePKCE}
+		scanArray(&a.Scopes), &a.AccessRule, scanArray(&a.GroupIDs), &a.RequireMFA, &a.SigningAlg, &a.OwnerGroupID, &a.MemberDetails, &a.RequirePKCE, &a.Requestable}
 }
 
 func scanApp(s scanner) (App, error) {
@@ -44,8 +45,8 @@ type SingleAppGroup struct{ Key, DisplayName, Description string }
 // and the given single-app groups, bound to it and linked, with events in the same transaction: all or
 // nothing. An empty a.AccessRule means "groups": nobody may sign in until a group is linked or the rule is
 // changed.
-func AddApp(a App, scopes []string, secretHash string, groups []SingleAppGroup, events ...AuditEvent) (App, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func AddApp(ctx context.Context, a App, scopes []string, secretHash string, groups []SingleAppGroup, events ...AuditEvent) (App, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return App{}, err
 	}
@@ -105,12 +106,12 @@ func AddApp(a App, scopes []string, secretHash string, groups []SingleAppGroup, 
 	if err := tx.Commit(); err != nil {
 		return App{}, err
 	}
-	return GetApp(id)
+	return GetApp(ctx, id)
 }
 
 // RemoveApp deletes an app. Groups bound to it stay, bound to no app, with the time the app was deleted.
-func RemoveApp(id string, events ...AuditEvent) error {
-	tx, err := GetDatabaseConnection().Begin()
+func RemoveApp(ctx context.Context, id string, events ...AuditEvent) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -130,27 +131,27 @@ func RemoveApp(id string, events ...AuditEvent) error {
 	return tx.Commit()
 }
 
-func GetApp(id string) (App, error) {
+func GetApp(ctx context.Context, id string) (App, error) {
 	if !IsUUID(id) {
 		return App{}, sql.ErrNoRows
 	}
-	return scanApp(GetDatabaseConnection().QueryRow(`SELECT `+appColumns+` FROM app WHERE id = $1`, id))
+	return scanApp(pool(ctx).QueryRow(`SELECT `+appColumns+` FROM app WHERE id = $1`, id))
 }
 
-func GetAppByClientID(clientID string) (App, error) {
+func GetAppByClientID(ctx context.Context, clientID string) (App, error) {
 	if !IsUUID(clientID) {
 		return App{}, sql.ErrNoRows
 	}
-	return scanApp(GetDatabaseConnection().QueryRow(`SELECT `+appColumns+` FROM app WHERE client_id = $1`, clientID))
+	return scanApp(pool(ctx).QueryRow(`SELECT `+appColumns+` FROM app WHERE client_id = $1`, clientID))
 }
 
 // GetAppByClientIDAndSecret authenticates a confidential client in ONE query: it returns the app only if it
 // is enabled and secretHash matches one of its active secrets.
-func GetAppByClientIDAndSecret(clientID, secretHash string) (App, error) {
+func GetAppByClientIDAndSecret(ctx context.Context, clientID, secretHash string) (App, error) {
 	if !IsUUID(clientID) {
 		return App{}, sql.ErrNoRows
 	}
-	return scanApp(GetDatabaseConnection().QueryRow(
+	return scanApp(pool(ctx).QueryRow(
 		`SELECT `+appColumns+` FROM app
 		 WHERE client_id = $1 AND enabled
 		   AND EXISTS (SELECT 1 FROM app_secret s WHERE s.app_id = app.id AND s.secret_hash = $2
@@ -158,8 +159,8 @@ func GetAppByClientIDAndSecret(clientID, secretHash string) (App, error) {
 		clientID, secretHash))
 }
 
-func GetApps() ([]App, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT ` + appColumns + ` FROM app ORDER BY pretty_name`)
+func GetApps(ctx context.Context) ([]App, error) {
+	rows, err := pool(ctx).Query(`SELECT ` + appColumns + ` FROM app ORDER BY pretty_name`)
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +177,8 @@ func GetApps() ([]App, error) {
 }
 
 // GetScopes returns scope details (for the consent screen).
-func GetScopes(names []string) ([]Scope, error) {
-	rows, err := GetDatabaseConnection().Query(
+func GetScopes(ctx context.Context, names []string) ([]Scope, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT name, description, claims FROM scope WHERE name = ANY($1) ORDER BY name`, strArray(names))
 	if err != nil {
 		return nil, err
@@ -195,8 +196,8 @@ func GetScopes(names []string) ([]Scope, error) {
 }
 
 // ListScopes returns every standard scope (the ones not belonging to one app), for the app settings.
-func ListScopes() ([]Scope, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT name, description, claims FROM scope ORDER BY name`)
+func ListScopes(ctx context.Context) ([]Scope, error) {
+	rows, err := pool(ctx).Query(`SELECT name, description, claims FROM scope ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -220,13 +221,13 @@ var scopeClaims struct {
 }
 
 // ScopeClaims returns the claim names the scopes grant, each once.
-func ScopeClaims(scopes []string) []string {
+func ScopeClaims(ctx context.Context, scopes []string) []string {
 	scopeClaims.RLock()
 	m := scopeClaims.byName
 	scopeClaims.RUnlock()
 	for _, s := range scopes {
 		if _, ok := m[s]; !ok {
-			m = reloadScopeClaims()
+			m = reloadScopeClaims(ctx)
 			break
 		}
 	}
@@ -241,9 +242,9 @@ func ScopeClaims(scopes []string) []string {
 	return out
 }
 
-func reloadScopeClaims() map[string][]string {
+func reloadScopeClaims(ctx context.Context) map[string][]string {
 	m := map[string][]string{}
-	rows, err := GetDatabaseConnection().Query(`SELECT name, claims FROM scope`)
+	rows, err := pool(ctx).Query(`SELECT name, claims FROM scope`)
 	if err != nil {
 		slog.Error("failed to read the scopes", "error", err)
 		return m
@@ -271,8 +272,8 @@ type HomeApp struct {
 // AppsForHome returns the enabled apps with a homepage that the account may sign in to, by name, each
 // marked connected when the account has signed in to it before. The access rule is the same as at sign-in
 // (AccountMayUseApp).
-func AppsForHome(accountID string) ([]HomeApp, error) {
-	rows, err := GetDatabaseConnection().Query(
+func AppsForHome(ctx context.Context, accountID string) ([]HomeApp, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT `+appColumns+`,
 		        EXISTS (SELECT 1 FROM app_user u WHERE u.app_id = app.id AND u.account_id = $1)
 		 FROM app
@@ -300,11 +301,11 @@ func AppsForHome(accountID string) ([]HomeApp, error) {
 
 // AppAdminVia reports whether the account is one of the app's admins (an active member of its owner group),
 // and the owner group's key for the audit log.
-func AppAdminVia(accountID, appID string) (ownerKey string, ok bool, err error) {
+func AppAdminVia(ctx context.Context, accountID, appID string) (ownerKey string, ok bool, err error) {
 	if !IsUUID(appID) {
 		return "", false, nil
 	}
-	err = GetDatabaseConnection().QueryRow(
+	err = pool(ctx).QueryRow(
 		`SELECT o.key FROM app a
 		 JOIN user_group o ON o.id = a.owner_group_id
 		 JOIN group_member m ON m.group_id = o.id AND m.account_id = $1 AND `+activeMember+`
@@ -316,8 +317,8 @@ func AppAdminVia(accountID, appID string) (ownerKey string, ok bool, err error) 
 }
 
 // AppsAdministeredBy returns the apps the account is an admin of, by name.
-func AppsAdministeredBy(accountID string) ([]App, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT `+appColumns+` FROM app
+func AppsAdministeredBy(ctx context.Context, accountID string) ([]App, error) {
+	rows, err := pool(ctx).Query(`SELECT `+appColumns+` FROM app
 		WHERE EXISTS (SELECT 1 FROM group_member m WHERE m.group_id = app.owner_group_id AND m.account_id = $1 AND `+activeMember+`)
 		ORDER BY pretty_name`, accountID)
 	if err != nil {
@@ -337,9 +338,9 @@ func AppsAdministeredBy(accountID string) ([]App, error) {
 
 // EnabledAppRedirectURIs returns the redirect URIs of every enabled app, for CORS: the browser origins that
 // may call the token, userinfo and revocation endpoints.
-func EnabledAppRedirectURIs() ([]string, error) {
+func EnabledAppRedirectURIs(ctx context.Context) ([]string, error) {
 	var uris []string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT COALESCE(array_agg(DISTINCT u), '{}') FROM app, unnest(redirect_uris) AS u WHERE enabled`).Scan(scanArray(&uris))
 	return uris, err
 }

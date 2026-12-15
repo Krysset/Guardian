@@ -69,6 +69,40 @@ How Guardian is built and why. `docs/ROADMAP.md` (section 2) lists every design 
 | **A trace id per request**, accepted from `traceparent` | One id ties together the answer (`X-Trace-Id`, `trace_id` in errors, the reference on error pages), every log line of the request, and the emails and back-channel logouts it queued (sent on as `traceparent`). A server error or a panic is logged once, with its cause, route and stack. No tracing backend is needed: the logs are searched for the id. |
 | Graceful shutdown, `/healthz`, `/readyz`, bounded DB pool | Rolling deployments without dropped requests; Postgres connections stay bounded. |
 
+## Packages and the path of a request
+
+The backend is one binary (`backend/cmd/guardian`); everything else is under `backend/internal`:
+
+| Package | What it holds |
+|---|---|
+| `server` | Starts everything: config, database, keys, background jobs, the public and internal routers, shutdown. |
+| `oidc` | The OpenID Connect endpoints: `/authorize`, consent, `/token`, `/revoke`, `/userinfo`, `/logout`, discovery, keys. |
+| `web` | The sign-in pages (server-rendered): sign-in, sign-up, password, two-factor, confirmation links. |
+| `api` | The JSON API (`/api/v1`) the management UI and machine clients use; `api/openapi.yaml` describes it. |
+| `internalapi` | `/metrics`, `/healthz`, `/readyz`, on a port only reachable in the cluster. |
+| `account` | What happens to accounts whatever asks for it: sign-up, confirmation, re-authentication, requests for access, notifications. |
+| `auth`, `passkey` | Passwords, TOTP, tokens and keys; passkeys (WebAuthn). |
+| `store` | Every database read and write, the schema and its migrations, the background clean-up. |
+| `httpx` | What every handler shares: middleware, sessions, CSRF, client address, errors and how they are answered and logged. |
+| `fault` | The catalogue of errors (see Decisions). |
+| `config`, `settings` | `config` reads the environment at start; `settings` holds the settings in force, which admins can change while running (`settings.Get()`). |
+| `logout`, `mail`, `media`, `s3`, `backup`, `theme`, `tlspolicy`, `trace` | Back-channel logout delivery, email, pictures and their storage, backups, the theme, TLS settings, trace ids. |
+| `testutil` | Helpers for tests only. |
+
+A request to the public port passes, in this order:
+
+1. **`Trace`**: gives the request its trace id (or takes it from `traceparent`); every log line after this carries it.
+2. **`Metrics`**: counts the answer and its duration by route. A read (`GET`, `HEAD`, `OPTIONS`) whose caller went away before the answer is counted as **499**, not as a server error.
+3. **`Recover`**: a panic becomes a logged 500 instead of a dropped connection.
+4. **`HSTS`**, **`MaxBody`**: the security header; the 1 MiB body cap.
+5. **`FinishChanges`**: a change (`POST`, `PUT`, `PATCH`, `DELETE`) is finished even if its caller goes away, because stopping halfway would leave it unclear what happened. A read is not: its context ends with the caller.
+6. The route: `oidc`, `web` or `api`. The session is read from its cookie (`httpx`); a database error there answers 503, not "signed out".
+7. **`store`**: reads use the request's context, so an abandoned read stops at the database (`pool(ctx)`); writes and transactions run without it, for the same reason as step 5. Every statement also has the database's own limits (`DB_STATEMENT_TIMEOUT`, 15 seconds; `DB_LOCK_TIMEOUT`, 5), and the HTTP server gives a request 30 seconds to be read and 30 to be answered.
+
+Errors are answered through `httpx.Fail`/`LogProblem`: the reason from `fault` goes to the caller, the cause to the log, once, with the trace id. A read abandoned by its caller is logged at debug level only: nothing went wrong on Guardian's side.
+
+The background clean-up (`store.StartMaintenance`) runs hourly, outside any request. Each of its deletes has its own statement limit (5 minutes) instead of the 15 seconds meant for requests, and every run logs one `clean-up done` line with what it removed.
+
 ## Load and when to worry
 
 The steady load is refreshes: about `signed-in users × apps ÷ token lifetime` per second. 10,000 signed-in

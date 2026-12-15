@@ -13,7 +13,7 @@ import (
 
 func inGroup(t *testing.T, a db.Account, key string) bool {
 	t.Helper()
-	ok, err := db.AccountInGroup(a.ID, key)
+	ok, err := db.AccountInGroup(t.Context(), a.ID, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func inGroup(t *testing.T, a db.Account, key string) bool {
 
 func appGroups(t *testing.T, a db.Account, app db.App) []string {
 	t.Helper()
-	keys, err := db.AccountAppGroups(a.ID, app.ID)
+	keys, err := db.AccountAppGroups(t.Context(), a.ID, app.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,11 +31,11 @@ func appGroups(t *testing.T, a db.Account, app db.App) []string {
 
 func mayUse(t *testing.T, a db.Account, app db.App) bool {
 	t.Helper()
-	fresh, err := db.GetApp(app.ID) // the rule and the links may have changed since app was loaded
+	fresh, err := db.GetApp(t.Context(), app.ID) // the rule and the links may have changed since app was loaded
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := db.AccountMayUseApp(a.ID, fresh)
+	ok, err := db.AccountMayUseApp(t.Context(), a.ID, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,13 +78,13 @@ func TestAnAppOnlySeesTheGroupsLinkedToIt(t *testing.T) {
 	}
 
 	// changes apply to the very next question
-	if err := db.RemoveGroupMember(finance, alice.ID); err != nil {
+	if err := db.RemoveGroupMember(t.Context(), finance, alice.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := appGroups(t, alice, wiki); len(got) != 0 {
 		t.Errorf("after removal wiki still sees %v", got)
 	}
-	if err := db.SetAppAccess(wiki.ID, "anyone", []string{hr}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), wiki.ID, "anyone", []string{hr}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := appGroups(t, alice, wiki); !slices.Equal(got, []string{"hr-sensitive"}) {
@@ -92,7 +92,7 @@ func TestAnAppOnlySeesTheGroupsLinkedToIt(t *testing.T) {
 	}
 
 	// the group reports its links and its member count
-	g, err := db.GetGroup(hr)
+	g, err := db.GetGroup(t.Context(), hr)
 	if err != nil || g.MemberCount != 1 || !slices.Equal(g.AppIDs, []string{wiki.ID}) {
 		t.Errorf("group = %+v (%v), want 1 member and the wiki link", g, err)
 	}
@@ -106,13 +106,13 @@ func TestExpiredMembershipsDoNotCount(t *testing.T) {
 	erin := testutil.CreateAccount(t, "erin")
 
 	soon := time.Now().Add(time.Hour)
-	if err := db.AddGroupMember(staff, erin.ID, "", &soon); err != nil {
+	if err := db.AddGroupMember(t.Context(), staff, erin.ID, "", &soon); err != nil {
 		t.Fatal(err)
 	}
 	if !inGroup(t, erin, "staff") || !mayUse(t, erin, app) || len(appGroups(t, erin, app)) != 1 {
 		t.Fatal("a membership that expires in the future must count")
 	}
-	members, _ := db.ListGroupMembers(staff)
+	members, _ := db.ListGroupMembers(t.Context(), staff)
 	if len(members) != 1 || members[0].Username != "erin" || members[0].ExpiresAt == nil {
 		t.Errorf("members = %+v, want erin with an expiry", members)
 	}
@@ -121,15 +121,15 @@ func TestExpiredMembershipsDoNotCount(t *testing.T) {
 	if inGroup(t, erin, "staff") || mayUse(t, erin, app) || len(appGroups(t, erin, app)) != 0 {
 		t.Error("an expired membership still counts")
 	}
-	if members, _ := db.ListGroupMembers(staff); len(members) != 0 {
+	if members, _ := db.ListGroupMembers(t.Context(), staff); len(members) != 0 {
 		t.Errorf("expired members are still listed: %+v", members)
 	}
-	if g, _ := db.GetGroup(staff); g.MemberCount != 0 {
+	if g, _ := db.GetGroup(t.Context(), staff); g.MemberCount != 0 {
 		t.Errorf("member count = %d, want 0", g.MemberCount)
 	}
 
 	// adding again renews the membership instead of failing on the old row
-	if err := db.AddGroupMember(staff, erin.ID, "", nil); err != nil {
+	if err := db.AddGroupMember(t.Context(), staff, erin.ID, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !inGroup(t, erin, "staff") {
@@ -145,7 +145,7 @@ func TestAppAccessRule(t *testing.T) {
 	testutil.AddMember(t, team, member.ID)
 
 	// an app created without saying anything is closed
-	closed, err := db.AddApp(db.App{Name: "closed", PrettyName: "Closed", Description: "d", ClientType: "public",
+	closed, err := db.AddApp(t.Context(), db.App{Name: "closed", PrettyName: "Closed", Description: "d", ClientType: "public",
 		RedirectURIs: []string{"https://closed.test/cb"}}, []string{"openid"}, "", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -157,14 +157,14 @@ func TestAppAccessRule(t *testing.T) {
 		t.Error("an app with the groups rule and no linked group must admit nobody")
 	}
 
-	if err := db.SetAppAccess(closed.ID, "groups", []string{team}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), closed.ID, "groups", []string{team}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !mayUse(t, member, closed) || mayUse(t, outsider, closed) {
 		t.Error("with the groups rule only members of a linked group may sign in")
 	}
 
-	if err := db.SetAppAccess(closed.ID, "anyone", []string{team}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), closed.ID, "anyone", []string{team}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !mayUse(t, member, closed) || !mayUse(t, outsider, closed) {
@@ -173,16 +173,16 @@ func TestAppAccessRule(t *testing.T) {
 
 	// linking a group that does not exist is refused, and nothing changes
 	unknown := "00000000-0000-0000-0000-000000000000"
-	if err := db.SetAppAccess(closed.ID, "groups", []string{unknown}, nil, nil); !errors.Is(err, db.ErrGroupNotFound) {
+	if err := db.SetAppAccess(t.Context(), closed.ID, "groups", []string{unknown}, nil, nil, nil); !errors.Is(err, db.ErrGroupNotFound) {
 		t.Errorf("unknown group: %v, want ErrGroupNotFound", err)
 	}
-	if fresh, _ := db.GetApp(closed.ID); fresh.AccessRule != "anyone" || !slices.Equal(fresh.GroupIDs, []string{team}) {
+	if fresh, _ := db.GetApp(t.Context(), closed.ID); fresh.AccessRule != "anyone" || !slices.Equal(fresh.GroupIDs, []string{team}) {
 		t.Errorf("a failed change must leave the app untouched, got %q %v", fresh.AccessRule, fresh.GroupIDs)
 	}
-	if err := db.SetAppAccess(unknown, "anyone", nil, nil, nil); !errors.Is(err, sql.ErrNoRows) {
+	if err := db.SetAppAccess(t.Context(), unknown, "anyone", nil, nil, nil, nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("unknown app: %v, want sql.ErrNoRows", err)
 	}
-	if _, err := db.AddApp(db.App{Name: "typo", PrettyName: "Typo", Description: "d", ClientType: "public",
+	if _, err := db.AddApp(t.Context(), db.App{Name: "typo", PrettyName: "Typo", Description: "d", ClientType: "public",
 		RedirectURIs: []string{"https://typo.test/cb"}, GroupIDs: []string{unknown}}, []string{"openid"}, "", nil); !errors.Is(err, db.ErrGroupNotFound) {
 		t.Errorf("creating an app with an unknown group: %v, want ErrGroupNotFound", err)
 	}
@@ -200,16 +200,16 @@ func TestBuiltInGroupsAreProtected(t *testing.T) {
 	other := testutil.Group(t, "other", "")
 	name := "Renamed"
 
-	if err := db.DeleteGroup(admins); !errors.Is(err, db.ErrSystemGroup) {
+	if err := db.DeleteGroup(t.Context(), admins); !errors.Is(err, db.ErrSystemGroup) {
 		t.Errorf("deleting the administrators group: %v, want ErrSystemGroup", err)
 	}
-	if err := db.UpdateGroup(admins, db.GroupUpdate{DisplayName: &name}); !errors.Is(err, db.ErrSystemGroup) {
+	if err := db.UpdateGroup(t.Context(), admins, db.GroupUpdate{DisplayName: &name}); !errors.Is(err, db.ErrSystemGroup) {
 		t.Errorf("renaming the administrators group: %v, want ErrSystemGroup", err)
 	}
-	if err := db.UpdateGroup(admins, db.GroupUpdate{OwnerGroupID: &other}); !errors.Is(err, db.ErrSystemGroup) {
+	if err := db.UpdateGroup(t.Context(), admins, db.GroupUpdate{OwnerGroupID: &other}); !errors.Is(err, db.ErrSystemGroup) {
 		t.Errorf("giving the administrators group an owner: %v, want ErrSystemGroup", err)
 	}
-	if g, _ := db.GetGroup(admins); g.DisplayName == name || g.OwnerGroupID != "" || !g.IsSystem {
+	if g, _ := db.GetGroup(t.Context(), admins); g.DisplayName == name || g.OwnerGroupID != "" || !g.IsSystem {
 		t.Errorf("the administrators group was changed: %+v", g)
 	}
 }
@@ -218,35 +218,35 @@ func TestBuiltInGroupsAreProtected(t *testing.T) {
 func TestGroupKeysAreUniqueAndOwnersMustBeOtherGroups(t *testing.T) {
 	testutil.Reset(t)
 	a := testutil.Group(t, "alpha", "")
-	if _, err := db.CreateGroup("alpha", "Again", "", "", ""); !db.IsUniqueViolation(err) {
+	if _, err := db.CreateGroup(t.Context(), "alpha", "Again", "", "", ""); !db.IsUniqueViolation(err) {
 		t.Errorf("duplicate key: %v, want a unique violation", err)
 	}
 	unknown := "00000000-0000-0000-0000-000000000000"
-	if _, err := db.CreateGroup("beta", "Beta", "", unknown, ""); !errors.Is(err, db.ErrInvalidOwner) {
+	if _, err := db.CreateGroup(t.Context(), "beta", "Beta", "", unknown, ""); !errors.Is(err, db.ErrInvalidOwner) {
 		t.Errorf("unknown owner at creation: %v, want ErrInvalidOwner", err)
 	}
-	if err := db.UpdateGroup(a, db.GroupUpdate{OwnerGroupID: &a}); !errors.Is(err, db.ErrInvalidOwner) {
+	if err := db.UpdateGroup(t.Context(), a, db.GroupUpdate{OwnerGroupID: &a}); !errors.Is(err, db.ErrInvalidOwner) {
 		t.Errorf("a group owning itself: %v, want ErrInvalidOwner", err)
 	}
-	if err := db.UpdateGroup(a, db.GroupUpdate{OwnerGroupID: &unknown}); !errors.Is(err, db.ErrInvalidOwner) {
+	if err := db.UpdateGroup(t.Context(), a, db.GroupUpdate{OwnerGroupID: &unknown}); !errors.Is(err, db.ErrInvalidOwner) {
 		t.Errorf("unknown owner on update: %v, want ErrInvalidOwner", err)
 	}
-	if err := db.UpdateGroup(unknown, db.GroupUpdate{}); !errors.Is(err, db.ErrGroupNotFound) {
+	if err := db.UpdateGroup(t.Context(), unknown, db.GroupUpdate{}); !errors.Is(err, db.ErrGroupNotFound) {
 		t.Errorf("updating an unknown group: %v, want ErrGroupNotFound", err)
 	}
-	if err := db.DeleteGroup(unknown); !errors.Is(err, db.ErrGroupNotFound) {
+	if err := db.DeleteGroup(t.Context(), unknown); !errors.Is(err, db.ErrGroupNotFound) {
 		t.Errorf("deleting an unknown group: %v, want ErrGroupNotFound", err)
 	}
 
 	// an update changes only what it names, and never the key
 	name, desc := "Alpha team", "The first team"
-	if err := db.UpdateGroup(a, db.GroupUpdate{DisplayName: &name}); err != nil {
+	if err := db.UpdateGroup(t.Context(), a, db.GroupUpdate{DisplayName: &name}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateGroup(a, db.GroupUpdate{Description: &desc}); err != nil {
+	if err := db.UpdateGroup(t.Context(), a, db.GroupUpdate{Description: &desc}); err != nil {
 		t.Fatal(err)
 	}
-	g, _ := db.GetGroup(a)
+	g, _ := db.GetGroup(t.Context(), a)
 	if g.Key != "alpha" || g.DisplayName != name || g.Description != desc {
 		t.Errorf("group = %+v", g)
 	}
@@ -263,7 +263,7 @@ func TestGroupOwnersAreTheMembersOfTheOwnerGroup(t *testing.T) {
 	testutil.AddMember(t, leads, lead.ID)
 	testutil.AddMember(t, users, user.ID)
 
-	if key, ok, err := db.OwnsGroup(lead.ID, users); err != nil || !ok || key != "billing-leads" {
+	if key, ok, err := db.OwnsGroup(t.Context(), lead.ID, users); err != nil || !ok || key != "billing-leads" {
 		t.Errorf("lead owns billing-users: key %q ok %v err %v", key, ok, err)
 	}
 	for name, c := range map[string]struct{ account, group string }{
@@ -273,25 +273,25 @@ func TestGroupOwnersAreTheMembersOfTheOwnerGroup(t *testing.T) {
 		"an owner, for the administrators":   {lead.ID, testutil.GroupID(t, db.AdminGroupKey)},
 		"an owner, for a group that is gone": {lead.ID, "00000000-0000-0000-0000-000000000000"},
 	} {
-		if _, ok, err := db.OwnsGroup(c.account, c.group); err != nil || ok {
+		if _, ok, err := db.OwnsGroup(t.Context(), c.account, c.group); err != nil || ok {
 			t.Errorf("%s must not count as an owner (ok %v, err %v)", name, ok, err)
 		}
 	}
-	owned, err := db.ListGroupsOwnedBy(lead.ID)
+	owned, err := db.ListGroupsOwnedBy(t.Context(), lead.ID)
 	if err != nil || len(owned) != 1 || owned[0].Key != "billing-users" {
 		t.Errorf("groups owned by lead = %+v (%v), want only billing-users", owned, err)
 	}
 
 	// ownership follows membership of the owner group, at once
 	expireMembership(t, leads, lead.ID)
-	if _, ok, _ := db.OwnsGroup(lead.ID, users); ok {
+	if _, ok, _ := db.OwnsGroup(t.Context(), lead.ID, users); ok {
 		t.Error("an expired membership of the owner group still gives ownership")
 	}
 	// deleting the owner group leaves the owned group without an owner, not deleted
-	if err := db.DeleteGroup(leads); err != nil {
+	if err := db.DeleteGroup(t.Context(), leads); err != nil {
 		t.Fatal(err)
 	}
-	if g, err := db.GetGroup(users); err != nil || g.OwnerGroupID != "" || g.MemberCount != 1 {
+	if g, err := db.GetGroup(t.Context(), users); err != nil || g.OwnerGroupID != "" || g.MemberCount != 1 {
 		t.Errorf("after deleting its owner group: %+v (%v)", g, err)
 	}
 }
@@ -306,7 +306,7 @@ func TestDeletingAGroupRemovesItsMembershipsAndAppLinks(t *testing.T) {
 	if !mayUse(t, temp, app) {
 		t.Fatal("setup: the member must have access")
 	}
-	if err := db.DeleteGroup(g); err != nil {
+	if err := db.DeleteGroup(t.Context(), g); err != nil {
 		t.Fatal(err)
 	}
 	if mayUse(t, temp, app) || inGroup(t, temp, "temps") {
@@ -322,32 +322,32 @@ func TestDeletingAGroupRemovesItsMembershipsAndAppLinks(t *testing.T) {
 func TestTheLastAdministratorCannotBeRemoved(t *testing.T) {
 	testutil.Reset(t)
 	admins := testutil.GroupID(t, db.AdminGroupKey)
-	seeded, _, _ := db.GetAccountByUsername("admin")
+	seeded, _, _ := db.GetAccountByUsername(t.Context(), "admin")
 	later := time.Now().Add(24 * time.Hour)
 
 	// the seeded admin is the only one
-	if err := db.RemoveGroupMember(admins, seeded.ID); !errors.Is(err, db.ErrLastAdmin) {
+	if err := db.RemoveGroupMember(t.Context(), admins, seeded.ID); !errors.Is(err, db.ErrLastAdmin) {
 		t.Errorf("removing the only administrator: %v, want ErrLastAdmin", err)
 	}
-	if err := db.AddGroupMember(admins, seeded.ID, "", &later); !errors.Is(err, db.ErrLastAdmin) {
+	if err := db.AddGroupMember(t.Context(), admins, seeded.ID, "", &later); !errors.Is(err, db.ErrLastAdmin) {
 		t.Errorf("giving the only administrator an expiry: %v, want ErrLastAdmin", err)
 	}
-	if _, err := db.SoftDeleteAccount(seeded.ID, ""); !errors.Is(err, db.ErrLastAdmin) {
+	if _, err := db.SoftDeleteAccount(t.Context(), seeded.ID, ""); !errors.Is(err, db.ErrLastAdmin) {
 		t.Errorf("deleting the only administrator: %v, want ErrLastAdmin", err)
 	}
-	if ok, _ := db.IsAdmin(seeded.ID); !ok {
+	if ok, _ := db.IsAdmin(t.Context(), seeded.ID); !ok {
 		t.Fatal("the refused changes must leave the administrator in place")
 	}
-	if got, _ := db.GetAccount(seeded.ID); got.ID == "" {
+	if got, _ := db.GetAccount(t.Context(), seeded.ID); got.ID == "" {
 		t.Fatal("the administrator's account was deleted despite the refusal")
 	}
 
 	// an administrator whose membership expires does not make the first one removable
 	temp := testutil.CreateAccount(t, "temp-admin")
-	if err := db.AddGroupMember(admins, temp.ID, "", &later); err != nil {
+	if err := db.AddGroupMember(t.Context(), admins, temp.ID, "", &later); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RemoveGroupMember(admins, seeded.ID); !errors.Is(err, db.ErrLastAdmin) {
+	if err := db.RemoveGroupMember(t.Context(), admins, seeded.ID); !errors.Is(err, db.ErrLastAdmin) {
 		t.Errorf("only a temporary administrator would remain: %v, want ErrLastAdmin", err)
 	}
 
@@ -355,26 +355,26 @@ func TestTheLastAdministratorCannotBeRemoved(t *testing.T) {
 	disabled := testutil.CreateAccount(t, "disabled-admin")
 	testutil.AddMember(t, admins, disabled.ID)
 	testutil.Exec(t, `UPDATE account SET status = 'disabled' WHERE id = $1`, disabled.ID)
-	if err := db.RemoveGroupMember(admins, seeded.ID); !errors.Is(err, db.ErrLastAdmin) {
+	if err := db.RemoveGroupMember(t.Context(), admins, seeded.ID); !errors.Is(err, db.ErrLastAdmin) {
 		t.Errorf("only a disabled administrator would remain: %v, want ErrLastAdmin", err)
 	}
 
 	// a second permanent, active administrator does
 	second := testutil.AdminAccount(t, "second-admin")
-	if err := db.RemoveGroupMember(admins, seeded.ID); err != nil {
+	if err := db.RemoveGroupMember(t.Context(), admins, seeded.ID); err != nil {
 		t.Fatalf("with a second administrator the first must be removable: %v", err)
 	}
-	if ok, _ := db.IsAdmin(seeded.ID); ok {
+	if ok, _ := db.IsAdmin(t.Context(), seeded.ID); ok {
 		t.Error("the removed administrator is still an administrator")
 	}
 	// ...and now the second one is the last
-	if _, err := db.SoftDeleteAccount(second.ID, ""); !errors.Is(err, db.ErrLastAdmin) {
+	if _, err := db.SoftDeleteAccount(t.Context(), second.ID, ""); !errors.Is(err, db.ErrLastAdmin) {
 		t.Errorf("deleting the administrator that is now the last: %v, want ErrLastAdmin", err)
 	}
 	// removing someone from another group is never affected by the rule
 	other := testutil.Group(t, "other", "")
 	testutil.AddMember(t, other, second.ID)
-	if err := db.RemoveGroupMember(other, second.ID); err != nil {
+	if err := db.RemoveGroupMember(t.Context(), other, second.ID); err != nil {
 		t.Errorf("removing the last administrator from an ordinary group: %v", err)
 	}
 }
@@ -382,13 +382,13 @@ func TestTheLastAdministratorCannotBeRemoved(t *testing.T) {
 func TestAdministratorsRemovingEachOtherAtTheSameTimeLeaveOne(t *testing.T) {
 	testutil.Reset(t)
 	admins := testutil.GroupID(t, db.AdminGroupKey)
-	seeded, _, _ := db.GetAccountByUsername("admin")
+	seeded, _, _ := db.GetAccountByUsername(t.Context(), "admin")
 	second := testutil.AdminAccount(t, "second-admin")
 
 	for round := 0; round < 5; round++ {
 		errs := make(chan error, 2)
-		go func() { errs <- db.RemoveGroupMember(admins, seeded.ID) }()
-		go func() { errs <- db.RemoveGroupMember(admins, second.ID) }()
+		go func() { errs <- db.RemoveGroupMember(t.Context(), admins, seeded.ID) }()
+		go func() { errs <- db.RemoveGroupMember(t.Context(), admins, second.ID) }()
 		refused := 0
 		for i := 0; i < 2; i++ {
 			if err := <-errs; errors.Is(err, db.ErrLastAdmin) {
@@ -414,13 +414,13 @@ func TestADeletedAccountLeavesItsGroups(t *testing.T) {
 	g := testutil.Group(t, "crew", "")
 	gone := testutil.AdminAccount(t, "gone")
 	testutil.AddMember(t, g, gone.ID)
-	if _, err := db.SoftDeleteAccount(gone.ID, ""); err != nil {
+	if _, err := db.SoftDeleteAccount(t.Context(), gone.ID, ""); err != nil {
 		t.Fatalf("deleting one of two administrators: %v", err)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM group_member WHERE account_id = $1`, gone.ID); n != 0 {
 		t.Errorf("a deleted account still has %d memberships", n)
 	}
-	if ok, _ := db.IsAdmin(gone.ID); ok {
+	if ok, _ := db.IsAdmin(t.Context(), gone.ID); ok {
 		t.Error("a deleted account is still an administrator")
 	}
 }
@@ -441,14 +441,14 @@ func TestLeavingAGroupNotifiesOnlyTheAppsLinkedToIt(t *testing.T) {
 	ended, _ := testutil.Session(t, user.ID)
 	for _, s := range []string{live.ID, ended.ID} {
 		for _, app := range []db.App{linked, unlinked, noHook} {
-			db.TrackSessionApp(s, app.ID)
+			db.TrackSessionApp(t.Context(), s, app.ID)
 		}
 	}
-	if _, err := db.RevokeSession(ended.ID); err != nil {
+	if _, err := db.RevokeSession(t.Context(), ended.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	notices, err := db.GroupChangeLogoutNotices(user.ID, finance)
+	notices, err := db.GroupChangeLogoutNotices(t.Context(), user.ID, finance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestLeavingAGroupNotifiesOnlyTheAppsLinkedToIt(t *testing.T) {
 		t.Fatalf("notices = %+v, want one for billing and the live session only", notices)
 	}
 	// someone who was never signed in to anything causes no notices
-	if none, err := db.GroupChangeLogoutNotices(testutil.CreateAccount(t, "dave").ID, finance); err != nil || len(none) != 0 {
+	if none, err := db.GroupChangeLogoutNotices(t.Context(), testutil.CreateAccount(t, "dave").ID, finance); err != nil || len(none) != 0 {
 		t.Errorf("notices for an account without sessions: %+v, %v", none, err)
 	}
 }
@@ -469,51 +469,51 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 	wiki, _ := testutil.CreateApp(t, "wiki", testutil.AppOptions{})
 
 	// created bound: linked to its app, and to no other
-	bound, err := db.CreateGroup("grafana-admins", "Grafana admins", "", "", grafana.ID)
+	bound, err := db.CreateGroup(t.Context(), "grafana-admins", "Grafana admins", "", "", grafana.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, _ := db.GetGroup(bound)
+	g, _ := db.GetGroup(t.Context(), bound)
 	if !g.SingleApp || g.BoundAppID != grafana.ID || g.BoundAt == nil || !slices.Equal(g.AppIDs, []string{grafana.ID}) {
 		t.Fatalf("bound group = %+v", g)
 	}
-	if err := db.SetAppAccess(wiki.ID, "groups", []string{bound}, nil, nil); !errors.Is(err, db.ErrGroupBound) {
+	if err := db.SetAppAccess(t.Context(), wiki.ID, "groups", []string{bound}, nil, nil, nil); !errors.Is(err, db.ErrGroupBound) {
 		t.Errorf("linking a bound group to another app: %v", err)
 	}
-	if _, err := db.AddApp(db.App{Name: "other", PrettyName: "Other", ClientType: "public", RedirectURIs: []string{"https://o.test/cb"},
+	if _, err := db.AddApp(t.Context(), db.App{Name: "other", PrettyName: "Other", ClientType: "public", RedirectURIs: []string{"https://o.test/cb"},
 		GroupIDs: []string{bound}}, nil, "", nil); !errors.Is(err, db.ErrGroupBound) {
 		t.Errorf("a new app linked to a bound group: %v", err)
 	}
 	// its own app may unlink and link it again
-	if err := db.SetAppAccess(grafana.ID, "groups", nil, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), grafana.ID, "groups", nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAppAccess(grafana.ID, "groups", []string{bound}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), grafana.ID, "groups", []string{bound}, nil, nil, nil); err != nil {
 		t.Errorf("linking a bound group to its own app: %v", err)
 	}
 	// a binding never moves
-	if err := db.BindGroup(bound, wiki.ID); !errors.Is(err, db.ErrAlreadyBound) {
+	if err := db.BindGroup(t.Context(), bound, wiki.ID); !errors.Is(err, db.ErrAlreadyBound) {
 		t.Errorf("binding again: %v", err)
 	}
 
 	// an existing group can be bound only while it is linked to no other app
 	plain := testutil.Group(t, "readers", "")
-	if err := db.SetAppAccess(wiki.ID, "groups", []string{plain}, nil, nil); err != nil {
+	if err := db.SetAppAccess(t.Context(), wiki.ID, "groups", []string{plain}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindGroup(plain, grafana.ID); !errors.Is(err, db.ErrLinkedElsewhere) {
+	if err := db.BindGroup(t.Context(), plain, grafana.ID); !errors.Is(err, db.ErrLinkedElsewhere) {
 		t.Errorf("binding a group linked to another app: %v", err)
 	}
-	if err := db.BindGroup(plain, wiki.ID); err != nil {
+	if err := db.BindGroup(t.Context(), plain, wiki.ID); err != nil {
 		t.Errorf("binding a group to the app it is linked to: %v", err)
 	}
-	if err := db.BindGroup(testutil.GroupID(t, db.AdminGroupKey), grafana.ID); !errors.Is(err, db.ErrSystemGroup) {
+	if err := db.BindGroup(t.Context(), testutil.GroupID(t, db.AdminGroupKey), grafana.ID); !errors.Is(err, db.ErrSystemGroup) {
 		t.Errorf("binding a built-in group: %v", err)
 	}
-	if err := db.BindGroup(testutil.Group(t, "x", ""), "11111111-1111-1111-1111-111111111111"); !errors.Is(err, db.ErrAppNotFound) {
+	if err := db.BindGroup(t.Context(), testutil.Group(t, "x", ""), "11111111-1111-1111-1111-111111111111"); !errors.Is(err, db.ErrAppNotFound) {
 		t.Errorf("binding to an unknown app: %v", err)
 	}
-	if _, err := db.CreateGroup("y", "Y", "", "", "11111111-1111-1111-1111-111111111111"); !errors.Is(err, db.ErrAppNotFound) {
+	if _, err := db.CreateGroup(t.Context(), "y", "Y", "", "", "11111111-1111-1111-1111-111111111111"); !errors.Is(err, db.ErrAppNotFound) {
 		t.Errorf("creating a group bound to an unknown app: %v", err)
 	}
 	if testutil.Count(t, `SELECT count(*) FROM user_group WHERE key = 'y'`) != 0 {
@@ -523,20 +523,20 @@ func TestSingleAppGroupsAreBoundToOneAppForGood(t *testing.T) {
 	// when the app is deleted the group stays, bound to nothing, and can never be linked again
 	member := testutil.CreateAccount(t, "eve")
 	testutil.AddMember(t, bound, member.ID)
-	if err := db.RemoveApp(grafana.ID); err != nil {
+	if err := db.RemoveApp(t.Context(), grafana.ID); err != nil {
 		t.Fatal(err)
 	}
-	g, err = db.GetGroup(bound)
+	g, err = db.GetGroup(t.Context(), bound)
 	if err != nil {
 		t.Fatalf("the bound group went with its app: %v", err)
 	}
 	if !g.SingleApp || g.BoundAppID != "" || g.BoundAppDeletedAt == nil || g.MemberCount != 1 || len(g.AppIDs) != 0 {
 		t.Errorf("after deleting its app: %+v", g)
 	}
-	if err := db.SetAppAccess(wiki.ID, "groups", []string{bound}, nil, nil); !errors.Is(err, db.ErrGroupBound) {
+	if err := db.SetAppAccess(t.Context(), wiki.ID, "groups", []string{bound}, nil, nil, nil); !errors.Is(err, db.ErrGroupBound) {
 		t.Errorf("linking an orphaned single-app group: %v", err)
 	}
-	if err := db.BindGroup(bound, wiki.ID); !errors.Is(err, db.ErrAlreadyBound) {
+	if err := db.BindGroup(t.Context(), bound, wiki.ID); !errors.Is(err, db.ErrAlreadyBound) {
 		t.Errorf("binding an orphaned single-app group again: %v", err)
 	}
 }

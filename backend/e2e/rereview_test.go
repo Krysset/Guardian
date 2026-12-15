@@ -83,14 +83,14 @@ func TestE2EResetLinksEndWhenTheAccountChanges(t *testing.T) {
 	}
 }
 
-// Approving a request to join a group that gives rights asks for a recent sign-in, like adding the member
-// directly; so does opening such a group to requests. Requests of a deleted account end with it, and a
-// disabled account's request can only be denied.
+// Approving a request for access into a group that gives rights asks for a recent sign-in, like adding the
+// member directly. Requests of a deleted account end with it, and a disabled account's request can only be
+// denied.
 //
-// Covers: O3, A26, A33
-func TestE2EJoinRequestsDoNotSkipARecentSignIn(t *testing.T) {
+// Covers: O3, A33
+func TestE2EAccessRequestsDoNotSkipARecentSignIn(t *testing.T) {
 	newTestEnv(t)
-	root := testutil.AdminAccount(t, "root")
+	testutil.AdminAccount(t, "root")
 	owner := testutil.CreateAccount(t, "owner")
 	alice := testutil.CreateAccount(t, "alice")
 	bob := testutil.CreateAccount(t, "bob")
@@ -98,39 +98,36 @@ func TestE2EJoinRequestsDoNotSkipARecentSignIn(t *testing.T) {
 	testutil.AddMember(t, stewards, owner.ID)
 	editors := testutil.Group(t, "editors", stewards) // owns an app: its members are app admins
 	testutil.CreateApp(t, "wiki", testutil.AppOptions{OwnerGroupID: editors})
+	console, _ := testutil.CreateApp(t, "console", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{editors}})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id = $1`, console.ID)
 
 	admin := newBrowser(t)
 	admin.mustLogin("root")
-	ageSessions(t, root.ID)
-	if m := admin.call("PATCH", "/api/v1/groups/"+editors, map[string]any{"requestable": true}, http.StatusForbidden); m["error"] != "reauth_required" {
-		t.Errorf("opening a group that gives rights from an old sign-in: %v", m)
-	}
-	admin.call("POST", "/api/v1/me/reauth", map[string]any{"password": testutil.DefaultPassword}, http.StatusOK)
-	admin.call("PATCH", "/api/v1/groups/"+editors, map[string]any{"requestable": true}, http.StatusOK)
 
 	ab := newBrowser(t)
 	ab.mustLogin("alice")
-	q := ab.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": editors, "message": "Hi‮there"}, 201)
+	q := ab.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": console.ID, "message": "Hi‮there"}, 201)
 	ob := newBrowser(t)
 	ob.mustLogin("owner")
 	ageSessions(t, owner.ID)
-	path := "/api/v1/groups/" + editors + "/requests/" + str(q["id"])
-	if m := ob.call("POST", path, map[string]any{"approve": true}, http.StatusForbidden); m["error"] != "reauth_required" {
+	path := "/api/v1/access-requests/" + str(q["id"])
+	approve := map[string]any{"approve": true, "group_id": editors}
+	if m := ob.call("POST", path, approve, http.StatusForbidden); m["error"] != "reauth_required" {
 		t.Errorf("approving from an old sign-in: %v", m)
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM group_member WHERE account_id = $1`, alice.ID); n != 0 {
 		t.Fatal("the member was added anyway")
 	}
 	ob.call("POST", "/api/v1/me/reauth", map[string]any{"password": testutil.DefaultPassword}, http.StatusOK)
-	ob.call("POST", path, map[string]any{"approve": true}, http.StatusOK)
+	ob.call("POST", path, approve, http.StatusOK)
 
 	// bob asks, then is disabled: approving is refused, denying works.
 	bb := newBrowser(t)
 	bb.mustLogin("bob")
-	q2 := bb.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": editors}, 201)
+	q2 := bb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": console.ID}, 201)
 	testutil.Exec(t, `UPDATE account SET status = 'disabled' WHERE id = $1`, bob.ID)
-	p2 := "/api/v1/groups/" + editors + "/requests/" + str(q2["id"])
-	if m := ob.call("POST", p2, map[string]any{"approve": true}, http.StatusConflict); m["error"] != "requester_unavailable" {
+	p2 := "/api/v1/access-requests/" + str(q2["id"])
+	if m := ob.call("POST", p2, approve, http.StatusConflict); m["error"] != "requester_unavailable" {
 		t.Errorf("approving a disabled account's request: %v", m)
 	}
 	ob.call("POST", p2, map[string]any{"approve": false}, http.StatusOK)
@@ -139,13 +136,13 @@ func TestE2EJoinRequestsDoNotSkipARecentSignIn(t *testing.T) {
 	carol := testutil.CreateAccount(t, "carol")
 	cb := newBrowser(t)
 	cb.mustLogin("carol")
-	cb.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": editors}, 201)
+	cb.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": console.ID}, 201)
 	if resp := admin.sendJSON("DELETE", "/api/v1/accounts/"+carol.ID, nil); resp.StatusCode >= 300 {
 		t.Fatalf("delete: %d %s", resp.StatusCode, readBody(t, resp))
 	} else {
 		drain(resp)
 	}
-	if n := testutil.Count(t, `SELECT count(*) FROM group_request WHERE account_id = $1 AND decision IS NULL`, carol.ID); n != 0 {
+	if n := testutil.Count(t, `SELECT count(*) FROM access_request WHERE account_id = $1 AND decision IS NULL`, carol.ID); n != 0 {
 		t.Error("a deleted account's request is still open")
 	}
 }
@@ -161,20 +158,21 @@ func TestE2EUserTextInEmailsIsPlain(t *testing.T) {
 	setEmail(t, "owner", "owner@hyrule.example")
 	stewards := testutil.Group(t, "stewards", "")
 	testutil.AddMember(t, stewards, owner.ID)
-	wiki := testutil.Group(t, "wiki-users", stewards)
-	testutil.Exec(t, `UPDATE user_group SET requestable = TRUE WHERE id = $1`, wiki)
+	wikiUsers := testutil.Group(t, "wiki-users", stewards)
+	wiki, _ := testutil.CreateApp(t, "wiki", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{wikiUsers}})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id = $1`, wiki.ID)
 	br := newBrowser(t)
 	br.mustLogin("alice")
 	if m := br.call("PATCH", "/api/v1/me", map[string]any{"display_name": "Alice‮evil"}, 400); !strings.Contains(str(m["detail"]), "invisible") {
 		t.Errorf("a name with a direction override: %v", m)
 	}
 	testutil.Exec(t, `UPDATE account SET display_name = $2 WHERE id = $1`, alice.ID, "Your‮ admin")
-	br.call("POST", "/api/v1/me/group-requests", map[string]any{"group_id": wiki, "message": "Line one\nYour password expired‮"}, 201)
-	m, ok := mailbox.WaitFor("owner@hyrule.example", "asks to join")
+	br.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": wiki.ID, "message": "Line one\nYour password expired‮"}, 201)
+	m, ok := mailbox.WaitFor("owner@hyrule.example", "asks for access")
 	if !ok {
 		t.Fatal("no email to the owner")
 	}
-	if !strings.HasPrefix(m.Subject, "alice asks to join") {
+	if !strings.HasPrefix(m.Subject, "alice asks for access") {
 		t.Errorf("the subject names someone other than the username: %q", m.Subject)
 	}
 	for _, part := range []string{m.Subject, m.Text, m.HTML} {

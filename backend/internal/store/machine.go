@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 )
@@ -11,8 +12,8 @@ import (
 
 // RecordAppUser notes that the account signed in to the app. It is called when an authorization code is
 // exchanged, not on refreshes.
-func RecordAppUser(appID, accountID string) error {
-	_, err := GetDatabaseConnection().Exec(
+func RecordAppUser(ctx context.Context, appID, accountID string) error {
+	_, err := pool(ctx).Exec(
 		`INSERT INTO app_user (app_id, account_id) VALUES ($1, $2)
 		 ON CONFLICT (app_id, account_id) DO UPDATE SET last_signed_in_at = now()`, appID, accountID)
 	return err
@@ -27,8 +28,8 @@ type AppGroup struct {
 }
 
 // ListAppGroups returns the groups linked to the app.
-func ListAppGroups(appID string) ([]AppGroup, error) {
-	rows, err := GetDatabaseConnection().Query(
+func ListAppGroups(ctx context.Context, appID string) ([]AppGroup, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT g.key, g.display_name, g.description,
 		        (SELECT count(*) FROM group_member m JOIN account a ON a.id = m.account_id AND a.deleted_at IS NULL
 		          WHERE m.group_id = g.id AND `+activeMember+`)
@@ -78,20 +79,20 @@ func scanMachineMember(s scanner) (MachineMember, error) {
 }
 
 // GetMachineMember describes one active account to the app (see MachineMember).
-func GetMachineMember(appID, accountID string) (MachineMember, error) {
+func GetMachineMember(ctx context.Context, appID, accountID string) (MachineMember, error) {
 	if !IsUUID(accountID) {
 		return MachineMember{}, sql.ErrNoRows
 	}
-	return scanMachineMember(GetDatabaseConnection().QueryRow(`SELECT `+accountColumns+machineMemberExtras+`
+	return scanMachineMember(pool(ctx).QueryRow(`SELECT `+accountColumns+machineMemberExtras+`
 		FROM account a WHERE a.id = $2 AND a.status = 'active' AND a.deleted_at IS NULL`, appID, accountID))
 }
 
 // ListAppGroupMembers returns the active members of one of the app's linked groups, by the group's key, in
 // one query whatever the group's size. A group that exists but is not linked to the app is reported as not
 // found.
-func ListAppGroupMembers(appID, groupKey string) ([]MachineMember, error) {
+func ListAppGroupMembers(ctx context.Context, appID, groupKey string) ([]MachineMember, error) {
 	var groupID string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT g.id FROM user_group g JOIN app_group ag ON ag.group_id = g.id AND ag.app_id = $1 WHERE g.key = $2`,
 		appID, groupKey).Scan(&groupID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -101,7 +102,7 @@ func ListAppGroupMembers(appID, groupKey string) ([]MachineMember, error) {
 		return nil, err
 	}
 	// accountColumns are unqualified; none of them exists in group_member, so they are unambiguous here.
-	rows, err := GetDatabaseConnection().Query(
+	rows, err := pool(ctx).Query(
 		`SELECT `+accountColumns+machineMemberExtras+` FROM group_member m JOIN account a ON a.id = m.account_id
 		 WHERE m.group_id = $2 AND `+activeMember+` AND a.deleted_at IS NULL AND a.status = 'active'
 		 ORDER BY lower(a.username)`, appID, groupID)
@@ -122,12 +123,12 @@ func ListAppGroupMembers(appID, groupKey string) ([]MachineMember, error) {
 
 // AppMayKnowAccount reports whether the app may look the account up: the account is an active member of
 // a group linked to the app, or it has signed in to the app.
-func AppMayKnowAccount(appID, accountID string) (bool, error) {
+func AppMayKnowAccount(ctx context.Context, appID, accountID string) (bool, error) {
 	if !IsUUID(accountID) {
 		return false, nil
 	}
 	var ok bool
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT EXISTS (SELECT 1 FROM app_user WHERE app_id = $1 AND account_id = $2)
 		     OR EXISTS (SELECT 1 FROM group_member m JOIN app_group ag ON ag.group_id = m.group_id AND ag.app_id = $1
 		                WHERE m.account_id = $2 AND `+activeMember+`)`, appID, accountID).Scan(&ok)

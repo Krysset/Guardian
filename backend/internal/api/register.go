@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ type NewGroup struct {
 func (reg Registration) AppName() string { return reg.Name }
 
 // ParseRegistration reads a registration and checks it as POST /apps does, and that its groups can be made.
-func ParseRegistration(data []byte) (Registration, error) {
+func ParseRegistration(ctx context.Context, data []byte) (Registration, error) {
 	var reg Registration
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -38,10 +39,10 @@ func ParseRegistration(data []byte) (Registration, error) {
 	if dec.More() {
 		return reg, errors.New("unexpected data after the JSON object")
 	}
-	if p := reg.prepare(); p != nil {
+	if p := reg.prepare(ctx); p != nil {
 		return reg, p
 	}
-	existing, err := db.ListGroups()
+	existing, err := db.ListGroups(ctx)
 	if err != nil {
 		return reg, err
 	}
@@ -60,10 +61,10 @@ func ParseRegistration(data []byte) (Registration, error) {
 
 // Register creates the app of a parsed registration and its groups, all or nothing, with events in the
 // same transaction. It returns the app (with the groups linked) and its secret ("" for an app without one).
-func Register(reg Registration, events ...db.AuditEvent) (db.App, string, error) {
+func Register(ctx context.Context, reg Registration, events ...db.AuditEvent) (db.App, string, error) {
 	groups := make([]db.SingleAppGroup, len(reg.Groups))
 	for i, g := range reg.Groups {
 		groups[i] = db.SingleAppGroup{Key: g.Key, DisplayName: g.DisplayName, Description: g.Description}
 	}
-	return reg.add(groups, events...)
+	return reg.add(ctx, groups, events...)
 }

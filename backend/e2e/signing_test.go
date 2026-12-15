@@ -92,7 +92,7 @@ func TestE2EAppsChooseTheirSigningAlgorithm(t *testing.T) {
 
 	// Switching an app applies at its next refresh; the token it already has keeps working.
 	alg := "ES256"
-	if _, err := db.UpdateApp(rs.ID, db.AppUpdate{SigningAlg: &alg}); err != nil {
+	if _, err := db.UpdateApp(t.Context(), rs.ID, db.AppUpdate{SigningAlg: &alg}); err != nil {
 		t.Fatal(err)
 	}
 	next := refreshed(t, rs, rsSecret, rsTok.Refresh)

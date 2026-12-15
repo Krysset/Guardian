@@ -18,7 +18,7 @@ func TestLoginAttemptsAreCountedTogether(t *testing.T) {
 	const window = 15 * time.Minute
 	ip, user, ok, account := "login:ip:a", "login:name:x:ip:a", "login-ok:account:1", "login:account:1"
 	for i := 1; i <= 3; i++ {
-		c, err := db.CountLoginAttempt(ip, user, ok, account, 2, window)
+		c, err := db.CountLoginAttempt(t.Context(), ip, user, ok, account, 2, window)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -30,25 +30,25 @@ func TestLoginAttemptsAreCountedTogether(t *testing.T) {
 			t.Errorf("attempt %d: %+v", i, c)
 		}
 	}
-	if n, _ := db.RateLimitCount(user, window); n != 2 {
+	if n, _ := db.RateLimitCount(t.Context(), user, window); n != 2 {
 		t.Errorf("the name was counted %d times, want 2", n)
 	}
-	db.RateLimitHit(account, window)
-	db.RateLimitHit(ok, window)
-	if c, _ := db.CountLoginAttempt(ip, "login:name:y:ip:a", ok, account, 10, window); c.Successes != 1 || c.AccountFails != 1 {
+	db.RateLimitHit(t.Context(), account, window)
+	db.RateLimitHit(t.Context(), ok, window)
+	if c, _ := db.CountLoginAttempt(t.Context(), ip, "login:name:y:ip:a", ok, account, 10, window); c.Successes != 1 || c.AccountFails != 1 {
 		t.Errorf("the reads: %+v", c)
 	}
 
-	if err := db.LoginSucceeded(ip, user, ok, account, window); err != nil {
+	if err := db.LoginSucceeded(t.Context(), ip, user, ok, account, window); err != nil {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]int{ip: 3, user: 0, ok: 2, account: 0} {
-		if n, _ := db.RateLimitCount(key, window); n != want {
+		if n, _ := db.RateLimitCount(t.Context(), key, window); n != want {
 			t.Errorf("%s = %d after a right password, want %d", key, n, want)
 		}
 	}
-	db.RateLimitRefund(ip, window, "login:name:y:ip:a")
-	if n, _ := db.RateLimitCount("login:name:y:ip:a", window); n != 0 {
+	db.RateLimitRefund(t.Context(), ip, window, "login:name:y:ip:a")
+	if n, _ := db.RateLimitCount(t.Context(), "login:name:y:ip:a", window); n != 0 {
 		t.Errorf("refunding two keys at once left %d", n)
 	}
 }

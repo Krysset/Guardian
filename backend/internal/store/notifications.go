@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"slices"
 	"time"
@@ -19,9 +20,9 @@ const (
 const defaultSummaryHour = 8
 
 // NotificationDelivery returns how the account gets the kind; DeliveryNow when it has not chosen.
-func NotificationDelivery(accountID, kind string) (Delivery, error) {
+func NotificationDelivery(ctx context.Context, accountID, kind string) (Delivery, error) {
 	var d Delivery
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT delivery FROM notification_setting WHERE account_id = $1 AND kind = $2`, accountID, kind).Scan(&d)
 	if err == sql.ErrNoRows {
 		return DeliveryNow, nil
@@ -30,8 +31,8 @@ func NotificationDelivery(accountID, kind string) (Delivery, error) {
 }
 
 // NotificationSettings returns the account's choices, by kind, and its summary hour.
-func NotificationSettings(accountID string) (map[string]Delivery, int, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT kind, delivery FROM notification_setting WHERE account_id = $1`, accountID)
+func NotificationSettings(ctx context.Context, accountID string) (map[string]Delivery, int, error) {
+	rows, err := pool(ctx).Query(`SELECT kind, delivery FROM notification_setting WHERE account_id = $1`, accountID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -49,7 +50,7 @@ func NotificationSettings(accountID string) (map[string]Delivery, int, error) {
 		return nil, 0, err
 	}
 	hour := defaultSummaryHour
-	err = GetDatabaseConnection().QueryRow(`SELECT summary_hour FROM notification_schedule WHERE account_id = $1`, accountID).Scan(&hour)
+	err = pool(ctx).QueryRow(`SELECT summary_hour FROM notification_schedule WHERE account_id = $1`, accountID).Scan(&hour)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, 0, err
 	}
@@ -58,8 +59,8 @@ func NotificationSettings(accountID string) (map[string]Delivery, int, error) {
 
 // SetNotificationSettings saves the given choices (others stay as they are) and, when hour is not nil, the
 // summary hour, in one transaction.
-func SetNotificationSettings(accountID string, settings map[string]Delivery, hour *int) error {
-	tx, err := GetDatabaseConnection().Begin()
+func SetNotificationSettings(ctx context.Context, accountID string, settings map[string]Delivery, hour *int) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -88,8 +89,8 @@ func SetNotificationSettings(accountID string, settings map[string]Delivery, hou
 
 // QueueNotification keeps a notification for the account's next daily summary. about is the account it
 // names ("" for none): it goes when that account is deleted or erased.
-func QueueNotification(accountID, about, kind, title, link string) error {
-	_, err := GetDatabaseConnection().Exec(
+func QueueNotification(ctx context.Context, accountID, about, kind, title, link string) error {
+	_, err := pool(ctx).Exec(
 		`INSERT INTO notification_pending (account_id, about, kind, title, link) VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5)`,
 		accountID, about, kind, title, link)
 	return err
@@ -109,8 +110,8 @@ type SummaryCandidate struct {
 }
 
 // SummaryCandidates returns the accounts with notifications waiting and a confirmed address.
-func SummaryCandidates() ([]SummaryCandidate, error) {
-	rows, err := GetDatabaseConnection().Query(`SELECT a.id, a.email, COALESCE(a.zoneinfo, ''),
+func SummaryCandidates(ctx context.Context) ([]SummaryCandidate, error) {
+	rows, err := pool(ctx).Query(`SELECT a.id, a.email, COALESCE(a.zoneinfo, ''),
 			COALESCE(s.summary_hour, $1),
 			(SELECT min(p.created_at) FROM notification_pending p WHERE p.account_id = a.id)
 		FROM account a LEFT JOIN notification_schedule s ON s.account_id = a.id
@@ -135,8 +136,8 @@ func SummaryCandidates() ([]SummaryCandidate, error) {
 // transaction, and returns them, oldest first. When several replicas run the schedule, only one gets them.
 // due decides, from the last summary's time (nil if none), whether the summary is due; it is called with
 // the account's schedule row locked.
-func TakeSummary(accountID string, due func(last *time.Time) bool) ([]PendingNotification, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func TakeSummary(ctx context.Context, accountID string, due func(last *time.Time) bool) ([]PendingNotification, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -187,9 +188,9 @@ func TakeSummary(accountID string, due func(last *time.Time) bool) ([]PendingNot
 
 // OwnsAnyGroup reports whether the account is an active member of some group's owner group (other than
 // the built-in administrators' group, whose groups are the administrators' own notification).
-func OwnsAnyGroup(accountID string) (bool, error) {
+func OwnsAnyGroup(ctx context.Context, accountID string) (bool, error) {
 	var ok bool
-	err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group g
+	err := pool(ctx).QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group g
 		JOIN group_member m ON m.group_id = g.owner_group_id AND m.account_id = $1
 		JOIN user_group o ON o.id = g.owner_group_id
 		WHERE o.key <> $2 AND `+activeMember+`)`, accountID, AdminGroupKey).Scan(&ok)

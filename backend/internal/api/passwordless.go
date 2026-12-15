@@ -21,7 +21,7 @@ import (
 //	POST /me/password/remove/finish  -> {token, credential}: 204 once the password is gone
 
 func startPasswordRemoval(w http.ResponseWriter, r *http.Request) {
-	acct, err := db.GetAccount(httpx.AccountID(r))
+	acct, err := db.GetAccount(r.Context(), httpx.AccountID(r))
 	if err != nil {
 		accountFail(w, r, err)
 		return
@@ -48,14 +48,14 @@ func finishPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 	}
 	id := httpx.AccountID(r)
 	// Attempts count against the same limit as confirming it's you.
-	if err := account.CountReauthAttempt(id); errors.Is(err, account.ErrTooManyAttempts) {
+	if err := account.CountReauthAttempt(r.Context(), id); errors.Is(err, account.ErrTooManyAttempts) {
 		httpx.Fail(w, r, fault.TooManyAttempts)
 		return
 	} else if err != nil {
 		accountFail(w, r, err)
 		return
 	}
-	signedIn, _, err := passkey.FinishPasskeyLogin(req.Token, req.Credential)
+	signedIn, _, err := passkey.FinishPasskeyLogin(r.Context(), req.Token, req.Credential)
 	switch {
 	case errors.Is(err, passkey.ErrExpired):
 		httpx.Fail(w, r, fault.TookTooLong)
@@ -67,7 +67,7 @@ func finishPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	switch err := db.RemovePassword(id); {
+	switch err := db.RemovePassword(r.Context(), id); {
 	case errors.Is(err, db.ErrNoPassword):
 		httpx.Fail(w, r, fault.NoPassword)
 		return
@@ -78,9 +78,9 @@ func finishPasswordRemoval(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	account.ReauthSucceeded(id)
-	db.Audit("password.removed", id, "", httpx.ClientIP(r), nil)
-	if acct, err := db.GetAccount(id); err == nil && acct.Email != "" {
+	account.ReauthSucceeded(r.Context(), id)
+	db.Audit(r.Context(), "password.removed", id, "", httpx.ClientIP(r), nil)
+	if acct, err := db.GetAccount(r.Context(), id); err == nil && acct.Email != "" {
 		mail.Enqueue(r.Context(), mail.PasswordRemoved(acct.Email, time.Now(), acct.Zoneinfo))
 	}
 	httpx.NoContent(w)

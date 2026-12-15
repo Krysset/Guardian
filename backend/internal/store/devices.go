@@ -1,10 +1,12 @@
 package store
 
+import "context"
+
 // RememberDevice records that the account signed in from the browser whose cookie hashes to deviceHash. It
 // says whether the browser is new to the account, and whether the account had signed in from any other
 // browser before: a new browser of an account that had others is what the new-sign-in email is about.
-func RememberDevice(accountID, deviceHash string) (isNew, hadOthers bool, err error) {
-	err = GetDatabaseConnection().QueryRow(`WITH others AS (
+func RememberDevice(ctx context.Context, accountID, deviceHash string) (isNew, hadOthers bool, err error) {
+	err = pool(ctx).QueryRow(`WITH others AS (
 		    SELECT count(*) AS n FROM known_device WHERE account_id = $1 AND device_hash <> $2),
 		up AS (
 		    INSERT INTO known_device (account_id, device_hash) VALUES ($1, $2)

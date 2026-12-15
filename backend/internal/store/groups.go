@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -49,9 +50,7 @@ type Group struct {
 	BoundAppDeletedAt *time.Time `json:"bound_app_deleted_at,omitempty"`
 
 	Hidden        bool `json:"hidden"`          // left out of its members' own group list
-	Requestable   bool `json:"requestable"`     // people may ask to join
 	JoinByDefault bool `json:"join_by_default"` // every new account joins
-	OpenRequests  int  `json:"open_requests"`   // requests to join waiting for a decision
 }
 
 type GroupMember struct {
@@ -69,15 +68,13 @@ const activeMember = `(m.expires_at IS NULL OR m.expires_at > now())`
 const groupColumns = `g.id, g.key, g.display_name, g.description, g.is_system, COALESCE(g.owner_group_id::text, ''),
 	(SELECT count(*) FROM group_member m WHERE m.group_id = g.id AND ` + activeMember + `),
 	ARRAY(SELECT ag.app_id::text FROM app_group ag WHERE ag.group_id = g.id ORDER BY 1), g.created_at,
-	COALESCE(g.bound_app_id::text, ''), g.bound_at, g.bound_app_deleted_at, g.hidden, g.requestable, g.join_by_default,
-	(SELECT count(*) FROM group_request q WHERE q.group_id = g.id AND q.decision IS NULL)`
+	COALESCE(g.bound_app_id::text, ''), g.bound_at, g.bound_app_deleted_at, g.hidden, g.join_by_default`
 
 func scanGroup(s scanner) (Group, error) {
 	var g Group
 	var boundAt, deletedAt sql.NullTime
 	err := s.Scan(&g.ID, &g.Key, &g.DisplayName, &g.Description, &g.IsSystem, &g.OwnerGroupID, &g.MemberCount,
-		scanArray(&g.AppIDs), &g.CreatedAt, &g.BoundAppID, &boundAt, &deletedAt, &g.Hidden, &g.Requestable, &g.JoinByDefault,
-		&g.OpenRequests)
+		scanArray(&g.AppIDs), &g.CreatedAt, &g.BoundAppID, &boundAt, &deletedAt, &g.Hidden, &g.JoinByDefault)
 	g.CreatedAt = g.CreatedAt.UTC()
 	if boundAt.Valid {
 		t := boundAt.Time.UTC()
@@ -90,8 +87,8 @@ func scanGroup(s scanner) (Group, error) {
 	return g, err
 }
 
-func queryGroups(query string, args ...any) ([]Group, error) {
-	rows, err := GetDatabaseConnection().Query(query, args...)
+func queryGroups(ctx context.Context, query string, args ...any) ([]Group, error) {
+	rows, err := pool(ctx).Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -107,24 +104,24 @@ func queryGroups(query string, args ...any) ([]Group, error) {
 	return out, rows.Err()
 }
 
-func ListGroups() ([]Group, error) {
-	return queryGroups(`SELECT ` + groupColumns + ` FROM user_group g ORDER BY g.key`)
+func ListGroups(ctx context.Context) ([]Group, error) {
+	return queryGroups(ctx, `SELECT `+groupColumns+` FROM user_group g ORDER BY g.key`)
 }
 
 // ListGroupsOwnedBy returns the groups whose members the account may manage as an owner: those whose
 // owner group the account is an active member of.
-func ListGroupsOwnedBy(accountID string) ([]Group, error) {
-	return queryGroups(`SELECT `+groupColumns+` FROM user_group g
+func ListGroupsOwnedBy(ctx context.Context, accountID string) ([]Group, error) {
+	return queryGroups(ctx, `SELECT `+groupColumns+` FROM user_group g
 		 WHERE NOT g.is_system AND EXISTS (SELECT 1 FROM group_member m
 		        WHERE m.group_id = g.owner_group_id AND m.account_id = $1 AND `+activeMember+`)
 		 ORDER BY g.key`, accountID)
 }
 
-func GetGroup(id string) (Group, error) {
+func GetGroup(ctx context.Context, id string) (Group, error) {
 	if !IsUUID(id) {
 		return Group{}, ErrGroupNotFound
 	}
-	g, err := scanGroup(GetDatabaseConnection().QueryRow(`SELECT `+groupColumns+` FROM user_group g WHERE g.id = $1`, id))
+	g, err := scanGroup(pool(ctx).QueryRow(`SELECT `+groupColumns+` FROM user_group g WHERE g.id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Group{}, ErrGroupNotFound
 	}
@@ -134,15 +131,15 @@ func GetGroup(id string) (Group, error) {
 // CreateGroup makes a new, empty group. The key can never be changed afterwards, because apps match on it.
 // ownerGroupID may be "". With boundAppID the group is a single-app group: bound to that app for good
 // and linked to it.
-func CreateGroup(key, displayName, description, ownerGroupID, boundAppID string, events ...AuditEvent) (string, error) {
+func CreateGroup(ctx context.Context, key, displayName, description, ownerGroupID, boundAppID string, events ...AuditEvent) (string, error) {
 	if ownerGroupID != "" {
-		if owner, err := GetGroup(ownerGroupID); err != nil {
+		if owner, err := GetGroup(ctx, ownerGroupID); err != nil {
 			return "", ErrInvalidOwner
 		} else if owner.JoinByDefault {
 			return "", ErrOwnerJoinsByDefault
 		}
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return "", err
 	}
@@ -169,18 +166,18 @@ func CreateGroup(key, displayName, description, ownerGroupID, boundAppID string,
 // CopyGroup makes a new group from another one: the given key, names and owner group, and the source's
 // current members with their expiry dates (memberships that have already expired are left behind). The copy
 // is linked to no app and bound to none; from then on the two groups are unrelated. by is who copied.
-func CopyGroup(sourceID, key, displayName, description, ownerGroupID, by string, events ...AuditEvent) (id string, members int, err error) {
-	if _, err := GetGroup(sourceID); err != nil {
+func CopyGroup(ctx context.Context, sourceID, key, displayName, description, ownerGroupID, by string, events ...AuditEvent) (id string, members int, err error) {
+	if _, err := GetGroup(ctx, sourceID); err != nil {
 		return "", 0, err
 	}
 	if ownerGroupID != "" {
-		if owner, err := GetGroup(ownerGroupID); err != nil {
+		if owner, err := GetGroup(ctx, ownerGroupID); err != nil {
 			return "", 0, ErrInvalidOwner
 		} else if owner.JoinByDefault {
 			return "", 0, ErrOwnerJoinsByDefault
 		}
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return "", 0, err
 	}
@@ -208,11 +205,11 @@ func CopyGroup(sourceID, key, displayName, description, ownerGroupID, by string,
 // BindGroup makes an existing group a single-app group: bound to the app for good, and linked to it. It is
 // refused for built-in groups, for groups that are already bound (a binding never moves) and for groups
 // linked to any other app.
-func BindGroup(groupID, appID string, events ...AuditEvent) error {
+func BindGroup(ctx context.Context, groupID, appID string, events ...AuditEvent) error {
 	if !IsUUID(groupID) {
 		return ErrGroupNotFound
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -226,7 +223,7 @@ func BindGroup(groupID, appID string, events ...AuditEvent) error {
 	return tx.Commit()
 }
 
-func bindGroup(tx *sql.Tx, groupID, appID string) error {
+func bindGroup(tx *txn, groupID, appID string) error {
 	if !IsUUID(appID) {
 		return ErrAppNotFound
 	}
@@ -273,20 +270,16 @@ type GroupUpdate struct {
 	Description   *string
 	OwnerGroupID  *string // "" removes the owner
 	Hidden        *bool
-	Requestable   *bool
 	JoinByDefault *bool
 }
-
-// ErrHiddenRequestable: a hidden group cannot also be open to requests, which would show it to everyone.
-var ErrHiddenRequestable = errors.New("a hidden group cannot be open to requests")
 
 // ErrOwnerJoinsByDefault: a group that every new account joins cannot own groups or apps, or every sign-up
 // would become an owner or an app admin.
 var ErrOwnerJoinsByDefault = errors.New("a group that new accounts join cannot own groups or apps")
 
 // UpdateGroup changes a group's display name, description or owner. Built-in groups cannot be changed.
-func UpdateGroup(id string, u GroupUpdate, events ...AuditEvent) error {
-	g, err := GetGroup(id)
+func UpdateGroup(ctx context.Context, id string, u GroupUpdate, events ...AuditEvent) error {
+	g, err := GetGroup(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -294,7 +287,7 @@ func UpdateGroup(id string, u GroupUpdate, events ...AuditEvent) error {
 		return ErrSystemGroup
 	}
 	if u.OwnerGroupID != nil && *u.OwnerGroupID != "" {
-		if owner, err := GetGroup(*u.OwnerGroupID); err != nil || *u.OwnerGroupID == id {
+		if owner, err := GetGroup(ctx, *u.OwnerGroupID); err != nil || *u.OwnerGroupID == id {
 			return ErrInvalidOwner
 		} else if owner.JoinByDefault {
 			return ErrOwnerJoinsByDefault
@@ -304,7 +297,7 @@ func UpdateGroup(id string, u GroupUpdate, events ...AuditEvent) error {
 	// every sign-up would become an owner or an app admin.
 	if u.JoinByDefault != nil && *u.JoinByDefault && !g.JoinByDefault {
 		var owns bool
-		if err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group WHERE owner_group_id = $1)
+		if err := pool(ctx).QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group WHERE owner_group_id = $1)
 			OR EXISTS (SELECT 1 FROM app WHERE owner_group_id = $1)`, id).Scan(&owns); err != nil {
 			return err
 		}
@@ -312,17 +305,7 @@ func UpdateGroup(id string, u GroupUpdate, events ...AuditEvent) error {
 			return ErrOwnerJoinsByDefault
 		}
 	}
-	hidden, requestable := g.Hidden, g.Requestable
-	if u.Hidden != nil {
-		hidden = *u.Hidden
-	}
-	if u.Requestable != nil {
-		requestable = *u.Requestable
-	}
-	if hidden && requestable {
-		return ErrHiddenRequestable
-	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -333,15 +316,9 @@ func UpdateGroup(id string, u GroupUpdate, events ...AuditEvent) error {
 			description     = COALESCE($3, description),
 			owner_group_id  = CASE WHEN $4::boolean THEN NULLIF($5, '')::uuid ELSE owner_group_id END,
 			hidden          = COALESCE($6, hidden),
-			requestable     = COALESCE($7, requestable),
-			join_by_default = COALESCE($8, join_by_default)
+			join_by_default = COALESCE($7, join_by_default)
 		 WHERE id = $1 AND NOT is_system`,
-		id, u.DisplayName, u.Description, u.OwnerGroupID != nil, deref(u.OwnerGroupID), u.Hidden, u.Requestable, u.JoinByDefault)
-	if err == nil && u.Requestable != nil && !*u.Requestable {
-		// Closing a group to requests withdraws the open ones.
-		_, err = tx.Exec(`UPDATE group_request SET decision = 'withdrawn', decided_at = now()
-			WHERE group_id = $1 AND decision IS NULL`, id)
-	}
+		id, u.DisplayName, u.Description, u.OwnerGroupID != nil, deref(u.OwnerGroupID), u.Hidden, u.JoinByDefault)
 	if err == nil {
 		err = writeEvents(tx, events)
 	}
@@ -359,11 +336,11 @@ func deref(s *string) string {
 }
 
 // DeleteGroup removes a group, its memberships and its app links. Built-in groups cannot be deleted.
-func DeleteGroup(id string, events ...AuditEvent) error {
+func DeleteGroup(ctx context.Context, id string, events ...AuditEvent) error {
 	if !IsUUID(id) {
 		return ErrGroupNotFound
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -372,7 +349,7 @@ func DeleteGroup(id string, events ...AuditEvent) error {
 	err = tx.QueryRow(
 		`DELETE FROM user_group WHERE id = $1 AND NOT is_system RETURNING is_system`, id).Scan(&isSystem)
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, getErr := GetGroup(id); getErr != nil {
+		if _, getErr := GetGroup(ctx, id); getErr != nil {
 			return getErr
 		}
 		return ErrSystemGroup
@@ -386,8 +363,8 @@ func DeleteGroup(id string, events ...AuditEvent) error {
 	return tx.Commit()
 }
 
-func ListGroupMembers(groupID string) ([]GroupMember, error) {
-	rows, err := GetDatabaseConnection().Query(
+func ListGroupMembers(ctx context.Context, groupID string) ([]GroupMember, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT m.account_id, a.username, COALESCE(a.display_name, ''), COALESCE(m.added_by::text, ''), m.added_at, m.expires_at
 		 FROM group_member m JOIN account a ON a.id = m.account_id AND a.deleted_at IS NULL
 		 WHERE m.group_id = $1 AND `+activeMember+` ORDER BY lower(a.username)`, groupID)
@@ -415,7 +392,7 @@ func ListGroupMembers(groupID string) ([]GroupMember, error) {
 
 // lockAdminGroup serialises every change that could remove the last administrator, so two such changes
 // cannot each see the other's account as the one that remains. It returns the administrators group's id.
-func lockAdminGroup(tx *sql.Tx) (string, error) {
+func lockAdminGroup(tx *txn) (string, error) {
 	var id string
 	err := tx.QueryRow(`SELECT id FROM user_group WHERE key = $1 FOR UPDATE`, AdminGroupKey).Scan(&id)
 	return id, err
@@ -423,7 +400,7 @@ func lockAdminGroup(tx *sql.Tx) (string, error) {
 
 // otherPermanentAdmins counts active accounts, other than accountID, that are administrators through a
 // membership without an expiry.
-func otherPermanentAdmins(tx *sql.Tx, adminGroupID, accountID string) (int, error) {
+func otherPermanentAdmins(tx *txn, adminGroupID, accountID string) (int, error) {
 	var n int
 	err := tx.QueryRow(
 		`SELECT count(*) FROM group_member m JOIN account a ON a.id = m.account_id
@@ -434,8 +411,8 @@ func otherPermanentAdmins(tx *sql.Tx, adminGroupID, accountID string) (int, erro
 
 // AddGroupMember adds an account to a group, or changes the expiry of an existing membership.
 // expiresAt nil means the membership does not expire.
-func AddGroupMember(groupID, accountID, addedBy string, expiresAt *time.Time, events ...AuditEvent) error {
-	tx, err := GetDatabaseConnection().Begin()
+func AddGroupMember(ctx context.Context, groupID, accountID, addedBy string, expiresAt *time.Time, events ...AuditEvent) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -468,8 +445,8 @@ func AddGroupMember(groupID, accountID, addedBy string, expiresAt *time.Time, ev
 }
 
 // RemoveGroupMember takes an account out of a group. It refuses to remove the last administrator.
-func RemoveGroupMember(groupID, accountID string, events ...AuditEvent) error {
-	tx, err := GetDatabaseConnection().Begin()
+func RemoveGroupMember(ctx context.Context, groupID, accountID string, events ...AuditEvent) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -498,8 +475,8 @@ func RemoveGroupMember(groupID, accountID string, events ...AuditEvent) error {
 // one for each live session of the account in each app that is linked to that group. Those apps drop
 // what they hold for the user, who then signs in again and gets tokens without the group, or is
 // refused by the app's access rule. Apps that are not linked to the group are not disturbed.
-func GroupChangeLogoutNotices(accountID, groupID string) ([]LogoutNotice, error) {
-	return logoutNotices(GetDatabaseConnection(),
+func GroupChangeLogoutNotices(ctx context.Context, accountID, groupID string) ([]LogoutNotice, error) {
+	return logoutNotices(pool(ctx),
 		`SELECT a.client_id, bc.uri, a.signing_alg, s.account_id, s.id
 		 FROM session s
 		 JOIN session_app sa ON sa.session_id = s.id
@@ -510,9 +487,9 @@ func GroupChangeLogoutNotices(accountID, groupID string) ([]LogoutNotice, error)
 }
 
 // AccountInGroup reports whether the account is an active member of the group with this key.
-func AccountInGroup(accountID, groupKey string) (bool, error) {
+func AccountInGroup(ctx context.Context, accountID, groupKey string) (bool, error) {
 	var ok bool
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT EXISTS (SELECT 1 FROM group_member m JOIN user_group g ON g.id = m.group_id
 		   WHERE m.account_id = $1 AND g.key = $2 AND `+activeMember+`)`,
 		accountID, groupKey).Scan(&ok)
@@ -520,14 +497,14 @@ func AccountInGroup(accountID, groupKey string) (bool, error) {
 }
 
 // IsAdmin reports whether the account may do everything in Guardian.
-func IsAdmin(accountID string) (bool, error) {
-	return AccountInGroup(accountID, AdminGroupKey)
+func IsAdmin(ctx context.Context, accountID string) (bool, error) {
+	return AccountInGroup(ctx, accountID, AdminGroupKey)
 }
 
 // OwnsGroup reports whether the account may manage the group's members as an owner, and returns the key
 // of the owner group that gives it that right. Built-in groups have no owners.
-func OwnsGroup(accountID, groupID string) (ownerKey string, ok bool, err error) {
-	err = GetDatabaseConnection().QueryRow(
+func OwnsGroup(ctx context.Context, accountID, groupID string) (ownerKey string, ok bool, err error) {
+	err = pool(ctx).QueryRow(
 		`SELECT o.key FROM user_group g
 		 JOIN user_group o ON o.id = g.owner_group_id
 		 JOIN group_member m ON m.group_id = o.id AND m.account_id = $1 AND `+activeMember+`
@@ -542,19 +519,25 @@ func OwnsGroup(accountID, groupID string) (ownerKey string, ok bool, err error) 
 // and the complete set of groups linked to it) and, when not nil, its machine API access and whether the
 // machine API gives its members' details. The schema refuses machine API access for an app without a
 // secret. Machine tokens already issued stop working at once: the machine API checks on every request.
-func SetAppAccess(appID, accessRule string, groupIDs []string, machineAPI, memberDetails *bool, events ...AuditEvent) error {
-	tx, err := GetDatabaseConnection().Begin()
+func SetAppAccess(ctx context.Context, appID, accessRule string, groupIDs []string, machineAPI, memberDetails, requestable *bool, events ...AuditEvent) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE app SET access_rule = $2, machine_api = COALESCE($3, machine_api),
-		member_details = COALESCE($4, member_details) WHERE id = $1`, appID, accessRule, machineAPI, memberDetails)
+	var open bool
+	err = tx.QueryRow(`UPDATE app SET access_rule = $2, machine_api = COALESCE($3, machine_api),
+		member_details = COALESCE($4, member_details), requestable = COALESCE($5, requestable) WHERE id = $1
+		RETURNING requestable AND access_rule = 'groups'`, appID, accessRule, machineAPI, memberDetails, requestable).Scan(&open)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
+	if !open {
+		// An app no longer open to requests (or open to anyone) withdraws the requests waiting for it.
+		if _, err := tx.Exec(`UPDATE access_request SET decision = 'withdrawn', decided_at = now()
+			WHERE app_id = $1 AND decision IS NULL`, appID); err != nil {
+			return err
+		}
 	}
 	if err := linkAppGroups(tx, appID, groupIDs); err != nil {
 		return err
@@ -568,7 +551,7 @@ func SetAppAccess(appID, accessRule string, groupIDs []string, machineAPI, membe
 // linkAppGroups replaces the app's linked groups. Unknown group ids are an error, so a typo cannot
 // silently leave an app without the group that was meant to open it.
 // Groups bound to another app (or to a deleted one) are refused with ErrGroupBound.
-func linkAppGroups(tx *sql.Tx, appID string, groupIDs []string) error {
+func linkAppGroups(tx *txn, appID string, groupIDs []string) error {
 	// Lock the groups so that a concurrent BindGroup sees these links, or this sees its binding.
 	var boundElsewhere bool
 	err := tx.QueryRow(
@@ -611,9 +594,9 @@ func uniqueStrings(in []string) []string {
 
 // AccountAppGroups returns the keys of the groups that the account is an active member of and that are
 // linked to the app. These are the only groups the app is ever told about.
-func AccountAppGroups(accountID, appID string) ([]string, error) {
+func AccountAppGroups(ctx context.Context, accountID, appID string) ([]string, error) {
 	var keys []string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT ARRAY(SELECT g.key FROM group_member m
 		        JOIN user_group g ON g.id = m.group_id
 		        JOIN app_group ag ON ag.group_id = g.id AND ag.app_id = $2
@@ -627,11 +610,11 @@ func AccountAppGroups(accountID, appID string) ([]string, error) {
 
 // AccountMayUseApp applies the app's access rule: with "anyone" every account may sign in, with "groups"
 // only active members of a group linked to the app.
-func AccountMayUseApp(accountID string, app App) (bool, error) {
+func AccountMayUseApp(ctx context.Context, accountID string, app App) (bool, error) {
 	if app.AccessRule == "anyone" {
 		return true, nil
 	}
-	keys, err := AccountAppGroups(accountID, app.ID)
+	keys, err := AccountAppGroups(ctx, accountID, app.ID)
 	return len(keys) > 0, err
 }
 
@@ -640,23 +623,28 @@ type GroupSummary struct {
 	ID          string `json:"id"`
 	Key         string `json:"key"`
 	DisplayName string `json:"display_name"`
+	// Managed: the group has owners other than the administrators' group, who decide requests for access
+	// to the apps it is linked to.
+	Managed bool `json:"managed"`
 }
 
 // GroupSummaries names the groups with these ids, in key order. Unknown ids are left out.
-func GroupSummaries(ids []string) ([]GroupSummary, error) {
+func GroupSummaries(ctx context.Context, ids []string) ([]GroupSummary, error) {
 	out := []GroupSummary{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := GetDatabaseConnection().Query(
-		`SELECT id, key, display_name FROM user_group WHERE id::text = ANY($1) ORDER BY key`, strArray(ids))
+	rows, err := pool(ctx).Query(
+		`SELECT g.id, g.key, g.display_name, g.owner_group_id IS NOT NULL AND NOT g.is_system AND o.key <> $2
+		 FROM user_group g LEFT JOIN user_group o ON o.id = g.owner_group_id
+		 WHERE g.id::text = ANY($1) ORDER BY g.key`, strArray(ids), AdminGroupKey)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var g GroupSummary
-		if err := rows.Scan(&g.ID, &g.Key, &g.DisplayName); err != nil {
+		if err := rows.Scan(&g.ID, &g.Key, &g.DisplayName, &g.Managed); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -666,12 +654,12 @@ func GroupSummaries(ids []string) ([]GroupSummary, error) {
 
 // GroupGrantsRights reports whether membership of the group gives rights in Guardian: it is the
 // administrators' group, or it owns groups or apps. Changing its members is a protected change.
-func GroupGrantsRights(g Group) (bool, error) {
+func GroupGrantsRights(ctx context.Context, g Group) (bool, error) {
 	if g.Key == AdminGroupKey {
 		return true, nil
 	}
 	var owns bool
-	err := GetDatabaseConnection().QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group WHERE owner_group_id = $1)
+	err := pool(ctx).QueryRow(`SELECT EXISTS (SELECT 1 FROM user_group WHERE owner_group_id = $1)
 		OR EXISTS (SELECT 1 FROM app WHERE owner_group_id = $1)`, g.ID).Scan(&owns)
 	return owns, err
 }

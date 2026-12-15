@@ -41,14 +41,14 @@ var keyringValues = promauto.NewGaugeVec(prometheus.GaugeOpts{
 var DefaultSchedule = db.KeySchedule{Lifetime: 90 * 24 * time.Hour, Pending: time.Hour, Skew: 5 * time.Minute}
 
 // ValuesPerKey counts the stored values under each keyring key id.
-func ValuesPerKey() (map[string]int, error) { return db.ValuesPerKeyID() }
+func ValuesPerKey(ctx context.Context) (map[string]int, error) { return db.ValuesPerKeyID(ctx) }
 
 // CheckKeyring returns an error if the keyring lacks a key that stored values need, or has a different key
 // under a needed id (one stored value per key id must open with it). Guardian refuses to start with such a
 // keyring, and a reload keeps the previous one: a wrong key would break two-factor and signing, and values
 // written with it would stay unreadable after the right key came back.
-func CheckKeyring(r *Keyring) error {
-	values, err := db.OneEncryptedValuePerKey()
+func CheckKeyring(ctx context.Context, r *Keyring) error {
+	values, err := db.OneEncryptedValuePerKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -91,12 +91,12 @@ func loadKeyringFile(path string) (*Keyring, error) {
 }
 
 // Reencrypt rewrites every stored value that is not under the primary key, and returns how many it moved.
-func Reencrypt() (int, error) {
+func Reencrypt(ctx context.Context) (int, error) {
 	r := CurrentKeyring()
 	if r == nil {
 		return 0, errors.New("the encryption keyring is not set")
 	}
-	values, err := db.EncryptedValuesNotUnder(r.Primary().ID)
+	values, err := db.EncryptedValuesNotUnder(ctx, r.Primary().ID)
 	if err != nil {
 		return 0, err
 	}
@@ -111,7 +111,7 @@ func Reencrypt() (int, error) {
 		if err != nil {
 			return moved, err
 		}
-		if ok, err := db.ReplaceEncryptedValue(v, next); err != nil {
+		if ok, err := db.ReplaceEncryptedValue(ctx, v, next); err != nil {
 			return moved, err
 		} else if ok {
 			moved++
@@ -122,44 +122,44 @@ func Reencrypt() (int, error) {
 
 // MaintainKeys runs one round of key maintenance. keyringFile is "" when the keyring came from the
 // environment (it cannot change then).
-func MaintainKeys(keys *Keys, schedule db.KeySchedule, keyringFile string) {
+func MaintainKeys(ctx context.Context, keys *Keys, schedule db.KeySchedule, keyringFile string) {
 	if keyringFile != "" {
 		if r, err := loadKeyringFile(keyringFile); err != nil {
 			slog.Error("reloading the keyring failed; keeping the previous one", "error", err)
 		} else if old := CurrentKeyring(); old != nil && sameKeyring(old, r) {
 			// Unchanged: nothing to check or load.
-		} else if err := CheckKeyring(r); err != nil {
+		} else if err := CheckKeyring(ctx, r); err != nil {
 			slog.Error("the new keyring is refused; keeping the previous one", "error", err)
 		} else {
 			SetKeyring(r)
 			slog.Info("loaded a changed keyring", "primary", r.Primary().ID, "keys", len(r.keys))
 		}
 	}
-	steps, err := db.AdvanceSigningKeys(schedule, NewSigningKey)
+	steps, err := db.AdvanceSigningKeys(ctx, schedule, NewSigningKey)
 	if err != nil {
 		slog.Error("the signing-key schedule failed", "error", err)
 	}
 	for _, s := range steps {
 		slog.Info("signing key "+strings.TrimPrefix(s.Event, "signing_key."), "kid", s.KID)
-		db.Audit(s.Event, "", "", "", map[string]any{"kid": s.KID, "by": "schedule"})
+		db.Audit(ctx, s.Event, "", "", "", map[string]any{"kid": s.KID, "by": "schedule"})
 	}
-	if err := keys.Reload(); err != nil {
+	if err := keys.Reload(ctx); err != nil {
 		slog.Error("reloading the signing keys failed; keeping the previous ones", "error", err)
 	}
 	// Values move to this replica's primary key only once every replica reports the same one: while a
 	// rotated Secret reaches the pods at different times, one still on the old key would move them back.
 	if r := CurrentKeyring(); r != nil {
-		if agreed, err := db.ReportPrimaryKey(replicaID, r.Primary().ID); err != nil {
+		if agreed, err := db.ReportPrimaryKey(ctx, replicaID, r.Primary().ID); err != nil {
 			slog.Error("reporting the keyring's primary key failed", "error", err)
 		} else if !agreed {
 			slog.Info("waiting for every replica to encrypt with the same keyring key before re-encrypting", "key_id", r.Primary().ID)
-		} else if n, err := Reencrypt(); err != nil {
+		} else if n, err := Reencrypt(ctx); err != nil {
 			slog.Error("re-encrypting with the keyring's primary key failed", "error", err)
 		} else if n > 0 {
 			slog.Info("re-encrypted values with the keyring's primary key", "count", n, "key_id", r.Primary().ID)
 		}
 	}
-	updateKeyringMetric()
+	updateKeyringMetric(ctx)
 }
 
 func sameKeyring(a, b *Keyring) bool {
@@ -174,8 +174,8 @@ func sameKeyring(a, b *Keyring) bool {
 	return true
 }
 
-func updateKeyringMetric() {
-	counts, err := ValuesPerKey()
+func updateKeyringMetric(ctx context.Context) {
+	counts, err := ValuesPerKey(ctx)
 	if err != nil {
 		return
 	}
@@ -200,7 +200,7 @@ func RunKeyMaintenance(ctx context.Context, keys *Keys, schedule db.KeySchedule,
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				MaintainKeys(keys, schedule, keyringFile)
+				MaintainKeys(ctx, keys, schedule, keyringFile)
 			}
 		}
 	}()

@@ -25,7 +25,7 @@ func TestAQueryBehindAHeldLockFailsInsteadOfWaiting(t *testing.T) {
 
 	done := make(chan error, 1)
 	start := time.Now()
-	go func() { _, _, err := db.GetAccountByUsername("admin"); done <- err }()
+	go func() { _, _, err := db.GetAccountByUsername(t.Context(), "admin"); done <- err }()
 	select {
 	case err := <-done:
 		if err == nil {

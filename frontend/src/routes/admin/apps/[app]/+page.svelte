@@ -52,7 +52,8 @@
 		rule: a.access_rule,
 		groupIds: [...a.group_ids],
 		machine: a.machine_api,
-		details: a.member_details
+		details: a.member_details,
+		requestable: a.requestable
 	});
 
 	// The page is made again for each app (+layout.svelte), so the forms start from this app once.
@@ -64,6 +65,16 @@
 	let access = $state(accessOf(data.app));
 	// svelte-ignore state_referenced_locally
 	let savedAccess = $state(JSON.stringify(accessOf(data.app)));
+	// Whether a group has owners (other than the administrators' group) who would decide requests for
+	// access: linked groups say so themselves; a group just picked is judged from the group list.
+	const adminGroupId = $derived(data.groups.find((g) => g.key === 'guardian-admins')?.id);
+	const managed = (id: string) => {
+		const linked = app.linked_groups.find((g) => g.id === id);
+		if (linked) return linked.managed;
+		const g = data.groups.find((g) => g.id === id);
+		return !!g && !g.is_system && !!g.owner_group_id && g.owner_group_id !== adminGroupId;
+	};
+	const noDecidingOwners = $derived(!access.groupIds.some(managed));
 	const settingsDirty = $derived(JSON.stringify(form) !== savedForm);
 	const accessDirty = $derived(JSON.stringify(access) !== savedAccess);
 	guardLeaving(() => settingsDirty || accessDirty);
@@ -108,7 +119,12 @@
 			async () => {
 				const updated = await api.put('/apps/{app}/access', {
 					path: { app: app.id },
-					body: { access_rule: access.rule, group_ids: access.groupIds, ...(confidential && isAdmin ? { machine_api: access.machine, member_details: access.machine && access.details } : {}) }
+					body: {
+						access_rule: access.rule,
+						group_ids: access.groupIds,
+						requestable: access.requestable,
+						...(confidential && isAdmin ? { machine_api: access.machine, member_details: access.machine && access.details } : {})
+					}
 				});
 				access = accessOf(updated);
 				savedAccess = JSON.stringify(access);
@@ -217,6 +233,25 @@
 	<h2 class="sec-h" id="access-h">Access</h2>
 	<p class="hint intro">Who may sign in to {name}, and which groups it is told about.</p>
 	<AccessFields bind:rule={access.rule} bind:groupIds={access.groupIds} groups={data.groups} appId={app.id} appName={name} linked={app.linked_groups} ownOnly={!isAdmin} lockedLinks={!isAdmin && app.member_details} />
+	<!-- Only with "Linked groups only": open to anyone, there is nothing to ask for. Turning it off withdraws the
+	     requests waiting for a decision. -->
+	{#if access.rule === 'groups'}
+		<label class="switch">
+			<span
+				><strong>People can ask for access</strong><span class="hint block"
+					>From the page that refuses them {name}, and from their Requests page. The owners of its linked groups decide (and Guardian administrators), and choose the group to add them to.</span
+				></span
+			>
+			<input type="checkbox" bind:checked={access.requestable} />
+		</label>
+		{#if access.requestable && noDecidingOwners}
+			<p class="note warn heads-up" role="status">
+				{access.groupIds.length
+					? `No group linked to ${name} has owners of its own, so only Guardian administrators will see and decide its requests.`
+					: `${name} has no linked groups yet, so requests can only be denied. Guardian administrators see them; link a group to approve them.`}
+			</p>
+		{/if}
+	{/if}
 	{#if confidential && isAdmin}
 		<label class="switch machine">
 			<span><strong>Machine API</strong><span class="hint block">{name} may read its linked groups and their members with its own credentials.</span></span>
@@ -316,5 +351,8 @@
 			width: 40px;
 			height: 40px;
 		}
+	}
+	.heads-up {
+		margin: 8px 0 0;
 	}
 </style>

@@ -3,6 +3,7 @@
 package httpx
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -63,3 +64,23 @@ func MaxBody(next http.Handler) http.Handler {
 
 // maxBodyBytes is the largest request body the public listener reads (MaxBody).
 const maxBodyBytes = 1 << 20
+
+// FinishChanges lets a request that changes something (POST, PUT, PATCH, DELETE) run to the end even if the
+// caller goes away, and leaves a read (GET, HEAD, OPTIONS) to be cancelled then, so the database stops work
+// nobody waits for. A change and everything that follows from it (the audit entry, the email, the
+// back-channel logouts) happen or not because Guardian decides, never because a client hung up halfway:
+// hanging up must not skip a rate limit, an audit entry or a notification. The database timeouts still bound
+// every statement. The store adds the same rule underneath for reads that write (store.pool).
+func FinishChanges(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !readMethod(r.Method) {
+			r = r.WithContext(context.WithoutCancel(r.Context()))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// readMethod reports whether a request with this method only reads (GET, HEAD, OPTIONS).
+func readMethod(m string) bool {
+	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
+}

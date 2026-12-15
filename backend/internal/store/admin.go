@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"strconv"
@@ -10,7 +11,7 @@ import (
 
 // revokeAccountSessions ends every live session of an account except keepSessionID (may be ""), and
 // their refresh tokens. It returns the back-channel logouts to send, collected before the sessions end.
-func revokeAccountSessions(tx *sql.Tx, accountID, keepSessionID string) ([]LogoutNotice, error) {
+func revokeAccountSessions(tx *txn, accountID, keepSessionID string) ([]LogoutNotice, error) {
 	keep := keepSessionID
 	if keep == "" {
 		keep = "00000000-0000-0000-0000-000000000000"
@@ -37,8 +38,8 @@ func revokeAccountSessions(tx *sql.Tx, accountID, keepSessionID string) ([]Logou
 
 // RevokeOtherSessions ends every session of the account except keepSessionID, for example after the
 // user changed their password.
-func RevokeOtherSessions(accountID, keepSessionID string) ([]LogoutNotice, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func RevokeOtherSessions(ctx context.Context, accountID, keepSessionID string) ([]LogoutNotice, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -65,11 +66,11 @@ type AccountUpdate struct {
 // UpdateAccount applies u in one transaction. It returns the updated account and, when the account was
 // disabled, the back-channel logouts to send. A missing account is sql.ErrNoRows; a taken username or
 // email is a unique violation.
-func UpdateAccount(id string, u AccountUpdate, events ...AuditEvent) (Account, []LogoutNotice, error) {
+func UpdateAccount(ctx context.Context, id string, u AccountUpdate, events ...AuditEvent) (Account, []LogoutNotice, error) {
 	if !IsUUID(id) {
 		return Account{}, nil, sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return Account{}, nil, err
 	}
@@ -138,8 +139,8 @@ func UpdateAccount(id string, u AccountUpdate, events ...AuditEvent) (Account, [
 
 // CreateAccountWithEmail creates an account for an administrator. A non-empty email counts as verified. The
 // password is the administrator's choice, so the user must choose their own at the first sign-in (A3, U3).
-func CreateAccountWithEmail(username, passwordHash, email string, events ...AuditEvent) (Account, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func CreateAccountWithEmail(ctx context.Context, username, passwordHash, email string, events ...AuditEvent) (Account, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return Account{}, err
 	}
@@ -158,16 +159,16 @@ func CreateAccountWithEmail(username, passwordHash, email string, events ...Audi
 	if err := tx.Commit(); err != nil {
 		return Account{}, err
 	}
-	return GetAccount(id)
+	return GetAccount(ctx, id)
 }
 
 // SetPasswordByAdmin replaces an account's password, makes the user choose a new one at their next
 // sign-in, and ends all of the account's sessions. It returns the back-channel logouts to send.
-func SetPasswordByAdmin(id, hash string, events ...AuditEvent) ([]LogoutNotice, error) {
+func SetPasswordByAdmin(ctx context.Context, id, hash string, events ...AuditEvent) ([]LogoutNotice, error) {
 	if !IsUUID(id) {
 		return nil, sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -223,20 +224,20 @@ func accountWhere(f AccountFilter, args []any) ([]string, []any) {
 }
 
 // CountAccounts returns how many accounts match the filter's query and status, on every page.
-func CountAccounts(f AccountFilter) (int, error) {
+func CountAccounts(ctx context.Context, f AccountFilter) (int, error) {
 	where, args := accountWhere(f, nil)
 	var n int
-	err := GetDatabaseConnection().QueryRow(`SELECT count(*) FROM account WHERE `+strings.Join(where, " AND "), args...).Scan(&n)
+	err := pool(ctx).QueryRow(`SELECT count(*) FROM account WHERE `+strings.Join(where, " AND "), args...).Scan(&n)
 	return n, err
 }
 
 // ListAccounts returns accounts ordered by lower-case username (byte order), at most f.Limit of them.
-func ListAccounts(f AccountFilter) ([]Account, error) {
+func ListAccounts(ctx context.Context, f AccountFilter) ([]Account, error) {
 	// Byte order ("C"), so paging does not depend on the database's locale.
 	where, args := accountWhere(f, []any{strings.ToLower(f.After)})
 	where = append(where, `lower(username) COLLATE "C" > $1`)
 	args = append(args, f.Limit)
-	rows, err := GetDatabaseConnection().Query(
+	rows, err := pool(ctx).Query(
 		`SELECT `+accountColumns+` FROM account WHERE `+strings.Join(where, " AND ")+
 			` ORDER BY lower(username) COLLATE "C" LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
@@ -268,8 +269,8 @@ type Membership struct {
 }
 
 // AccountGroups lists the groups an account is an active member of, by key.
-func AccountGroups(accountID string) ([]Membership, error) {
-	rows, err := GetDatabaseConnection().Query(
+func AccountGroups(ctx context.Context, accountID string) ([]Membership, error) {
+	rows, err := pool(ctx).Query(
 		`SELECT g.id, g.key, g.display_name, m.expires_at FROM group_member m JOIN user_group g ON g.id = m.group_id
 		 WHERE m.account_id = $1 AND `+activeMember+` ORDER BY g.key`, accountID)
 	if err != nil {
@@ -303,11 +304,11 @@ type AppUpdate struct {
 
 // UpdateApp applies u in one transaction. A missing app is sql.ErrNoRows. A nil field keeps its value (SQL
 // NULL, kept by COALESCE); "" clears an optional text field.
-func UpdateApp(id string, u AppUpdate, events ...AuditEvent) (App, error) {
+func UpdateApp(ctx context.Context, id string, u AppUpdate, events ...AuditEvent) (App, error) {
 	if !IsUUID(id) {
 		return App{}, sql.ErrNoRows
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return App{}, err
 	}
@@ -354,13 +355,13 @@ func UpdateApp(id string, u AppUpdate, events ...AuditEvent) (App, error) {
 	if err := tx.Commit(); err != nil {
 		return App{}, err
 	}
-	return GetApp(id)
+	return GetApp(ctx, id)
 }
 
 // RotateAppSecret adds a new secret for an app. The app's other secrets stop working after grace (at
 // once when grace is 0), so the new secret can be rolled out before the old one ends.
-func RotateAppSecret(appID, secretHash string, grace time.Duration, events ...AuditEvent) error {
-	tx, err := GetDatabaseConnection().Begin()
+func RotateAppSecret(ctx context.Context, appID, secretHash string, grace time.Duration, events ...AuditEvent) error {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
 	}
@@ -413,14 +414,14 @@ func uuidOrNull(expr string) string {
 
 // AccountIDByUsername finds an account by its username, including one in its deletion grace period, for
 // filtering the audit log. An erased account has no username.
-func AccountIDByUsername(username string) (string, error) {
+func AccountIDByUsername(ctx context.Context, username string) (string, error) {
 	var id string
-	err := GetDatabaseConnection().QueryRow(`SELECT id FROM account WHERE lower(username) = lower($1)`, username).Scan(&id)
+	err := pool(ctx).QueryRow(`SELECT id FROM account WHERE lower(username) = lower($1)`, username).Scan(&id)
 	return id, err
 }
 
 // ListAudit returns audit entries, newest first.
-func ListAudit(f AuditFilter) ([]AuditEntry, error) {
+func ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
 	where := []string{"TRUE"}
 	var args []any
 	arg := func(v any) string { args = append(args, v); return "$" + strconv.Itoa(len(args)) }
@@ -462,7 +463,7 @@ func ListAudit(f AuditFilter) ([]AuditEntry, error) {
 		}
 		where = []string{"l.id IN (" + strings.Join(branches, " UNION ALL ") + ")"}
 	}
-	rows, err := GetDatabaseConnection().Query(
+	rows, err := pool(ctx).Query(
 		`SELECT l.id, l.occurred_at, l.event_type, COALESCE(l.actor_account_id::text, ''), COALESCE(l.actor_app_id::text, ''),
 		        COALESCE(host(l.ip_address), ''), l.metadata, COALESCE(a.username, ''),
 		        COALESCE(t.username, ''), COALESCE(p.pretty_name, ''), COALESCE(g.display_name, '')

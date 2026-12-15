@@ -14,6 +14,7 @@ package passkey
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,8 +99,8 @@ func (u *user) WebAuthnName() string                       { return u.name }
 func (u *user) WebAuthnDisplayName() string                { return u.display }
 func (u *user) WebAuthnCredentials() []webauthn.Credential { return u.creds }
 
-func loadUser(accountID string) (*user, error) {
-	acct, err := db.GetAccount(accountID)
+func loadUser(ctx context.Context, accountID string) (*user, error) {
+	acct, err := db.GetAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +112,7 @@ func loadUser(accountID string) (*user, error) {
 	if acct.DisplayName != "" {
 		u.display = acct.DisplayName
 	}
-	if u.rows, err = db.ListSecurityKeys(acct.ID); err != nil {
+	if u.rows, err = db.ListSecurityKeys(ctx, acct.ID); err != nil {
 		return nil, err
 	}
 	for _, row := range u.rows {
@@ -139,7 +140,7 @@ func sealCeremony(c ceremony) (string, error) {
 	return auth.Seal("passkey", b)
 }
 
-func openCeremony(token, kind, accountID string) (ceremony, error) {
+func openCeremony(ctx context.Context, token, kind, accountID string) (ceremony, error) {
 	var c ceremony
 	if wa == nil {
 		return c, ErrOff
@@ -150,7 +151,7 @@ func openCeremony(token, kind, accountID string) (ceremony, error) {
 		return ceremony{}, ErrExpired
 	}
 	// Each challenge is answered once: a copied answer cannot be sent again.
-	if first, err := db.UseChallenge(c.Session.Challenge, c.Session.Expires); err != nil {
+	if first, err := db.UseChallenge(ctx, c.Session.Challenge, c.Session.Expires); err != nil {
 		return ceremony{}, err
 	} else if !first {
 		return ceremony{}, ErrExpired
@@ -169,25 +170,25 @@ func options(v any, s *webauthn.SessionData, kind, accountID string) (json.RawMe
 
 // BeginRegistration starts adding a key to the account. The options go to navigator.credentials.create;
 // the token comes back with its answer. The account's own keys are excluded, so one key is not added twice.
-func BeginRegistration(accountID string) (json.RawMessage, string, error) {
-	return beginRegistration(accountID)
+func BeginRegistration(ctx context.Context, accountID string) (json.RawMessage, string, error) {
+	return beginRegistration(ctx, accountID)
 }
 
 // BeginPasskeyRegistration starts adding a passkey that signs in on its own, with the person verified (a PIN,
 // a fingerprint): for an account without a password, which has nothing else to sign in with (U22).
-func BeginPasskeyRegistration(accountID string) (json.RawMessage, string, error) {
-	return beginRegistration(accountID, webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
+func BeginPasskeyRegistration(ctx context.Context, accountID string) (json.RawMessage, string, error) {
+	return beginRegistration(ctx, accountID, webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
 		ResidentKey:        protocol.ResidentKeyRequirementRequired,
 		RequireResidentKey: protocol.ResidentKeyRequired(),
 		UserVerification:   protocol.VerificationRequired,
 	}))
 }
 
-func beginRegistration(accountID string, extra ...webauthn.RegistrationOption) (json.RawMessage, string, error) {
+func beginRegistration(ctx context.Context, accountID string, extra ...webauthn.RegistrationOption) (json.RawMessage, string, error) {
 	if wa == nil {
 		return nil, "", ErrOff
 	}
-	u, err := loadUser(accountID)
+	u, err := loadUser(ctx, accountID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -210,12 +211,12 @@ type NewKey struct {
 }
 
 // FinishRegistration checks the browser's answer to BeginRegistration. Nothing is stored here.
-func FinishRegistration(accountID, token string, response []byte) (NewKey, error) {
-	c, err := openCeremony(token, "register", accountID)
+func FinishRegistration(ctx context.Context, accountID, token string, response []byte) (NewKey, error) {
+	c, err := openCeremony(ctx, token, "register", accountID)
 	if err != nil {
 		return NewKey{}, err
 	}
-	u, err := loadUser(accountID)
+	u, err := loadUser(ctx, accountID)
 	if err != nil {
 		return NewKey{}, err
 	}
@@ -232,11 +233,11 @@ func FinishRegistration(accountID, token string, response []byte) (NewKey, error
 }
 
 // BeginLogin asks for one of the account's keys: the second factor at sign-in, or confirming it's you.
-func BeginLogin(accountID string) (json.RawMessage, string, error) {
+func BeginLogin(ctx context.Context, accountID string) (json.RawMessage, string, error) {
 	if wa == nil {
 		return nil, "", ErrOff
 	}
-	u, err := loadUser(accountID)
+	u, err := loadUser(ctx, accountID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -251,12 +252,12 @@ func BeginLogin(accountID string) (json.RawMessage, string, error) {
 }
 
 // FinishLogin checks the answer to BeginLogin, records the key's use, and returns the key's name.
-func FinishLogin(accountID, token string, response []byte) (string, error) {
-	c, err := openCeremony(token, "login", accountID)
+func FinishLogin(ctx context.Context, accountID, token string, response []byte) (string, error) {
+	c, err := openCeremony(ctx, token, "login", accountID)
 	if err != nil {
 		return "", err
 	}
-	u, err := loadUser(accountID)
+	u, err := loadUser(ctx, accountID)
 	if err != nil {
 		return "", err
 	}
@@ -268,7 +269,7 @@ func FinishLogin(accountID, token string, response []byte) (string, error) {
 	if err != nil {
 		return "", ErrNotRecognised
 	}
-	return recordUse(u, cred)
+	return recordUse(ctx, u, cred)
 }
 
 // BeginPasskeyLogin asks the browser for any passkey of this site, to sign in without a password. The
@@ -286,8 +287,8 @@ func BeginPasskeyLogin() (json.RawMessage, string, error) {
 
 // FinishPasskeyLogin checks the answer to BeginPasskeyLogin and returns the account it signs in. The
 // account's status is the caller's to check.
-func FinishPasskeyLogin(token string, response []byte) (accountID string, keyName string, err error) {
-	c, err := openCeremony(token, "passkey", "")
+func FinishPasskeyLogin(ctx context.Context, token string, response []byte) (accountID string, keyName string, err error) {
+	c, err := openCeremony(ctx, token, "passkey", "")
 	if err != nil {
 		return "", "", err
 	}
@@ -297,7 +298,7 @@ func FinishPasskeyLogin(token string, response []byte) (accountID string, keyNam
 	}
 	var found *user
 	handler := func(rawID, userHandle []byte) (webauthn.User, error) {
-		owner, err := db.AccountForCredential(rawID)
+		owner, err := db.AccountForCredential(ctx, rawID)
 		if err != nil {
 			return nil, err
 		}
@@ -305,7 +306,7 @@ func FinishPasskeyLogin(token string, response []byte) (accountID string, keyNam
 		if err != nil || !bytes.Equal(id[:], userHandle) {
 			return nil, ErrNotRecognised
 		}
-		if found, err = loadUser(owner); err != nil {
+		if found, err = loadUser(ctx, owner); err != nil {
 			return nil, err
 		}
 		return found, nil
@@ -315,7 +316,7 @@ func FinishPasskeyLogin(token string, response []byte) (accountID string, keyNam
 		return "", "", ErrNotRecognised
 	}
 	id, _ := uuid.FromBytes(found.id)
-	name, err := recordUse(found, cred)
+	name, err := recordUse(ctx, found, cred)
 	return id.String(), name, err
 }
 
@@ -339,14 +340,14 @@ var cloneWarnings = promauto.NewCounter(prometheus.CounterOpts{
 
 // recordUse stores the key's new counter and flags. A counter that went backwards means the key may have
 // been copied: the use is refused (synced passkeys keep their counter at 0 and never trip this).
-func recordUse(u *user, cred *webauthn.Credential) (string, error) {
+func recordUse(ctx context.Context, u *user, cred *webauthn.Credential) (string, error) {
 	if cred.Authenticator.CloneWarning {
 		cloneWarnings.Inc()
 		accountID := ""
 		if id, err := uuid.FromBytes(u.id); err == nil {
 			accountID = id.String()
 		}
-		db.Audit("mfa.key_clone_warning", accountID, "", "", map[string]any{"key_name": keyName(u, cred.ID)})
+		db.Audit(ctx, "mfa.key_clone_warning", accountID, "", "", map[string]any{"key_name": keyName(u, cred.ID)})
 		return "", ErrNotRecognised
 	}
 	for _, row := range u.rows {
@@ -356,7 +357,7 @@ func recordUse(u *user, cred *webauthn.Credential) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			return row.Name, db.UseSecurityKey(row.ID, b, cred.Authenticator.SignCount)
+			return row.Name, db.UseSecurityKey(ctx, row.ID, b, cred.Authenticator.SignCount)
 		}
 	}
 	return "", ErrNotRecognised

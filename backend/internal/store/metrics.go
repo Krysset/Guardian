@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -31,7 +32,7 @@ type MetricCounts struct {
 
 // CountForMetrics reads MetricCounts. idleTimeout is the session idle timeout: sessions unused for longer
 // have ended even though they are not yet cleaned up.
-func CountForMetrics(idleTimeout time.Duration) (MetricCounts, error) {
+func CountForMetrics(ctx context.Context, idleTimeout time.Duration) (MetricCounts, error) {
 	c := MetricCounts{
 		Accounts:     map[string]int{"active": 0, "pending": 0, "disabled": 0, "deleted": 0},
 		SecondFactor: map[string]int{"none": 0, "authenticator_app": 0, "security_key": 0, "both": 0},
@@ -39,7 +40,7 @@ func CountForMetrics(idleTimeout time.Duration) (MetricCounts, error) {
 		Apps:         map[string]int{"enabled": 0, "disabled": 0},
 		Groups:       map[string]int{"shared": 0, "single_app": 0},
 	}
-	conn := GetDatabaseConnection()
+	conn := pool(ctx)
 	add := func(m map[string]int, query string, args ...any) error {
 		rows, err := conn.Query(query, args...)
 		if err != nil {

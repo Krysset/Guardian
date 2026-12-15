@@ -150,7 +150,7 @@ func TestE2ETheLastAdministratorCannotDeleteItself(t *testing.T) {
 	if m := br.call("DELETE", "/api/v1/me", map[string]any{"username": "rhoam"}, 409); m["error"] != "last_admin" {
 		t.Errorf("the last administrator deleting itself: %v", m)
 	}
-	if _, err := db.GetAccount(acct.ID); err != nil {
+	if _, err := db.GetAccount(t.Context(), acct.ID); err != nil {
 		t.Error("the account was deleted")
 	}
 }

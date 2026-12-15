@@ -116,7 +116,8 @@ func TestE2EAWrongPasswordKeepsTheQRCode(t *testing.T) {
 	}
 }
 
-// Group owners are not offered "Ask to join" for a group they own: they add themselves.
+// Nobody is offered "Ask for access" for an app they can use already, or whose linked group they own: they
+// add themselves.
 //
 // Covers: A33
 func TestE2EOwnersAreNotAskedToJoinTheirOwnGroup(t *testing.T) {
@@ -124,17 +125,20 @@ func TestE2EOwnersAreNotAskedToJoinTheirOwnGroup(t *testing.T) {
 	zelda := testutil.CreateAccount(t, "zelda")
 	staff := testutil.Group(t, "staff", "")
 	lab := testutil.Group(t, "lab", staff)
-	testutil.Exec(t, `UPDATE user_group SET requestable = TRUE WHERE id IN ($1, $2)`, staff, lab)
 	testutil.AddMember(t, staff, zelda.ID)
 	testutil.EnableTOTP(t, zelda.ID)
+	// One app she can use (her group is linked), one whose linked group she owns, one she may ask for.
+	uses, _ := testutil.CreateApp(t, "uses", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{staff}})
+	owns, _ := testutil.CreateApp(t, "owns", testutil.AppOptions{AccessRule: "groups", GroupIDs: []string{lab}})
+	other, _ := testutil.CreateApp(t, "other", testutil.AppOptions{AccessRule: "groups"})
+	testutil.Exec(t, `UPDATE app SET requestable = TRUE WHERE id IN ($1, $2, $3)`, uses.ID, owns.ID, other.ID)
 	br := newBrowser(t)
 	br.mustLogin("zelda")
-	m := br.call("GET", "/api/v1/me/group-requests", nil, http.StatusOK)
-	for _, g := range m["requestable"].([]any) {
-		if id := str(g.(map[string]any)["id"]); id == lab || id == staff {
-			t.Errorf("offered %s", id)
-		}
+	m := br.call("GET", "/api/v1/me/access-requests", nil, http.StatusOK)
+	if r := m["requestable"].([]any); len(r) != 1 || r[0].(map[string]any)["id"] != other.ID {
+		t.Errorf("offered %v, want only App other", r)
 	}
+	br.call("POST", "/api/v1/me/access-requests", map[string]any{"app_id": owns.ID}, http.StatusBadRequest)
 }
 
 // The sign-in and sign-up pages name the app a sign-in continues to, and never an unknown or disabled one;

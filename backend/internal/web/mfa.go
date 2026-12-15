@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"html/template"
 	"log/slog"
@@ -52,8 +53,8 @@ type mfaFlow struct {
 }
 
 // passwordFingerprint identifies the account's current password hash without revealing it.
-func passwordFingerprint(accountID string) string {
-	hash, err := db.GetPasswordHash(accountID)
+func passwordFingerprint(ctx context.Context, accountID string) string {
+	hash, err := db.GetPasswordHash(ctx, accountID)
 	if err != nil {
 		return ""
 	}
@@ -62,7 +63,7 @@ func passwordFingerprint(accountID string) string {
 
 func startMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow) {
 	f.Expires = time.Now().Add(mfaFlowLifetime).Unix()
-	f.Password = passwordFingerprint(f.Account)
+	f.Password = passwordFingerprint(r.Context(), f.Account)
 	sealed, err := auth.SealJSON("mfa-flow", f)
 	if err != nil {
 		serverError(w, r, err)
@@ -82,7 +83,7 @@ func startMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow) {
 func readMFAFlow(r *http.Request) (mfaFlow, bool) {
 	var f mfaFlow
 	if !auth.OpenJSON("mfa-flow", httpx.FlowCookie(r, mfaCookie), &f) || time.Now().Unix() > f.Expires ||
-		(f.Purpose != "signin" && f.Purpose != "stepup") || f.Password != passwordFingerprint(f.Account) {
+		(f.Purpose != "signin" && f.Purpose != "stepup") || f.Password != passwordFingerprint(r.Context(), f.Account) {
 		return mfaFlow{}, false
 	}
 	if f.Purpose == "stepup" {
@@ -97,8 +98,8 @@ func readMFAFlow(r *http.Request) (mfaFlow, bool) {
 
 // mfaAfterPassword decides what follows a correct password: the second factor if the account has one,
 // the setup if it must have one, or nothing ("") to sign in straight away.
-func mfaAfterPassword(accountID string) (next, reason string, err error) {
-	has, reason, err := db.SecondFactorNeeds(accountID)
+func mfaAfterPassword(ctx context.Context, accountID string) (next, reason string, err error) {
+	has, reason, err := db.SecondFactorNeeds(ctx, accountID)
 	switch {
 	case err != nil || has:
 		return "challenge", "", err
@@ -111,7 +112,7 @@ func mfaAfterPassword(accountID string) (next, reason string, err error) {
 // StepUp sends a signed-in user through two-factor before continuing to returnTo: a code or a security key
 // if they have one, otherwise the setup. appName says who requires it.
 func StepUp(w http.ResponseWriter, r *http.Request, accountID, returnTo, appName string) {
-	has, err := db.HasSecondFactor(accountID)
+	has, err := db.HasSecondFactor(r.Context(), accountID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -163,7 +164,7 @@ func mfaMode(r *http.Request, st db.MFAStatus) string {
 
 // renderMFA shows S13 (a code), or S14 (a security key: the page carries a fresh challenge).
 func renderMFA(w http.ResponseWriter, r *http.Request, f mfaFlow, mode string, page Page, status int) {
-	st, err := db.GetMFAStatus(f.Account)
+	st, err := db.GetMFAStatus(r.Context(), f.Account)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -176,7 +177,7 @@ func renderMFA(w http.ResponseWriter, r *http.Request, f mfaFlow, mode string, p
 	page.Recovery, page.Key = mode == "recovery", mode == "key"
 	page.HasTOTP, page.HasKeys = st.TOTP, len(st.SecurityKeys) > 0
 	if page.Key {
-		opts, token, err := passkey.BeginLogin(f.Account)
+		opts, token, err := passkey.BeginLogin(r.Context(), f.Account)
 		if err != nil {
 			Fail(w, r, fault.Internal.From(err).With("failed to start a security key check"))
 			return
@@ -214,14 +215,14 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := httpx.ClientIP(r)
 	if mode == "key" {
-		name, err := account.VerifyKey(f.Account, r.PostFormValue("token"), []byte(r.PostFormValue("credential")))
+		name, err := account.VerifyKey(r.Context(), f.Account, r.PostFormValue("token"), []byte(r.PostFormValue("credential")))
 		switch {
 		case errors.Is(err, passkey.ErrExpired):
 			loginFailures.WithLabelValues("key", "expired").Inc()
 			fail(http.StatusBadRequest, Page{Error: fault.TookTooLong.Message})
 		case errors.Is(err, passkey.ErrNotRecognised):
 			loginFailures.WithLabelValues("key", "not_recognised").Inc()
-			db.Audit("mfa.failure", f.Account, "", ip, map[string]any{"method": "security_key"})
+			db.Audit(r.Context(), "mfa.failure", f.Account, "", ip, map[string]any{"method": "security_key"})
 			fail(http.StatusUnauthorized, Page{Error: fault.KeyNotYours.Message})
 		case err != nil:
 			Fail(w, r, fault.Internal.From(err).With("failed to check a security key"))
@@ -231,7 +232,7 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recovery := mode == "recovery"
-	ok, method, left, err := account.VerifySecondFactor(f.Account, r.PostFormValue("code"), recovery)
+	ok, method, left, err := account.VerifySecondFactor(r.Context(), f.Account, r.PostFormValue("code"), recovery)
 	switch {
 	case errors.Is(err, account.ErrTooManyAttempts):
 		msg := fault.TooManyCodesSignIn.Message
@@ -249,7 +250,7 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 			factor = "recovery_code"
 		}
 		loginFailures.WithLabelValues(factor, "wrong_code").Inc()
-		db.Audit("mfa.failure", f.Account, "", ip, map[string]any{"method": method})
+		db.Audit(r.Context(), "mfa.failure", f.Account, "", ip, map[string]any{"method": method})
 		msg := fault.WrongCode.Message
 		if recovery {
 			msg = fault.WrongRecoveryCode.Message
@@ -275,15 +276,15 @@ func completeMFAFlow(w http.ResponseWriter, r *http.Request, f mfaFlow, amr stri
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
-		if err := db.StepUpSession(sess.ID, amr); err != nil {
+		if err := db.StepUpSession(r.Context(), sess.ID, amr); err != nil {
 			serverError(w, r, err)
 			return
 		}
-		db.Audit("mfa.step_up", f.Account, "", ip, detail)
+		db.Audit(r.Context(), "mfa.step_up", f.Account, "", ip, detail)
 		http.Redirect(w, r, continueTo(httpx.SafeReturnTo(f.ReturnTo)), http.StatusSeeOther)
 		return
 	}
-	acct, err := db.GetAccount(f.Account)
+	acct, err := db.GetAccount(r.Context(), f.Account)
 	if err != nil || acct.Status != "active" {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -305,7 +306,7 @@ func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, metho
 	// replaces it: the old one ends, with its apps told, instead of living on unseen with its refresh tokens.
 	var err error
 	if old, ok := httpx.SessionFromRequest(r); ok && old.AccountID == acct.ID {
-		err = httpx.RenewSession(w, old, amr...)
+		err = httpx.RenewSession(r.Context(), w, old, amr...)
 	} else {
 		_, err = startReplacingSession(w, r, acct.ID, amr...)
 	}
@@ -315,8 +316,8 @@ func finishSignIn(w http.ResponseWriter, r *http.Request, acct db.Account, metho
 	}
 	loginsTotal.WithLabelValues(method).Inc()
 	rememberDevice(w, r, acct, true)
-	db.TouchLogin(acct.ID)
-	db.Audit("login.success", acct.ID, "", httpx.ClientIP(r), detail)
+	db.TouchLogin(r.Context(), acct.ID)
+	db.Audit(r.Context(), "login.success", acct.ID, "", httpx.ClientIP(r), detail)
 	if acct.MustChangePassword {
 		returnTo = MustChangePasswordURL(returnTo)
 	}
@@ -364,10 +365,10 @@ func setupAccount(r *http.Request) (mfaFlow, db.Account, bool) {
 	if !ok || !f.Setup || f.NewPassword {
 		return mfaFlow{}, db.Account{}, false
 	}
-	if has, err := db.HasSecondFactor(f.Account); err != nil || has {
+	if has, err := db.HasSecondFactor(r.Context(), f.Account); err != nil || has {
 		return mfaFlow{}, db.Account{}, false
 	}
-	acct, err := db.GetAccount(f.Account)
+	acct, err := db.GetAccount(r.Context(), f.Account)
 	return f, acct, err == nil
 }
 
@@ -375,21 +376,21 @@ func setupAccount(r *http.Request) (mfaFlow, db.Account, bool) {
 // starts from a session, which may be old or someone else's browser). Wrong passwords count against the
 // same limit as confirming it's you in the management UI. It returns the error to show, or "".
 func confirmPassword(r *http.Request, accountID, password string) string {
-	switch err := account.CountReauthAttempt(accountID); {
+	switch err := account.CountReauthAttempt(r.Context(), accountID); {
 	case errors.Is(err, account.ErrTooManyAttempts):
 		return fault.TooManyPasswords.Message
 	case err != nil:
 		httpx.LogProblem(r, fault.Internal.From(err).With("counting a password confirmation"), fault.Stack(1))
 		return fault.Internal.Message + " Reference: " + httpx.TraceID(r.Context())
 	}
-	switch ok, err := account.ReauthPasswordOK(accountID, password); {
+	switch ok, err := account.ReauthPasswordOK(r.Context(), accountID, password); {
 	case errors.Is(err, account.ErrBusy):
-		httpx.CountRefused("busy")
+		httpx.CountRefused(r.Context(), "busy")
 		return fault.Busy.Message
 	case err != nil || !ok:
 		return fault.WrongPassword.Message
 	}
-	account.ReauthSucceeded(accountID)
+	account.ReauthSucceeded(r.Context(), accountID)
 	return ""
 }
 
@@ -409,7 +410,7 @@ func renderSetup(w http.ResponseWriter, r *http.Request, f mfaFlow, acct db.Acco
 	page.StepUp = f.Purpose == "stepup"
 	page.Steps = setupSteps(f, 1)
 	if key {
-		opts, token, err := passkey.BeginRegistration(acct.ID)
+		opts, token, err := passkey.BeginRegistration(r.Context(), acct.ID)
 		if err != nil {
 			Fail(w, r, fault.Internal.From(err).With("failed to start adding a security key"))
 			return
@@ -483,7 +484,7 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 			renderSetup(w, r, f, acct, true, Page{FieldErrors: map[string]string{"name": fault.KeyNameTooLong.Message}}, http.StatusBadRequest)
 			return
 		}
-		k, err := passkey.FinishRegistration(acct.ID, r.PostFormValue("token"), []byte(r.PostFormValue("credential")))
+		k, err := passkey.FinishRegistration(r.Context(), acct.ID, r.PostFormValue("token"), []byte(r.PostFormValue("credential")))
 		if errors.Is(err, passkey.ErrExpired) || errors.Is(err, passkey.ErrNotRecognised) {
 			renderSetup(w, r, f, acct, true, Page{Error: fault.KeyNotAdded.Message}, http.StatusBadRequest)
 			return
@@ -524,11 +525,11 @@ func mfaSetupSubmit(w http.ResponseWriter, r *http.Request) {
 
 // endSession ends a session and tells its apps (back-channel logout). from says why, for the audit log.
 func endSession(r *http.Request, sess db.Session, from string) {
-	notices, err := db.RevokeSession(sess.ID)
+	notices, err := db.RevokeSession(r.Context(), sess.ID)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to end a session", "error", err)
 		return
 	}
 	logout.Send(r.Context(), notices)
-	db.Audit("logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"from": from})
+	db.Audit(r.Context(), "logout", sess.AccountID, "", httpx.ClientIP(r), map[string]any{"from": from})
 }

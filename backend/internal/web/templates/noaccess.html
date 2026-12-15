@@ -1,17 +1,14 @@
 {{define "content"}}
       <h1>You don't have access to {{.App.PrettyName}}</h1>
       {{template "notice-banner" .}}
-      {{if .Requestable}}<p class="sub">Ask to join a group that can use {{.App.PrettyName}}. Its owners decide, and you get an email.</p>
-      <div class="requests">
-        {{range .Requestable}}<form method="post" action="/request-access" class="request">
-          {{template "hidden-flow" $}}<input type="hidden" name="group" value="{{.ID}}">
-          <div class="request-head"><strong>{{.DisplayName}}</strong>{{with .Description}}<span class="small">{{.}}</span>{{end}}</div>
-          {{if .Requested}}<p class="small">You have asked to join. Waiting for a decision.</p>
-          {{else}}<label class="visually-hidden" for="message-{{.ID}}">Message to the group's owners (optional)</label>
-          <input class="text" id="message-{{.ID}}" name="message" type="text" maxlength="500" placeholder="Why you need it (optional)">
-          <button class="button" type="submit">Ask to join<span class="visually-hidden"> {{.DisplayName}}</span></button>{{end}}
-        </form>{{end}}
-      </div>
+      {{with .Request}}{{if .Requested}}<p class="sub">You have asked for access. You get an email when it is decided.</p>
+      {{else}}<p class="sub">Ask for access to {{$.App.PrettyName}}. The people who manage it decide, and you get an email.</p>
+      <form method="post" action="/request-access" class="request">
+        {{template "hidden-flow" $}}<input type="hidden" name="app" value="{{.ID}}">
+        <label for="message">Why you need it (optional)</label>
+        <input class="text" id="message" name="message" type="text" maxlength="500">
+        <button class="button" type="submit">Ask for access</button>
+      </form>{{end}}
       {{else}}<p class="sub">Ask an administrator to add you to a group that can use {{.App.PrettyName}}.{{with footer}}{{if .HelpURL}} <a href="{{.HelpURL}}">Get help</a>{{end}}{{end}}</p>{{end}}
       <p class="who">Signed in as <strong>{{.Username}}</strong></p>
       <div class="buttons-top">

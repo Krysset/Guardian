@@ -58,12 +58,14 @@ func lookupSession(r *http.Request) (db.Session, bool, error) {
 	if err != nil || c.Value == "" {
 		return db.Session{}, false, nil
 	}
-	s, err := db.GetSessionByHash(auth.HashToken(c.Value), settings.Get().SessionIdleTimeout)
+	s, err := db.GetSessionByHash(r.Context(), auth.HashToken(c.Value), settings.Get().SessionIdleTimeout)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return db.Session{}, false, nil
 	case err != nil:
-		slog.ErrorContext(r.Context(), "could not read the session", "error", err)
+		if !Abandoned(r) {
+			slog.ErrorContext(r.Context(), "could not read the session", "error", err)
+		}
 		return db.Session{}, false, err
 	}
 	return s, true, nil
@@ -75,7 +77,7 @@ func StartSession(w http.ResponseWriter, r *http.Request, accountID string, amr 
 	if err != nil {
 		return db.Session{}, err
 	}
-	sess, err := db.CreateSession(accountID, auth.HashToken(token), ClientIP(r), r.UserAgent(), settings.Get().SessionMaxLifetime, amr...)
+	sess, err := db.CreateSession(r.Context(), accountID, auth.HashToken(token), ClientIP(r), r.UserAgent(), settings.Get().SessionMaxLifetime, amr...)
 	if err != nil {
 		return db.Session{}, err
 	}
@@ -91,12 +93,12 @@ func StartSession(w http.ResponseWriter, r *http.Request, accountID string, amr 
 
 // RenewSession records a fresh sign-in of the same account on the browser's session: it keeps the session
 // (and so the apps signed in with it), with a new sign-in time and methods, and a new token in the cookie.
-func RenewSession(w http.ResponseWriter, sess db.Session, amr ...string) error {
+func RenewSession(ctx context.Context, w http.ResponseWriter, sess db.Session, amr ...string) error {
 	token, err := auth.RandomToken(32)
 	if err != nil {
 		return err
 	}
-	if err := db.RenewSessionSignIn(sess.ID, auth.HashToken(token), amr); err != nil {
+	if err := db.RenewSessionSignIn(ctx, sess.ID, auth.HashToken(token), amr); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{

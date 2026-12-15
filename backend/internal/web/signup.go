@@ -27,7 +27,7 @@ func signupPage(w http.ResponseWriter, r *http.Request) {
 		signedInPage(w, r, sess)
 		return
 	}
-	Render(w, http.StatusOK, "signup", Page{Title: "Create an account", CSRF: httpx.CSRFToken(w, r), ReturnTo: returnTo, AppName: appSigningIn(returnTo)})
+	Render(w, http.StatusOK, "signup", Page{Title: "Create an account", CSRF: httpx.CSRFToken(w, r), ReturnTo: returnTo, AppName: appSigningIn(r.Context(), returnTo)})
 }
 
 func signupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +48,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	show := func(status int) {
 		page.CSRF = httpx.CSRFToken(w, r)
-		page.AppName = appSigningIn(page.ReturnTo)
+		page.AppName = appSigningIn(r.Context(), page.ReturnTo)
 		Render(w, status, "signup", page)
 	}
 	if !httpx.CSRFValid(r) {
@@ -130,7 +130,7 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rememberDevice(w, r, acct, false) // its first browser: nothing to tell
-	db.TouchLogin(acct.ID)
+	db.TouchLogin(r.Context(), acct.ID)
 	http.Redirect(w, r, continueTo(returnTo), http.StatusSeeOther)
 }
 
@@ -138,9 +138,9 @@ func signupSubmit(w http.ResponseWriter, r *http.Request) {
 // The audit log gets the first hit from an address each hour, not every one: a bot can send thousands a
 // second, and audit entries are kept for months. The metric still counts them all.
 func honeypotHit(r *http.Request, form string) {
-	httpx.CountRefused("honeypot")
+	httpx.CountRefused(r.Context(), "honeypot")
 	ip := httpx.ClientIP(r)
-	if first, err := db.RateLimitFirst("honeypot:ip:"+httpx.LimitAddress(ip), time.Hour); err == nil && first {
-		db.Audit("honeypot", "", "", ip, map[string]any{"form": form})
+	if first, err := db.RateLimitFirst(r.Context(), "honeypot:ip:"+httpx.LimitAddress(ip), time.Hour); err == nil && first {
+		db.Audit(r.Context(), "honeypot", "", "", ip, map[string]any{"form": form})
 	}
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -33,7 +34,7 @@ var mediaOwners = map[string]string{"account": "picture_id", "app": "logo_id"}
 // SetImage stores a prepared image as the account's picture (owner "account") or the app's logo ("app"),
 // replacing and deleting the one before, in one transaction. It returns the new image's path. A missing or
 // deleted owner is sql.ErrNoRows.
-func SetImage(owner, ownerID, contentType string, body []byte) (string, error) {
+func SetImage(ctx context.Context, owner, ownerID, contentType string, body []byte) (string, error) {
 	column, ok := mediaOwners[owner]
 	if !ok || !IsUUID(ownerID) {
 		return "", sql.ErrNoRows
@@ -42,7 +43,7 @@ func SetImage(owner, ownerID, contentType string, body []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tx, err := GetDatabaseConnection().Begin()
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return "", err
 	}
@@ -67,13 +68,13 @@ func SetImage(owner, ownerID, contentType string, body []byte) (string, error) {
 }
 
 // RemoveImage removes the account's picture or the app's logo. It reports whether there was one.
-func RemoveImage(owner, ownerID string) (bool, error) {
+func RemoveImage(ctx context.Context, owner, ownerID string) (bool, error) {
 	column, ok := mediaOwners[owner]
 	if !ok || !IsUUID(ownerID) {
 		return false, sql.ErrNoRows
 	}
 	var id sql.NullString
-	err := GetDatabaseConnection().QueryRow(`WITH old AS (SELECT `+column+` AS id FROM `+owner+` WHERE id = $1`+liveOwner(owner)+`),
+	err := pool(ctx).QueryRow(`WITH old AS (SELECT `+column+` AS id FROM `+owner+` WHERE id = $1`+liveOwner(owner)+`),
 		gone AS (DELETE FROM media WHERE id = (SELECT id FROM old) RETURNING id)
 		SELECT (SELECT id FROM gone)`, ownerID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -98,12 +99,12 @@ type Image struct {
 }
 
 // GetImage returns an image by id; sql.ErrNoRows if there is none.
-func GetImage(id string) (Image, error) {
+func GetImage(ctx context.Context, id string) (Image, error) {
 	var img Image
 	if len(id) != 32 {
 		return img, sql.ErrNoRows
 	}
-	err := GetDatabaseConnection().QueryRow(`SELECT content_type, body, created_at FROM media WHERE id = $1`, id).
+	err := pool(ctx).QueryRow(`SELECT content_type, body, created_at FROM media WHERE id = $1`, id).
 		Scan(&img.ContentType, &img.Body, &img.CreatedAt)
 	return img, err
 }

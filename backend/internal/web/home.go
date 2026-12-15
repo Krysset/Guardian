@@ -21,7 +21,7 @@ func homePage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, MustChangePasswordURL(""), http.StatusFound)
 		return
 	}
-	apps, err := db.AppsForHome(sess.AccountID)
+	apps, err := db.AppsForHome(r.Context(), sess.AccountID)
 	if err != nil {
 		Fail(w, r, fault.Internal.From(err).With("failed to list the apps for Home"))
 		return

@@ -44,11 +44,11 @@ func pendingSignup(r *http.Request) (db.AccountToken, db.Account, bool) {
 	if cookie == "" {
 		return db.AccountToken{}, db.Account{}, false
 	}
-	t, err := db.FindSignupToken(auth.HashToken(cookie))
+	t, err := db.FindSignupToken(r.Context(), auth.HashToken(cookie))
 	if err != nil && !errors.Is(err, db.ErrTokenExpired) && !errors.Is(err, db.ErrTokenUsed) {
 		return db.AccountToken{}, db.Account{}, false
 	}
-	acct, err := db.GetAccount(t.AccountID)
+	acct, err := db.GetAccount(r.Context(), t.AccountID)
 	if err != nil || acct.Status != "pending" {
 		return db.AccountToken{}, db.Account{}, false
 	}
@@ -127,7 +127,7 @@ func emailProblem(address string) string {
 // that asked for it, so the owner of the address cannot be made to confirm someone else's change.
 func confirmPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
-	t, err := db.PeekAccountToken(auth.HashToken(token), db.TokenEmailVerify)
+	t, err := db.PeekAccountToken(r.Context(), auth.HashToken(token), db.TokenEmailVerify)
 	if err != nil {
 		confirmFailed(w, r, t, err)
 		return
@@ -155,16 +155,16 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/confirm?token="+url.QueryEscape(token), http.StatusSeeOther)
 		return
 	}
-	if p, err := db.PeekAccountToken(auth.HashToken(token), db.TokenEmailVerify); err == nil && !p.Metadata.Signup &&
+	if p, err := db.PeekAccountToken(r.Context(), auth.HashToken(token), db.TokenEmailVerify); err == nil && !p.Metadata.Signup &&
 		!signedInAs(r, p.AccountID) {
 		http.Redirect(w, r, "/confirm?token="+url.QueryEscape(token), http.StatusSeeOther)
 		return
 	}
-	t, err := db.ConfirmEmail(auth.HashToken(token))
+	t, err := db.ConfirmEmail(r.Context(), auth.HashToken(token))
 	ip := httpx.ClientIP(r)
 	switch {
 	case err == nil:
-		db.Audit("email.confirmed", t.AccountID, "", ip, map[string]any{"signup": t.Metadata.Signup})
+		db.Audit(r.Context(), "email.confirmed", t.AccountID, "", ip, map[string]any{"signup": t.Metadata.Signup})
 		if t.Metadata.Signup {
 			account.CountSignup("confirmed")
 		}
@@ -180,7 +180,7 @@ func confirmSubmit(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			rememberDevice(w, r, db.Account{ID: t.AccountID}, false) // its first browser: nothing to tell
-			db.TouchLogin(t.AccountID)
+			db.TouchLogin(r.Context(), t.AccountID)
 			// Back into the app's sign-in, or Home, which says the account is ready.
 			next := httpx.SafeReturnTo(t.Metadata.ReturnTo)
 			if next == "" {
@@ -263,13 +263,13 @@ func forgotSubmit(w http.ResponseWriter, r *http.Request) {
 		Render(w, http.StatusBadRequest, "forgot", page)
 		return
 	}
-	n, err := db.RateLimitHit("forgot:ip:"+httpx.LimitAddress(ip), forgotWindow)
+	n, err := db.RateLimitHit(r.Context(), "forgot:ip:"+httpx.LimitAddress(ip), forgotWindow)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
 	if n > forgotPerIP {
-		httpx.CountRefused("forgot")
+		httpx.CountRefused(r.Context(), "forgot")
 		page.Error = fault.TooManyFromNetwork.Message
 		page.CSRF = httpx.CSRFToken(w, r)
 		Render(w, http.StatusTooManyRequests, "forgot", page)
@@ -289,25 +289,25 @@ func forgotSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func sendResetLink(ctx context.Context, login, ip string) error {
-	acct, _, err := db.GetAccountForLogin(login)
+	acct, _, err := db.GetAccountForLogin(ctx, login)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (acct.Email == "" || acct.Status != "active")) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if allowed, err := account.MailAllowed(acct.ID); err != nil || !allowed {
+	if allowed, err := account.MailAllowed(ctx, acct.ID); err != nil || !allowed {
 		return err
 	}
 	token, err := auth.RandomToken(32)
 	if err != nil {
 		return err
 	}
-	t, err := db.CreateAccountToken(acct.ID, db.TokenPasswordReset, auth.HashToken(token), resetLinkLifetime, db.TokenMetadata{})
+	t, err := db.CreateAccountToken(ctx, acct.ID, db.TokenPasswordReset, auth.HashToken(token), resetLinkLifetime, db.TokenMetadata{})
 	if err != nil {
 		return err
 	}
-	db.Audit("password.reset_requested", acct.ID, "", ip, nil)
+	db.Audit(ctx, "password.reset_requested", acct.ID, "", ip, nil)
 	mail.Enqueue(ctx, mail.ResetPassword(acct.Email, httpx.Issuer()+"/reset?token="+url.QueryEscape(token), t.ExpiresAt, acct.Zoneinfo))
 	return nil
 }
@@ -319,13 +319,13 @@ func resetExpired(w http.ResponseWriter) {
 
 func resetPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
-	link, err := db.PeekAccountToken(auth.HashToken(token), db.TokenPasswordReset)
+	link, err := db.PeekAccountToken(r.Context(), auth.HashToken(token), db.TokenPasswordReset)
 	if err != nil {
 		resetExpired(w)
 		return
 	}
 	// An account without a password gets a passkey back, unless the person chooses a password (U22).
-	if acct, err := db.GetAccount(link.AccountID); err == nil && !acct.HasPassword && r.URL.Query().Get("password") == "" {
+	if acct, err := db.GetAccount(r.Context(), link.AccountID); err == nil && !acct.HasPassword && r.URL.Query().Get("password") == "" {
 		renderPasskeyReset(w, r, acct, Page{Token: token}, http.StatusOK)
 		return
 	}
@@ -336,12 +336,12 @@ func resetPage(w http.ResponseWriter, r *http.Request) {
 // after a code from its authenticator app or a recovery code when it has one, so the email alone does not
 // take an account that has two-factor.
 func renderPasskeyReset(w http.ResponseWriter, r *http.Request, acct db.Account, page Page, status int) {
-	opts, keyToken, err := passkey.BeginPasskeyRegistration(acct.ID)
+	opts, keyToken, err := passkey.BeginPasskeyRegistration(r.Context(), acct.ID)
 	if err != nil {
 		Fail(w, r, fault.Internal.From(err).With("failed to start adding a passkey"))
 		return
 	}
-	st, err := db.GetMFAStatus(acct.ID)
+	st, err := db.GetMFAStatus(r.Context(), acct.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -358,23 +358,23 @@ func renderPasskeyReset(w http.ResponseWriter, r *http.Request, acct db.Account,
 // resetWithPasskey finishes S12 for an account without a password: the new passkey is checked, then the
 // code if the account has one, then the link is used, the passkey saved and every session ended, together.
 func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link db.AccountToken) {
-	acct, err := db.GetAccount(link.AccountID)
+	acct, err := db.GetAccount(r.Context(), link.AccountID)
 	if err != nil || acct.HasPassword {
 		resetExpired(w)
 		return
 	}
 	page := Page{Token: token, FieldErrors: map[string]string{}}
 	again := func(status int) { renderPasskeyReset(w, r, acct, page, status) }
-	if n, err := db.RateLimitHit("reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), forgotWindow); err != nil {
+	if n, err := db.RateLimitHit(r.Context(), "reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), forgotWindow); err != nil {
 		serverError(w, r, err)
 		return
 	} else if n > resetPerIP {
-		httpx.CountRefused("reset")
+		httpx.CountRefused(r.Context(), "reset")
 		page.Error = fault.TooManyFromNetwork.Message
 		again(http.StatusTooManyRequests)
 		return
 	}
-	key, err := passkey.FinishRegistration(acct.ID, r.PostFormValue("key_token"), []byte(r.PostFormValue("credential")))
+	key, err := passkey.FinishRegistration(r.Context(), acct.ID, r.PostFormValue("key_token"), []byte(r.PostFormValue("credential")))
 	if err != nil {
 		page.Error = fault.PasskeyNotAdded.Message
 		again(http.StatusBadRequest)
@@ -382,7 +382,7 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 	}
 	// Checked before the code, which may be a recovery code used up by checking it: a reset that would
 	// fail anyway must not cost one.
-	if inUse, err := db.CredentialRegistered(key.ID); err != nil {
+	if inUse, err := db.CredentialRegistered(r.Context(), key.ID); err != nil {
 		serverError(w, r, err)
 		return
 	} else if inUse {
@@ -390,7 +390,7 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 		again(http.StatusConflict)
 		return
 	}
-	st, err := db.GetMFAStatus(acct.ID)
+	st, err := db.GetMFAStatus(r.Context(), acct.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -398,7 +398,7 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 	if st.TOTP || st.RecoveryCodesLeft > 0 {
 		code := strings.TrimSpace(r.PostFormValue("code"))
 		recovery := !(len(code) == 6 && strings.Trim(code, "0123456789") == "")
-		ok, _, _, err := account.VerifySecondFactor(acct.ID, code, recovery)
+		ok, _, _, err := account.VerifySecondFactor(r.Context(), acct.ID, code, recovery)
 		switch {
 		case errors.Is(err, account.ErrTooManyAttempts):
 			page.Error = fault.TooManyCodes.Message
@@ -414,7 +414,7 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 		}
 	}
 	name, _ := account.KeyName("Passkey added with a reset link")
-	t, notices, err := db.ResetWithPasskey(auth.HashToken(token), name, key.ID, key.Credential, key.SignCount)
+	t, notices, err := db.ResetWithPasskey(r.Context(), auth.HashToken(token), name, key.ID, key.Credential, key.SignCount)
 	switch {
 	case errors.Is(err, db.ErrTokenInvalid), errors.Is(err, db.ErrTokenExpired), errors.Is(err, db.ErrTokenUsed):
 		resetExpired(w)
@@ -431,7 +431,7 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 	if sess, ok := httpx.SessionFromRequest(r); !ok || sess.AccountID == t.AccountID {
 		httpx.ClearSessionCookie(w)
 	}
-	db.Audit("password.reset", t.AccountID, "", httpx.ClientIP(r), map[string]any{"sessions_ended": true, "passkey_added": name})
+	db.Audit(r.Context(), "password.reset", t.AccountID, "", httpx.ClientIP(r), map[string]any{"sessions_ended": true, "passkey_added": name})
 	if acct.Email != "" {
 		mail.Enqueue(r.Context(), mail.PasskeyRecovered(acct.Email, time.Now(), acct.Zoneinfo))
 	}
@@ -454,7 +454,7 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 	// Hashing costs 64 MiB and is shared with sign-in, so it happens only for a live link, from an address
 	// within its limit, and when the hasher is not already full: a flood of made-up links must not make
 	// sign-in answer "busy" for everyone.
-	link, err := db.PeekAccountToken(auth.HashToken(token), db.TokenPasswordReset)
+	link, err := db.PeekAccountToken(r.Context(), auth.HashToken(token), db.TokenPasswordReset)
 	if err != nil {
 		resetExpired(w)
 		return
@@ -464,7 +464,7 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := ""
-	if acct, err := db.GetAccount(link.AccountID); err == nil {
+	if acct, err := db.GetAccount(r.Context(), link.AccountID); err == nil {
 		username = acct.Username
 	}
 	password, password2 := r.PostFormValue("password"), r.PostFormValue("password2")
@@ -477,17 +477,17 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 		show(http.StatusBadRequest)
 		return
 	}
-	if n, err := db.RateLimitHit("reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), forgotWindow); err != nil {
+	if n, err := db.RateLimitHit(r.Context(), "reset:ip:"+httpx.LimitAddress(httpx.ClientIP(r)), forgotWindow); err != nil {
 		serverError(w, r, err)
 		return
 	} else if n > resetPerIP {
-		httpx.CountRefused("reset")
+		httpx.CountRefused(r.Context(), "reset")
 		page.Error = fault.TooManyFromNetwork.Message
 		show(http.StatusTooManyRequests)
 		return
 	}
 	if auth.Busy() {
-		httpx.CountRefused("busy")
+		httpx.CountRefused(r.Context(), "busy")
 		page.Error = fault.Busy.Message
 		show(http.StatusServiceUnavailable)
 		return
@@ -497,7 +497,7 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	t, notices, err := db.ResetPassword(auth.HashToken(token), hash)
+	t, notices, err := db.ResetPassword(r.Context(), auth.HashToken(token), hash)
 	switch {
 	case errors.Is(err, db.ErrTokenInvalid), errors.Is(err, db.ErrTokenExpired), errors.Is(err, db.ErrTokenUsed):
 		resetExpired(w)
@@ -512,8 +512,8 @@ func resetSubmit(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := httpx.SessionFromRequest(r); !ok || sess.AccountID == t.AccountID {
 		httpx.ClearSessionCookie(w)
 	}
-	db.Audit("password.reset", t.AccountID, "", httpx.ClientIP(r), map[string]any{"sessions_ended": true})
-	if acct, err := db.GetAccount(t.AccountID); err == nil {
+	db.Audit(r.Context(), "password.reset", t.AccountID, "", httpx.ClientIP(r), map[string]any{"sessions_ended": true})
+	if acct, err := db.GetAccount(r.Context(), t.AccountID); err == nil {
 		account.NotifyPasswordChanged(r.Context(), acct)
 	}
 	http.Redirect(w, r, "/login?reset=done", http.StatusSeeOther)

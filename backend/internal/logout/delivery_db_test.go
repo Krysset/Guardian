@@ -37,7 +37,7 @@ func deliveryKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth.SetKeyring(ring)
-	k, err := auth.LoadKeys()
+	k, err := auth.LoadKeys(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

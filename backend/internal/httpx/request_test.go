@@ -1,6 +1,9 @@
 package httpx
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -8,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"guardian/internal/config"
+	"guardian/internal/fault"
 	"guardian/internal/settings"
 )
 
@@ -284,6 +289,54 @@ func TestHSTSOnlyOverHTTPS(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest("GET", "/login", nil))
 		if got := rec.Header().Get("Strict-Transport-Security"); (got == "max-age=31536000") != secure {
 			t.Errorf("secure=%v: Strict-Transport-Security %q", secure, got)
+		}
+	}
+}
+
+// Covers: P16
+// A change runs to the end whatever happens to its caller; a read is cancelled with it.
+func TestFinishChangesKeepsChangesRunning(t *testing.T) {
+	for method, cancelled := range map[string]bool{"GET": true, "HEAD": true, "POST": false, "PUT": false, "PATCH": false, "DELETE": false} {
+		var err error
+		h := FinishChanges(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { err = r.Context().Err() }))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/", nil).WithContext(ctx))
+		if (err != nil) != cancelled {
+			t.Errorf("%s from a caller that went away: context error %v", method, err)
+		}
+	}
+}
+
+// Covers: P16
+// A read whose caller went away is neither logged as an error nor counted as one: it is recorded as 499
+// ("client closed request"). A change that fails is a server error as always, caller or not.
+func TestAnAbandonedReadIsNotAServerError(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	failing := Metrics("test")(FinishChanges(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Fail(w, r, fault.Internal.From(context.Canceled))
+	})))
+	count := func(method, status string) float64 {
+		return promtest.ToFloat64(httpRequests.WithLabelValues("test", "unmatched", method, status))
+	}
+	for _, c := range []struct {
+		method, status string
+		logged         bool
+	}{{"GET", "499", false}, {"POST", "500", true}} {
+		logs.Reset()
+		before := count(c.method, c.status)
+		gone, hangUp := context.WithCancel(context.Background())
+		hangUp()
+		failing.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(c.method, "/", nil).WithContext(gone))
+		if count(c.method, c.status) != before+1 {
+			t.Errorf("%s from a caller that went away was not counted as %s", c.method, c.status)
+		}
+		if logged := strings.Contains(logs.String(), "level=ERROR"); logged != c.logged {
+			t.Errorf("%s from a caller that went away: logged as an error %v, want %v: %s", c.method, logged, c.logged, logs.String())
 		}
 	}
 }

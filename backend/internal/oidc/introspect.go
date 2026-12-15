@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -42,7 +43,7 @@ func introspectEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	// token_type_hint is only a hint (RFC 7662 2.1): both kinds are tried, refresh tokens only if the token
 	// is not a JWT.
-	answer, err := introspect(app, token)
+	answer, err := introspect(r.Context(), app, token)
 	if err != nil {
 		oauthFailed(w, r, err)
 		return
@@ -52,17 +53,17 @@ func introspectEndpoint(w http.ResponseWriter, r *http.Request) {
 
 var inactive = map[string]any{"active": false}
 
-func introspect(app db.App, token string) (map[string]any, error) {
+func introspect(ctx context.Context, app db.App, token string) (map[string]any, error) {
 	if strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "rt1.") {
-		return introspectAccessToken(app, token)
+		return introspectAccessToken(ctx, app, token)
 	}
-	rt, err := db.GetRefreshToken(auth.HashToken(token), app.ID)
+	rt, err := db.GetRefreshToken(ctx, auth.HashToken(token), app.ID)
 	if errors.Is(err, db.ErrInvalidGrant) {
 		return inactive, nil
 	} else if err != nil {
 		return nil, err
 	}
-	_, scopes, reason, err := liveAccess(app, rt.AccountID, rt.SessionID, rt.Scopes)
+	_, scopes, reason, err := liveAccess(ctx, app, rt.AccountID, rt.SessionID, rt.Scopes)
 	if err != nil || reason != "" {
 		return inactive, err
 	}
@@ -72,7 +73,7 @@ func introspect(app db.App, token string) (map[string]any, error) {
 	}, nil
 }
 
-func introspectAccessToken(app db.App, token string) (map[string]any, error) {
+func introspectAccessToken(ctx context.Context, app db.App, token string) (map[string]any, error) {
 	claims, ok := parseAccessToken(token)
 	if !ok {
 		return inactive, nil
@@ -93,7 +94,7 @@ func introspectAccessToken(app db.App, token string) (map[string]any, error) {
 	}
 	sub, _ := claims["sub"].(string)
 	scope, _ := claims["scope"].(string)
-	_, scopes, reason, err := liveAccess(app, sub, sid, strings.Fields(scope))
+	_, scopes, reason, err := liveAccess(ctx, app, sub, sid, strings.Fields(scope))
 	if err != nil || reason != "" {
 		return inactive, err
 	}

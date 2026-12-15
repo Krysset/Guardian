@@ -1,5 +1,7 @@
 package store
 
+import "context"
+
 import "time"
 
 // Sliding-window rate limiting in Postgres (UNLOGGED table, see migrations/00001_init.sql). Accurate across
@@ -28,9 +30,9 @@ func prevSQL(expr string) string {
 const currentAndPreviousSQL = `window_start >= ` + windowStartSQL + ` - make_interval(secs => $2)`
 
 // RateLimitHit counts one event for key and returns the number of events within the last window.
-func RateLimitHit(key string, window time.Duration) (int, error) {
+func RateLimitHit(ctx context.Context, key string, window time.Duration) (int, error) {
 	var hits int
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`WITH cur AS (
 		    INSERT INTO rate_limit (key, window_start, hits) VALUES ($1, `+windowStartSQL+`, 1)
 		    ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_limit.hits + 1
@@ -41,9 +43,9 @@ func RateLimitHit(key string, window time.Duration) (int, error) {
 
 // RateLimitFirst counts one event for key and says whether it is the first in the current fixed window:
 // for doing something at most once per window (an audit entry), not for limits.
-func RateLimitFirst(key string, window time.Duration) (bool, error) {
+func RateLimitFirst(ctx context.Context, key string, window time.Duration) (bool, error) {
 	var hits int
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`INSERT INTO rate_limit (key, window_start, hits) VALUES ($1, `+windowStartSQL+`, 1)
 		 ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_limit.hits + 1
 		 RETURNING hits`, key, window.Seconds()).Scan(&hits)
@@ -51,25 +53,25 @@ func RateLimitFirst(key string, window time.Duration) (bool, error) {
 }
 
 // RateLimitCount returns the events counted within the last window without adding one.
-func RateLimitCount(key string, window time.Duration) (int, error) {
+func RateLimitCount(ctx context.Context, key string, window time.Duration) (int, error) {
 	var hits int
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT COALESCE((SELECT hits FROM rate_limit WHERE key = $1 AND window_start = `+windowStartSQL+`), 0) + `+prevSQL("$1"),
 		key, window.Seconds()).Scan(&hits)
 	return hits, err
 }
 
 // RateLimitReset forgets key's events within the last window (e.g. after a successful login).
-func RateLimitReset(key string, window time.Duration) error {
-	_, err := GetDatabaseConnection().Exec(
+func RateLimitReset(ctx context.Context, key string, window time.Duration) error {
+	_, err := pool(ctx).Exec(
 		`DELETE FROM rate_limit WHERE key = $1 AND `+currentAndPreviousSQL, key, window.Seconds())
 	return err
 }
 
 // RateLimitRefund takes back one event counted in the current window, for an attempt that was counted
 // before it was checked and turned out fine. more are further keys to refund the same way.
-func RateLimitRefund(key string, window time.Duration, more ...string) error {
-	_, err := GetDatabaseConnection().Exec(
+func RateLimitRefund(ctx context.Context, key string, window time.Duration, more ...string) error {
+	_, err := pool(ctx).Exec(
 		`UPDATE rate_limit SET hits = greatest(hits - 1, 0) WHERE key = ANY($1) AND window_start = `+windowStartSQL,
 		strArray(append([]string{key}, more...)), window.Seconds())
 	return err
@@ -87,9 +89,9 @@ type LoginCounts struct {
 // CountLoginAttempt counts a password sign-in before it is checked, in one statement: one more attempt
 // for ipKey, then, only while the address is within perIP, one more for userKey; and reads successKey and
 // accountKey. The four keys must differ.
-func CountLoginAttempt(ipKey, userKey, successKey, accountKey string, perIP int, window time.Duration) (LoginCounts, error) {
+func CountLoginAttempt(ctx context.Context, ipKey, userKey, successKey, accountKey string, perIP int, window time.Duration) (LoginCounts, error) {
 	var c LoginCounts
-	err := GetDatabaseConnection().QueryRow(`WITH ip AS (
+	err := pool(ctx).QueryRow(`WITH ip AS (
 		    INSERT INTO rate_limit (key, window_start, hits) VALUES ($1, `+windowStartSQL+`, 1)
 		    ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_limit.hits + 1
 		    RETURNING hits + `+prevSQL("$1")+` AS hits),
@@ -108,8 +110,8 @@ func CountLoginAttempt(ipKey, userKey, successKey, accountKey string, perIP int,
 // LoginSucceeded records a right password in one statement: one more success for successKey, the
 // failures under userKey and accountKey forgotten (the previous window's too), and the attempt counted under
 // ipKey given back. The four keys must differ.
-func LoginSucceeded(ipKey, userKey, successKey, accountKey string, window time.Duration) error {
-	_, err := GetDatabaseConnection().Exec(`WITH ok AS (
+func LoginSucceeded(ctx context.Context, ipKey, userKey, successKey, accountKey string, window time.Duration) error {
+	_, err := pool(ctx).Exec(`WITH ok AS (
 		    INSERT INTO rate_limit (key, window_start, hits) VALUES ($1, `+windowStartSQL+`, 1)
 		    ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_limit.hits + 1),
 		forget AS (

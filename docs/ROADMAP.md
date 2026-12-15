@@ -327,6 +327,8 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **Proof-of-work challenges** (V9, built): an ALTCHA-style puzzle (SHA-256 of a salt and a secret number up to 50000, sealed with the keyring, each answered once through `used_challenge`) on sign-up and forgot-password always, and on sign-in once an address has failed three times (owner's choice). `guardian.js` solves it from page load, in about a third of a second on a laptop; a form sent before then waits for it. Without JavaScript the page explains why the form needs it; sign-in works without it until an address fails repeatedly. (`POST /api/v1/signup` and its puzzle route were removed in the optimisation review: the management UI never used them, and sign-up is a sign-in page.) Metric `guardian_pow_checks_total`.
 
 - **Hidden groups, requests to join, default groups** (A26, A33, A34, built 2026-11-21): three group switches (hidden; people can ask to join; new accounts join), never on built-in groups, hidden and requestable not together. Requests (`group_request`, one open per account and group, 10 an hour, decided ones kept 30 days) come from the account area or the no-access page; the owners decide, or Guardian admins for a group without owners; both sides are emailed (E7, E8); an approval adds the membership, optionally until a date. Closing a group to requests withdraws the open ones. New accounts join the default groups in the same statement that creates them.
+  Requests moved from groups to apps on 2026-12-15 (owner: the person asking names the app only, so asking
+  never picks the rights; whoever decides picks the group): `app.requestable`, `access_request`, AC10.
 - **Notification settings** (U21, built 2026-11-21, owner's design with the master switch dropped): Account →
   Notifications (AC9, after Profile) shows where emails go, the security emails as "Always sent", and a panel
   per role (Groups you own; Guardian admin) with Right away, Daily summary or Off per kind, plus the summary's
@@ -669,6 +671,11 @@ Decided (owner): fix these now, in one patch:
 - **Tests:** a sweep of the handler-checked group and app routes against outsiders, owners of other groups
   and admins of other apps; the emergency CLI commands and the scheduled backup run end to end; CI runs
   govulncheck (also weekly and before releases) and shuffles test order.
+- **Request contexts (owner, 2026-12-14: settle before 1.0).** Every store function takes a context; the
+  store reaches Postgres through `pool(ctx)` and `txn`, which cancel reads with the context and run writes
+  and transactions to the end (`context.WithoutCancel`); `httpx.FinishChanges` does the same for whole
+  change requests, so what follows a change (audit, email, logouts) cannot be cut off by a client hanging up.
+  Threaded with a type-checked tool (scratch `ctxthread`), P16.
 - Then, as two more patches: the shared account rules moved out of `web` into `internal/account` (owner:
   now), and a settings snapshot replaced the package-level copies of settings and the `Configure` functions
   that set them (owner: the cheap option, a read-only `config.Config` set once, rather than handing each

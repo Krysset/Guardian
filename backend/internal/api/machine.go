@@ -56,7 +56,7 @@ func requireMachineToken(next http.Handler) http.Handler {
 			unauthorized()
 			return
 		}
-		app, err := db.GetAppByClientID(clientID)
+		app, err := db.GetAppByClientID(r.Context(), clientID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			httpx.Fail(w, r, fault.Internal.From(err)) // Guardian's failure: the token may be fine
 			return
@@ -78,7 +78,7 @@ var basicClaims = []string{"preferred_username", "name"}
 // scopes allow (email, the rest of the profile) only with the person's permission: a first-party app once
 // they have signed in to it, any other app for the scopes they consented to. An app a Guardian admin gave
 // member details (member_details) gets them for everyone it lists.
-func machineUserJSON(app db.App, m db.MachineMember) map[string]any {
+func machineUserJSON(ctx context.Context, app db.App, m db.MachineMember) map[string]any {
 	var scopes []string
 	switch {
 	case app.MemberDetails:
@@ -90,7 +90,7 @@ func machineUserJSON(app db.App, m db.MachineMember) map[string]any {
 	default:
 		scopes = slices.DeleteFunc(slices.Clone(app.Scopes), func(s string) bool { return !slices.Contains(m.Consent, s) })
 	}
-	out := oidc.BuildClaims(m.Account, append(db.ScopeClaims(scopes), basicClaims...))
+	out := oidc.BuildClaims(m.Account, append(db.ScopeClaims(ctx, scopes), basicClaims...))
 	if slices.Contains(app.Scopes, "groups") {
 		out["groups"] = m.Groups
 	}
@@ -106,7 +106,7 @@ func machineSelf(w http.ResponseWriter, r *http.Request) {
 }
 
 func machineGroups(w http.ResponseWriter, r *http.Request) {
-	groups, err := db.ListAppGroups(machineApp(r).ID)
+	groups, err := db.ListAppGroups(r.Context(), machineApp(r).ID)
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err).With("failed to list groups"))
 		return
@@ -116,7 +116,7 @@ func machineGroups(w http.ResponseWriter, r *http.Request) {
 
 func machineGroupMembers(w http.ResponseWriter, r *http.Request) {
 	app := machineApp(r)
-	members, err := db.ListAppGroupMembers(app.ID, chi.URLParam(r, "key"))
+	members, err := db.ListAppGroupMembers(r.Context(), app.ID, chi.URLParam(r, "key"))
 	if errors.Is(err, db.ErrGroupNotFound) {
 		httpx.Fail(w, r, fault.NotLinkedGroup)
 		return
@@ -127,7 +127,7 @@ func machineGroupMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(members))
 	for _, m := range members {
-		out = append(out, machineUserJSON(app, m))
+		out = append(out, machineUserJSON(r.Context(), app, m))
 	}
 	httpx.JSON(w, http.StatusOK, list(out))
 }
@@ -138,7 +138,7 @@ func machineUser(w http.ResponseWriter, r *http.Request) {
 	app := machineApp(r)
 	sub := chi.URLParam(r, "sub")
 	notFound := func() { httpx.Fail(w, r, fault.UserNotFound) }
-	ok, err := db.AppMayKnowAccount(app.ID, sub)
+	ok, err := db.AppMayKnowAccount(r.Context(), app.ID, sub)
 	if err != nil {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
@@ -147,7 +147,7 @@ func machineUser(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	m, err := db.GetMachineMember(app.ID, sub)
+	m, err := db.GetMachineMember(r.Context(), app.ID, sub)
 	if errors.Is(err, sql.ErrNoRows) {
 		notFound()
 		return
@@ -156,5 +156,5 @@ func machineUser(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, fault.Internal.From(err))
 		return
 	}
-	httpx.JSON(w, http.StatusOK, machineUserJSON(app, m))
+	httpx.JSON(w, http.StatusOK, machineUserJSON(r.Context(), app, m))
 }

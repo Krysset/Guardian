@@ -47,7 +47,7 @@ func rememberDevice(w http.ResponseWriter, r *http.Request, acct db.Account, not
 		slog.ErrorContext(r.Context(), "failed to make a device cookie", "error", err)
 		return
 	}
-	isNew, hadOthers, err := db.RememberDevice(acct.ID, hash)
+	isNew, hadOthers, err := db.RememberDevice(r.Context(), acct.ID, hash)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to remember a sign-in's browser", "error", err)
 		return

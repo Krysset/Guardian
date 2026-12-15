@@ -131,7 +131,7 @@ func TestE2ETwoFactorThroughTheAPIAndAtSignIn(t *testing.T) {
 	newCodes := renew["recovery_codes"].([]any)
 	br.call("POST", "/api/v1/me/mfa/recovery-codes/finish", map[string]any{"setup_token": renew["setup_token"], "recovery_code": codes[1]}, 400)
 	br.call("POST", "/api/v1/me/mfa/recovery-codes/finish", map[string]any{"setup_token": renew["setup_token"], "recovery_code": newCodes[0]}, 204)
-	if ok, _, _ := db.UseRecoveryCode(acct.ID, auth.HashRecoveryCode(acct.ID, codes[1])); ok {
+	if ok, _, _ := db.UseRecoveryCode(t.Context(), acct.ID, auth.HashRecoveryCode(acct.ID, codes[1])); ok {
 		t.Error("an old recovery code still works after renewing")
 	}
 
@@ -174,7 +174,7 @@ func TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ReplaceRecoveryCodes(acct.ID, []string{auth.HashRecoveryCode(acct.ID, codes[0])}); err != nil {
+	if err := db.ReplaceRecoveryCodes(t.Context(), acct.ID, []string{auth.HashRecoveryCode(acct.ID, codes[0])}); err != nil {
 		t.Fatal(err)
 	}
 	resp = br.postForm("/mfa", url.Values{"csrf": {br.csrf()}, "method": {"recovery"}, "code": {codes[0]}})
@@ -377,7 +377,7 @@ func TestE2EAdministratorsResetTwoFactor(t *testing.T) {
 	resp := ub.sendJSON("GET", "/api/v1/me", nil)
 	wantStatus(t, resp, http.StatusUnauthorized)
 	drain(resp)
-	if st, _ := db.GetMFAStatus(user.ID); st.TOTP {
+	if st, _ := db.GetMFAStatus(t.Context(), user.ID); st.TOTP {
 		t.Error("the authenticator app is still there")
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM audit_log WHERE event_type = 'mfa.reset' AND metadata->'reasons' = '["locked_out", "asked_by_user"]'::jsonb`); n != 1 {

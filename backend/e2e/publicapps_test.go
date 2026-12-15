@@ -155,7 +155,7 @@ func TestE2ENativeAppRedirectURIs(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("creating a native app: %d %v", status, body)
 	}
-	app, err := db.GetApp(str(body["app"].(map[string]any)["id"]))
+	app, err := db.GetApp(t.Context(), str(body["app"].(map[string]any)["id"]))
 	if err != nil {
 		t.Fatal(err)
 	}

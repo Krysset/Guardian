@@ -18,7 +18,7 @@ import (
 func runKeys(t *testing.T, cfg func() (config.Config, error), args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code = runKeysCommand(args, &out, &errOut, cfg)
+	code = runKeysCommand(t.Context(), args, &out, &errOut, cfg)
 	return code, out.String(), errOut.String()
 }
 

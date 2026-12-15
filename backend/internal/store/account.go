@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -50,18 +51,18 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-func GetAccount(id string) (Account, error) {
+func GetAccount(ctx context.Context, id string) (Account, error) {
 	if !IsUUID(id) {
 		return Account{}, sql.ErrNoRows
 	}
-	return scanAccount(GetDatabaseConnection().QueryRow(
+	return scanAccount(pool(ctx).QueryRow(
 		`SELECT `+accountColumns+` FROM account WHERE id = $1 AND deleted_at IS NULL`, id))
 }
 
 // GetAccountByUsername also returns the stored password hash ("" if the account has none).
-func GetAccountByUsername(username string) (Account, string, error) {
+func GetAccountByUsername(ctx context.Context, username string) (Account, string, error) {
 	var hash string
-	a, err := scanAccount(GetDatabaseConnection().QueryRow(
+	a, err := scanAccount(pool(ctx).QueryRow(
 		`SELECT `+accountColumns+`, COALESCE(password_hash, '') FROM account
 		 WHERE lower(username) = lower($1) AND deleted_at IS NULL`, username), &hash)
 	return a, hash, err
@@ -69,20 +70,20 @@ func GetAccountByUsername(username string) (Account, string, error) {
 
 // GetAccountForLogin finds the account to sign in by its username or its (always confirmed) email address.
 // Usernames cannot contain "@", so the two never clash.
-func GetAccountForLogin(login string) (Account, string, error) {
+func GetAccountForLogin(ctx context.Context, login string) (Account, string, error) {
 	if !strings.Contains(login, "@") {
-		return GetAccountByUsername(login)
+		return GetAccountByUsername(ctx, login)
 	}
 	var hash string
-	a, err := scanAccount(GetDatabaseConnection().QueryRow(
+	a, err := scanAccount(pool(ctx).QueryRow(
 		`SELECT `+accountColumns+`, COALESCE(password_hash, '') FROM account
 		 WHERE lower(email) = lower($1) AND deleted_at IS NULL`, login), &hash)
 	return a, hash, err
 }
 
-func GetPasswordHash(id string) (string, error) {
+func GetPasswordHash(ctx context.Context, id string) (string, error) {
 	var hash string
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT COALESCE(password_hash, '') FROM account WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&hash)
 	return hash, err
 }
@@ -96,27 +97,27 @@ func withDefaultGroups(insert string) string {
 }
 
 // CreateAccount creates an active account; it joins the default groups.
-func CreateAccount(username, passwordHash string) (Account, error) {
+func CreateAccount(ctx context.Context, username, passwordHash string) (Account, error) {
 	var id string
-	err := GetDatabaseConnection().QueryRow(withDefaultGroups(
+	err := pool(ctx).QueryRow(withDefaultGroups(
 		`INSERT INTO account (username, password_hash) VALUES ($1, $2) RETURNING id`), username, passwordHash).Scan(&id)
 	if err != nil {
 		slog.Error("failed to create an account", "error", err)
 		return Account{}, err
 	}
-	return GetAccount(id)
+	return GetAccount(ctx, id)
 }
 
 // UpdatePasswordHash sets the account's own new password, and ends its unused reset links.
-func UpdatePasswordHash(id, hash string) error {
-	_, err := GetDatabaseConnection().Exec(
+func UpdatePasswordHash(ctx context.Context, id, hash string) error {
+	_, err := pool(ctx).Exec(
 		`WITH void AS (`+voidResetLinks+`)
 		 UPDATE account SET password_hash = $2, must_change_password = FALSE, updated_at = now() WHERE id = $1`, id, hash)
 	return err
 }
 
-func TouchLogin(id string) {
-	GetDatabaseConnection().Exec(`UPDATE account SET last_login_at = now() WHERE id = $1`, id)
+func TouchLogin(ctx context.Context, id string) {
+	pool(ctx).Exec(`UPDATE account SET last_login_at = now() WHERE id = $1`, id)
 }
 
 // SoftDeleteAccount deletes an account: it is disabled at once, its sessions and refresh tokens end, and
@@ -124,8 +125,8 @@ func TouchLogin(id string) {
 // count as a member, for example as an administrator) and kept with the account, to be given back if it
 // is restored. by is who deleted it. It returns the back-channel logouts to send, so apps that support
 // them drop the user at once, and refuses to delete the last administrator (ErrLastAdmin).
-func SoftDeleteAccount(id, by string, events ...AuditEvent) ([]LogoutNotice, error) {
-	tx, err := GetDatabaseConnection().Begin()
+func SoftDeleteAccount(ctx context.Context, id, by string, events ...AuditEvent) ([]LogoutNotice, error) {
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -164,8 +165,8 @@ func SoftDeleteAccount(id, by string, events ...AuditEvent) ([]LogoutNotice, err
 	if _, err := tx.Exec(`DELETE FROM group_member WHERE account_id = $1`, id); err != nil {
 		return nil, err
 	}
-	// Its open requests to join end too: approving one would add a member outside held_memberships.
-	if _, err := tx.Exec(`UPDATE group_request SET decision = 'withdrawn', decided_at = now()
+	// Its open requests for access end too: approving one would add a member outside held_memberships.
+	if _, err := tx.Exec(`UPDATE access_request SET decision = 'withdrawn', decided_at = now()
 		WHERE account_id = $1 AND decision IS NULL`, id); err != nil {
 		return nil, err
 	}
@@ -184,7 +185,7 @@ func SoftDeleteAccount(id, by string, events ...AuditEvent) ([]LogoutNotice, err
 	return notices, tx.Commit()
 }
 
-// queryer is the part of *sql.DB and *sql.Tx that logoutNotices needs.
+// queryer is the part of the pool and of a transaction that logoutNotices needs.
 type queryer interface {
 	Query(query string, args ...any) (*sql.Rows, error)
 }
@@ -215,16 +216,16 @@ const seededAdminWaiting = `username = 'admin' AND password_hash IS NULL AND las
 	AND NOT EXISTS (SELECT 1 FROM account_mfa f WHERE f.account_id = account.id)`
 
 // AdminPasswordUnset reports whether the seeded admin account still waits for its first password.
-func AdminPasswordUnset() (bool, error) {
+func AdminPasswordUnset(ctx context.Context) (bool, error) {
 	var unset bool
-	err := GetDatabaseConnection().QueryRow(
+	err := pool(ctx).QueryRow(
 		`SELECT EXISTS (SELECT 1 FROM account WHERE ` + seededAdminWaiting + `)`).Scan(&unset)
 	return unset, err
 }
 
 // SetAdminPasswordIfUnset gives the seeded admin account its first password. Returns true if it changed anything.
-func SetAdminPasswordIfUnset(hash string) (bool, error) {
-	res, err := GetDatabaseConnection().Exec(
+func SetAdminPasswordIfUnset(ctx context.Context, hash string) (bool, error) {
+	res, err := pool(ctx).Exec(
 		`UPDATE account SET password_hash = $1 WHERE `+seededAdminWaiting, hash)
 	if err != nil {
 		return false, err

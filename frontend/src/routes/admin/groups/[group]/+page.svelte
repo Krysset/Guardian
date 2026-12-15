@@ -9,7 +9,6 @@
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import CopyField from '#lib/components/CopyField.svelte';
 	import GroupMembers from '#lib/components/GroupMembers.svelte';
-	import GroupRequests from '#lib/components/GroupRequests.svelte';
 	import Notice from '#lib/components/Notice.svelte';
 	import { focusId } from '#lib/forms.ts';
 	import { guardLeaving } from '#lib/unsaved.svelte.ts';
@@ -32,7 +31,6 @@
 			description: g.description,
 			owner: g.owner_group_id ?? '',
 			hidden: g.hidden,
-			requestable: g.requestable,
 			join_by_default: g.join_by_default
 		};
 	}
@@ -44,7 +42,6 @@
 			form.description.trim() !== group.description ||
 			form.owner !== (group.owner_group_id ?? '') ||
 			form.hidden !== group.hidden ||
-			form.requestable !== group.requestable ||
 			form.join_by_default !== group.join_by_default
 	);
 	let leaving = false;
@@ -69,7 +66,6 @@
 						description: form.description.trim(),
 						owner_group_id: form.owner,
 						hidden: form.hidden,
-						requestable: form.requestable,
 						join_by_default: form.join_by_default
 					},
 					reason: `change who owns ${group.display_name}`
@@ -148,23 +144,12 @@
 				<span><strong>New accounts join</strong><span class="hint block">Every account created from now on, by sign-up or by an administrator.</span></span>
 				<input type="checkbox" bind:checked={form.join_by_default} />
 			</label>
-			<!-- A hidden group cannot be asked for: asking would show it to everyone. While one is on, the other is
-			     off and says why. -->
-			<label class="switch" class:off={form.hidden}>
-				<span>
-					<strong>People can ask to join</strong>
-					<span class="hint block">From their Groups page, or from the no-access page of an app linked to {group.display_name}. {form.owner ? 'Its owners' : 'Administrators'} decide.</span>
-					{#if form.hidden}<span class="why block">Not possible while the group is hidden: asking would show it to everyone. Turn off "Hidden from its members" first.</span>{/if}
-				</span>
-				<input type="checkbox" bind:checked={form.requestable} disabled={form.hidden} />
-			</label>
-			<label class="switch" class:off={form.requestable}>
+			<label class="switch">
 				<span>
 					<strong>Hidden from its members</strong>
 					<span class="hint block">Left out of their own groups page. Apps still see it in sign-ins, so it isn't secret.</span>
-					{#if form.requestable}<span class="why block">Not possible while people can ask to join: the list of groups to ask for shows it. Turn off "People can ask to join" first.</span>{/if}
 				</span>
-				<input type="checkbox" bind:checked={form.hidden} disabled={form.requestable} />
+				<input type="checkbox" bind:checked={form.hidden} />
 			</label>
 		</div>
 		<p class="hint linked">
@@ -178,8 +163,6 @@
 		</div>
 	</form>
 {/if}
-
-<GroupRequests groupId={group.id} groupName={group.display_name} requests={data.requests} />
 
 <GroupMembers groupId={group.id} groupName={group.display_name} members={data.members} search accountLinks />
 
@@ -249,11 +232,6 @@
 	.bind {
 		margin-top: 10px;
 		max-width: 320px;
-	}
-	.why {
-		margin-top: 4px;
-		font-size: 13px;
-		color: var(--warn);
 	}
 	h2 + .row {
 		padding-top: 6px;
