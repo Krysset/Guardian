@@ -121,6 +121,7 @@ var (
 	TooManyPasswords     = Reason{"rate_limited", http.StatusTooManyRequests, "Too many wrong passwords. Try again in 15 minutes."}
 	TooManyCodes         = Reason{"rate_limited", http.StatusTooManyRequests, "Too many wrong codes. Try again in 15 minutes."}
 	TooManyCodesSignIn   = Reason{"rate_limited", http.StatusTooManyRequests, "Too many wrong codes. Wait 15 minutes, or use a recovery code or a security key."}
+	TooManyCodesToday    = Reason{"rate_limited", http.StatusTooManyRequests, "Too many wrong codes today. Use a recovery code or a security key, or try again tomorrow."}
 	TooManyRecoveryCodes = Reason{"rate_limited", http.StatusTooManyRequests, "Too many wrong recovery codes. Try again in 15 minutes."}
 	TooManyAttempts      = Reason{"rate_limited", http.StatusTooManyRequests, "Too many attempts. Try again in 15 minutes."}
 	TooManyFromNetwork   = Reason{"rate_limited", http.StatusTooManyRequests, "Too many attempts from your network. Try again in an hour."}
@@ -142,7 +143,9 @@ var (
 	LastAdmin        = Reason{"last_admin", http.StatusConflict, "There must always be at least one active administrator whose membership does not expire. Make someone else an administrator first."}
 	NotUsedApp       = Reason{"not_found", http.StatusNotFound, "You have not used this app."}
 	RequesterGone    = Reason{"requester_unavailable", http.StatusConflict, "The account that asked is disabled or deleted. Deny the request instead."}
-	ImageTooLarge    = Reason{"image_too_large", http.StatusRequestEntityTooLarge, "The image is too large: up to 5 MB and 40 megapixels."}
+	ImageTooLarge    = Reason{"image_too_large", http.StatusRequestEntityTooLarge, "The image is too large: up to 5 MB and about 16 megapixels."}
+	ImageBusy        = Reason{"busy", http.StatusServiceUnavailable, "Other images are being processed right now. Try again in a moment."}
+	TooManyUploads   = Reason{"rate_limited", http.StatusTooManyRequests, "You have uploaded too many images in the last hour. Try again later."}
 	ImageUnsupported = Reason{"unsupported_image", http.StatusUnsupportedMediaType, "The file must be a PNG, JPEG or GIF image."}
 )
 

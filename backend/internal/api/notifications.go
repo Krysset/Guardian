@@ -13,8 +13,11 @@ import (
 // notificationsView is AC9: where emails go, and how each kind of notification the account can receive
 // comes.
 type notificationsView struct {
-	Email       string                `json:"email"` // "" without a confirmed address
-	SummaryHour int                   `json:"summary_hour"`
+	Email       string `json:"email"` // "" without a confirmed address
+	SummaryHour int    `json:"summary_hour"`
+	// WaitingDays: after how many days a request left waiting is brought up (Guardian administrators,
+	// access_request_waiting).
+	WaitingDays int                   `json:"waiting_days"`
 	Settings    []notificationSetting `json:"settings"`
 }
 
@@ -36,11 +39,11 @@ func notificationsOf(w http.ResponseWriter, r *http.Request, accountID string) (
 	if err != nil {
 		return fail(err)
 	}
-	chosen, hour, err := db.NotificationSettings(r.Context(), accountID)
+	chosen, sched, err := db.NotificationSettings(r.Context(), accountID)
 	if err != nil {
 		return fail(err)
 	}
-	v := notificationsView{SummaryHour: hour, Settings: []notificationSetting{}, Email: acct.Email}
+	v := notificationsView{SummaryHour: sched.SummaryHour, WaitingDays: sched.WaitingDays, Settings: []notificationSetting{}, Email: acct.Email}
 	for _, k := range kinds {
 		d, ok := chosen[k.Key]
 		if !ok {
@@ -57,11 +60,13 @@ func getMyNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// updateMyNotifications changes the given choices and, when sent, the summary hour. Only kinds the account
-// can receive may be set.
+// updateMyNotifications changes the given choices and, when sent, the summary hour and the waiting period.
+// Only kinds the account can receive may be set, and the waiting period only by those who receive
+// access_request_waiting.
 func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SummaryHour *int                   `json:"summary_hour"`
+		WaitingDays *int                   `json:"waiting_days"`
 		Settings    map[string]db.Delivery `json:"settings"`
 	}
 	if !httpx.DecodeJSON(w, r, &req) {
@@ -69,6 +74,10 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SummaryHour != nil && (*req.SummaryHour < 0 || *req.SummaryHour > 23) {
 		httpx.Fail(w, r, fault.Invalid.With("summary_hour must be a whole hour from 0 to 23"))
+		return
+	}
+	if req.WaitingDays != nil && (*req.WaitingDays < 1 || *req.WaitingDays > 30) {
+		httpx.Fail(w, r, fault.Invalid.With("waiting_days must be from 1 to 30"))
 		return
 	}
 	for _, d := range req.Settings {
@@ -83,6 +92,10 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
+	if req.WaitingDays != nil && !slices.ContainsFunc(kinds, func(n account.NotificationKind) bool { return n.Key == db.KindAccessRequestWaiting }) {
+		httpx.Fail(w, r, fault.Invalid.With("waiting_days is for Guardian administrators"))
+		return
+	}
 	for k, d := range req.Settings {
 		i := slices.IndexFunc(kinds, func(n account.NotificationKind) bool { return n.Key == k })
 		if i < 0 {
@@ -95,7 +108,7 @@ func updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := db.SetNotificationSettings(r.Context(), id, req.Settings, req.SummaryHour); err != nil {
+	if err := db.SetNotificationSettings(r.Context(), id, req.Settings, req.SummaryHour, req.WaitingDays); err != nil {
 		accountFail(w, r, err)
 		return
 	}

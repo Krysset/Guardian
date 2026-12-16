@@ -119,8 +119,8 @@ objects (`request`, `request_uri`) are refused, not ignored.
 
 - `login_hint=<username or email>`: the sign-in page fills it in. If someone else is signed in, Guardian asks
   whether to continue as them or sign out and sign in as the one expected; with `prompt=none` it answers
-  `login_required` instead. Continuing as them drops the hint: check `sub` (or `preferred_username`) in what
-  comes back rather than assume it is the one you hinted.
+  `login_required` instead. Continuing as them drops the hint: check `sub` in what comes back (see
+  "Identify users by `sub`" below) rather than assume it is the one you hinted.
 - `prompt=create`: the sign-up page instead of the sign-in page, then back to your app signed in with the new
   account (after confirming the email address, when that is required). Someone signed in is asked first. It
   cannot be combined with `none`.

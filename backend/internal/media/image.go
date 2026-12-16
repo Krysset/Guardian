@@ -6,34 +6,72 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
+	"time"
 )
 
 const (
 	// MaxUpload is the largest file accepted.
 	MaxUpload = 5 << 20
-	// maxSide is the largest width or height stored; larger images are scaled down to it.
+	// maxSide is the largest width or height stored; larger images are scaled down to it. The management UI
+	// scales to the same size before it uploads (shrinkTo in ImageUpload.svelte): keep the two equal.
 	maxSide = 512
-	// maxPixels bounds the decoded size, so a small file cannot claim a huge image (a decompression bomb).
-	maxPixels = 40_000_000
+	// maxDecoded bounds the memory one image takes while it is prepared: the decoded pixels in their own
+	// format plus the RGBA copy they are scaled from. It is counted from the file's header before anything
+	// is decoded, so a small file cannot open into a huge image (a decompression bomb): 128 MiB is a colour
+	// photo of about 19 megapixels, an 8-bit PNG of about 16, a 16-bit PNG of about 11. A pixel count alone
+	// would not do: a 16-bit PNG takes twice the memory of an 8-bit one of the same size.
+	maxDecoded = 128 << 20
 )
+
+// openWait is how long an upload waits for the one before it to be prepared (see opening).
+var openWait = 5 * time.Second
+
+// opening lets one image be prepared at a time, so uploads at once never add up beyond maxDecoded: with the
+// password checks (4 at 64 MiB) that keeps Guardian within its memory (charts/guardian/values.yaml).
+var opening = make(chan struct{}, 1)
 
 var (
 	// ErrUnsupported: the file is not a PNG, JPEG or GIF image.
 	ErrUnsupported = errors.New("the file must be a PNG, JPEG or GIF image")
-	// ErrTooLarge: the file or its pixel size is beyond the limits.
-	ErrTooLarge = errors.New("the image is too large: up to 5 MB and 40 megapixels")
+	// ErrTooLarge: the file, or the memory its pixels need, is beyond the limits.
+	ErrTooLarge = errors.New("the image is too large: up to 5 MB and about 16 megapixels")
+	// ErrBusy: other images were being prepared for longer than openWait.
+	ErrBusy = errors.New("other images are being prepared; try again in a moment")
 )
 
+// decodedSize is the memory an image of cfg takes while it is prepared: its pixels as Go decodes them, and
+// the RGBA copy (4 bytes a pixel). A format it does not know counts as the largest, 8 bytes a pixel.
+func decodedSize(cfg image.Config) int64 {
+	perPixel := int64(8)
+	switch cfg.ColorModel {
+	case color.GrayModel, color.AlphaModel:
+		perPixel = 1
+	case color.Gray16Model, color.Alpha16Model:
+		perPixel = 2
+	case color.YCbCrModel: // 4:4:4 at most
+		perPixel = 3
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel:
+		perPixel = 4
+	}
+	if _, ok := cfg.ColorModel.(color.Palette); ok {
+		perPixel = 1
+	}
+	return int64(cfg.Width) * int64(cfg.Height) * (perPixel + 4)
+}
+
 // Prepare decodes an uploaded image and returns it ready to store: at most maxSide pixels a side, as PNG
-// when it has transparency (logos) and as JPEG otherwise.
-func Prepare(upload []byte) (contentType string, body []byte, err error) {
+// when it has transparency (logos) and as JPEG otherwise. One image is prepared at a time; it waits up to
+// openWait for its turn (ErrBusy), or until ctx ends.
+func Prepare(ctx context.Context, upload []byte) (contentType string, body []byte, err error) {
 	if len(upload) > MaxUpload {
 		return "", nil, ErrTooLarge
 	}
@@ -41,8 +79,18 @@ func Prepare(upload []byte) (contentType string, body []byte, err error) {
 	if err != nil || (format != "png" && format != "jpeg" && format != "gif") {
 		return "", nil, ErrUnsupported
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxPixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || decodedSize(cfg) > maxDecoded {
 		return "", nil, ErrTooLarge
+	}
+	wait := time.NewTimer(openWait)
+	defer wait.Stop()
+	select {
+	case opening <- struct{}{}:
+		defer func() { <-opening }()
+	case <-wait.C:
+		return "", nil, ErrBusy
+	case <-ctx.Done():
+		return "", nil, ctx.Err()
 	}
 	var src image.Image
 	switch format {

@@ -26,6 +26,14 @@ Backups (keep the age private key and the keyring safe: a backup needs both):
   Only on a volume in this cluster: add an S3 store (backup.s3) to keep copies elsewhere.
 {{- end }}
 {{- end }}
+{{- if and (gt (int .Values.proxies.hops) 0) (not .Values.proxies.trusted) (not (and .Values.networkPolicy.enabled .Values.networkPolicy.publicFrom)) }}
+
+Note: Guardian believes X-Forwarded-For from any caller (proxies.trusted is empty), and any pod in the
+cluster may reach it (networkPolicy.publicFrom is empty). A pod that calls Guardian directly can then pick
+the address its sign-in limits and audit log count. Set proxies.trusted to your ingress controller's or
+gateway's addresses, or networkPolicy.publicFrom to its namespace (and the namespaces of apps that call
+Guardian directly).
+{{- end }}
 {{- if not .Values.config.mail.host }}
 
 Email is off (config.mail.host is empty): sign-up has no email field and only administrators reset passwords.

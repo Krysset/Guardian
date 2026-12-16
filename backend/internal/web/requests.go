@@ -36,7 +36,7 @@ func requestAccessSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if returnTo == "" {
-		http.Redirect(w, r, "/account/apps", http.StatusSeeOther)
+		http.Redirect(w, r, "/account/requests", http.StatusSeeOther)
 		return
 	}
 	// Back to the app's sign-in, which shows the no-access page again with what happened.

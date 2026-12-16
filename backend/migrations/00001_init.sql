@@ -266,6 +266,15 @@ CREATE TABLE IF NOT EXISTS access_request (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_access_request_open ON access_request (app_id, account_id) WHERE decision IS NULL;
 CREATE INDEX IF NOT EXISTS ix_access_request_account ON access_request (account_id);
 
+-- Which Guardian administrator was told that a request is still waiting (access_request_waiting), so each
+-- is told once per request. Goes with the request.
+CREATE TABLE IF NOT EXISTS access_request_alert (
+	request_id UUID NOT NULL REFERENCES access_request(id) ON DELETE CASCADE,
+	account_id UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+	alerted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (request_id, account_id)
+);
+
 -- How an account gets each kind of notification that is not about security (security emails are always
 -- sent): 'off', 'now' (an email each time) or 'daily' (in the daily summary). A kind without a row is 'now'.
 -- The kinds are named in the code (web/notifications.go), so a new one needs no migration.
@@ -277,10 +286,12 @@ CREATE TABLE IF NOT EXISTS notification_setting (
 );
 
 -- When an account's daily summary goes out (summary_hour, in the account's time zone, or UTC without one),
--- and when it last did. Without a row the summary comes at 08:00.
+-- and when it last did. Without a row the summary comes at 08:00. waiting_days: after how many days without
+-- a decision a request for access is brought to a Guardian administrator (access_request_waiting).
 CREATE TABLE IF NOT EXISTS notification_schedule (
 	account_id      UUID PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
 	summary_hour    SMALLINT NOT NULL DEFAULT 8 CHECK (summary_hour BETWEEN 0 AND 23),
+	waiting_days    SMALLINT NOT NULL DEFAULT 3 CHECK (waiting_days BETWEEN 1 AND 30),
 	last_summary_at TIMESTAMPTZ
 );
 

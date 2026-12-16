@@ -193,6 +193,64 @@ func TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled(t *testing.T) {
 	}
 }
 
+// Whoever has the password cannot guess codes without end: at most 20 a day are checked, and the owner is
+// emailed, once a day, when a sign-in gets the password right and the code wrong. A recovery code still
+// works after the daily limit.
+//
+// Covers: V7, U23
+func TestE2EGuessingCodesIsCappedAndTheOwnerIsTold(t *testing.T) {
+	newTestEnv(t)
+	acct := testutil.CreateAccount(t, "vaati")
+	setEmail(t, "vaati", "vaati@hyrule.example")
+	testutil.EnableTOTP(t, acct.ID)
+	br := newBrowser(t)
+	drain(br.login("vaati", testutil.DefaultPassword, ""))
+	wrong := func(want int) {
+		t.Helper()
+		resp := br.postForm("/mfa", url.Values{"csrf": {br.csrf()}, "code": {"000000"}})
+		wantStatus(t, resp, want)
+		drain(resp)
+	}
+	wrong(http.StatusUnauthorized)
+	m, ok := mailbox.WaitFor("vaati@hyrule.example", "Someone entered your password")
+	if !ok || !strings.Contains(m.Text, "/account/security") || !strings.Contains(m.Text, "change it now") {
+		t.Fatalf("the owner's alert: %v %s", ok, m.Text)
+	}
+	// 20 codes checked today, 5 in each 15 minutes (the window is moved on by hand here).
+	for checked := 1; checked < 20; checked++ {
+		if checked%5 == 0 {
+			testutil.Exec(t, `DELETE FROM rate_limit WHERE key = $1`, "mfa:account:"+acct.ID)
+		}
+		wrong(http.StatusUnauthorized)
+	}
+	testutil.Exec(t, `DELETE FROM rate_limit WHERE key = $1`, "mfa:account:"+acct.ID)
+	resp := br.postForm("/mfa", url.Values{"csrf": {br.csrf()}, "code": {testutil.TOTPCode(t, acct.ID)}})
+	wantStatus(t, resp, http.StatusTooManyRequests)
+	if body := readBody(t, resp); !strings.Contains(body, "Too many wrong codes today") {
+		t.Error("the daily limit must say so")
+	}
+	n := 0
+	for _, m := range mailbox.Messages() {
+		if m.To == "vaati@hyrule.example" && strings.Contains(m.Subject, "Someone entered your password") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d alerts in a day, want 1", n)
+	}
+	// The owner still gets in with a recovery code.
+	codes, err := auth.NewRecoveryCodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceRecoveryCodes(t.Context(), acct.ID, []string{auth.HashRecoveryCode(acct.ID, codes[0])}); err != nil {
+		t.Fatal(err)
+	}
+	resp = br.postForm("/mfa", url.Values{"csrf": {br.csrf()}, "method": {"recovery"}, "code": {codes[0]}})
+	wantStatus(t, resp, http.StatusSeeOther)
+	drain(resp)
+}
+
 var (
 	secretRe = regexp.MustCompile(`<code id="secret">([A-Z2-7 ]+)</code>`)
 	tokenRe  = regexp.MustCompile(`name="token" value="([^"]+)"`)

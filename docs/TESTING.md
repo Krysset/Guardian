@@ -1,6 +1,6 @@
 # Testing Guardian
 
-> **Status (2026-12-14):** 396 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
+> **Status (2026-12-17):** 400 tests, all passing with `-race -shuffle=on` against PostgreSQL 16 and Go 1.27, none skipped; earlier also with
 > `-shuffle=on -count=3`. Every requirement that is done has at least one test (generated table below). The whole
 > suite takes about 30 seconds with `-race`.
 > When something fails, read the message first: it may be a bug in the test, not in Guardian.
@@ -85,7 +85,7 @@ or when a test names an id that is not a requirement, and generates this table. 
 | V4 | done | `TestE2EAuthorizeRequestValidation`, `TestE2EBodiesAreLimited`, `TestE2ECSRFProtections`, `TestE2EEveryFormRefusesAPostWithoutItsToken`, `TestE2EPagesRoutingAndStaticFiles`, `TestErrorPagesNeverShowDetails` |
 | V5 | done | `TestE2EAResetFormWithoutALiveLinkHashesNothing`, `TestE2EAResetLinkGivesAPasskeyBack`, `TestE2EPasswordResetByEmail`, `TestE2EPasswordResetIsLimitedPerNetwork`, `TestE2EResetLinksAndTheLastFactor`, `TestE2EResetLinksEndWhenTheAccountChanges` |
 | V6 | done | `TestE2EAConfirmationLinkOpenedElsewhereDoesNotSignIn`, `TestE2ESignUpWithAnEmailWaitsForItsConfirmation`, `TestE2ETheFirstAccountToConfirmAnAddressGetsIt` |
-| V7 | done | `TestE2ESecurityKeyIsASecondFactor`, `TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled`, `TestE2ETwoFactorThroughTheAPIAndAtSignIn` |
+| V7 | done | `TestE2EGuessingCodesIsCappedAndTheOwnerIsTold`, `TestE2ESecurityKeyIsASecondFactor`, `TestE2ETwoFactorAttemptsAreLimitedAndCanBeCancelled`, `TestE2ETwoFactorThroughTheAPIAndAtSignIn` |
 | V8 | done | `TestE2EPasskeyOfARemovedKeyIsRefused`, `TestE2EPasskeySignsInWithoutAPassword` |
 | V9 | done | `TestE2EGuessingFromManyAddressesMakesTheAccountAskForAPuzzle`, `TestE2EProofOfWorkOnTheFormsBotsLike` |
 | U1 | done | `TestConsentPageListsScopesAndEscapesHiddenRequest`, `TestE2EAConsentPostIsCheckedAgain`, `TestE2EConsentFlowForThirdPartyApps`, `TestE2EConsentIsNotReplacedWhenTheEarlierOneCannotBeRead`, `TestE2ETheSignInPageNamesTheApp` |
@@ -94,7 +94,7 @@ or when a test names an id that is not a requirement, and generates this table. 
 | U4 | done | `TestE2EAWrongPasswordKeepsTheQRCode`, `TestE2EAdministratorsAndOwnersMustUseTwoFactor`, `TestE2EAppsThatRequireTwoFactor`, `TestE2ERequiredSetupWithASecurityKey`, `TestE2ETheNewPasswordComesBeforeTheTwoFactorSetup` |
 | U5 | done | `TestE2ERPInitiatedLogout`, `TestE2ERefreshFollowsTheAppAndConsent`, `TestE2ESingleSignOnAndLogoutEverywhere` |
 | U6 | done | `TestE2ESignOutToSwitchAccountContinuesTheSignIn`, `TestSignedInPageOffersLogoutForm` |
-| U7 | done | `TestE2EAccountSelfServiceAPI`, `TestE2EProfilePicturesAreHostedByGuardian`, `TestE2EUserTextInEmailsIsPlain`, `TestProfileChangesAreValidated`, `TestUploadsAreReencoded` |
+| U7 | done | `TestE2EAccountSelfServiceAPI`, `TestE2EProfilePicturesAreHostedByGuardian`, `TestE2EUploadsAreLimited`, `TestE2EUserTextInEmailsIsPlain`, `TestImagesAreLimitedByTheMemoryTheyTake`, `TestProfileChangesAreValidated`, `TestUploadsAreReencoded` |
 | U8 | done | `TestE2EChangingYourUsername` |
 | U9 | done | `TestAnAddressIsAlwaysAConfirmedOne`, `TestE2EChangingTheEmailAddress`, `TestE2EMyEmailAddress` |
 | U10 | done (the current password is replaced by "Confirm it's you", U16) | `TestE2EAccountSelfServiceAPI`, `TestE2ECommonPasswordsAreRefused`, `TestPasswordChangesEndTheRightSessions` |
@@ -108,16 +108,16 @@ or when a test names an id that is not a requirement, and generates this table. 
 | U18 | done | `TestAccountGroupsListsActiveMemberships`, `TestE2EMyGroupsAndAddingMembersByLogin` |
 | U19 | done | `TestE2EHomeListsTheAppsTheAccountMayUse` |
 | U20 | done | `TestE2EHomeAndConnectedApps`, `TestE2EHomeListsTheAppsTheAccountMayUse` |
-| U21 | done | `TestE2ENotificationsComeAsEachAccountChose`, `TestSharedWorkRunsOnOneReplicaAtATime`, `TestSummarySlotIsTheLatestChosenHourInTheAccountsZone` |
+| U21 | done | `TestE2ENotificationsComeAsEachAccountChose`, `TestRequestsLeftWaitingAreBroughtToAdministratorsOnce`, `TestSharedWorkRunsOnOneReplicaAtATime`, `TestSummarySlotIsTheLatestChosenHourInTheAccountsZone` |
 | U22 | done | `TestE2EAResetLinkGivesAPasskeyBack`, `TestE2EAnAccountCanSignInWithPasskeysOnly` |
-| U23 | done | `TestE2EASignInFromANewBrowserIsEmailed` |
+| U23 | done | `TestE2EASignInFromANewBrowserIsEmailed`, `TestE2EGuessingCodesIsCappedAndTheOwnerIsTold` |
 | O1 | done | `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestGroupOwnersAreTheMembersOfTheOwnerGroup` |
 | O2 | done | `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestExpiredMembershipsDoNotCount` |
 | O3 | done | `TestE2EAccessRequestsDoNotSkipARecentSignIn`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EGroupOwnersManageOnlyTheMembersOfTheirGroups`, `TestE2EMyGroupsAndAddingMembersByLogin`, `TestE2EOwnersAndAdminsAreAskedFirst`, `TestE2EOwnersCannotTestAddressesWithoutLimit`, `TestEveryRouteHasItsPermissionCheck` |
 | O4 | done | `TestE2EAdministratorsAndOwnersMustUseTwoFactor`, `TestE2ERolesNeedNoTwoFactorWhenTheOperatorTurnsItOff` |
 | O5 | done | `TestE2EMyGroupsAndAddingMembersByLogin` |
 | A15 | done | `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppRegistrationAPI`, `TestE2EEveryAPIRouteRefusesWhoMayNotUseIt`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem` |
-| A17 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppLogosAreHostedByGuardian`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EScopesAndAppActivity`, `TestUploadsAreReencoded` |
+| A17 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EAppLogosAreHostedByGuardian`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EScopesAndAppActivity`, `TestE2EUploadsAreLimited`, `TestImagesAreLimitedByTheMemoryTheyTake`, `TestUploadsAreReencoded` |
 | A18 | done | `TestE2EAppAccessRuleDecidesWhoMaySignIn`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem`, `TestE2EMachineAPIShowsAnAppOnlyItsOwnGroupsAndUsers`, `TestE2EOnlyAdministratorsLinkGroupsToAnAppWithMemberDetails` |
 | A19 | done | `TestAppUpdatesAndSecretRotation`, `TestE2EAdminsEditAppsAndRotateSecrets`, `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EChangesThatHandOutRightsNeedARecentSignIn`, `TestE2EGroupAndAppRoutesRefuseThoseWithoutRightsOverThem` |
 | A20 | done | `TestE2EAppAdminsManageTheirOwnApps`, `TestE2EDisablingAnAppStopsItsRefreshesAndLogins` |
@@ -147,7 +147,7 @@ or when a test names an id that is not a requirement, and generates this table. 
 | A30 | done | `TestE2EAppsChooseTheirSigningAlgorithm`, `TestE2EPostQuantumTokens`, `TestEachAlgorithmRotatesOnItsOwn` |
 | A31 | done | `TestE2EAnAppAsksForTwoFactorForOneSignIn`, `TestE2ESampleAppAsksForTwoFactorBeforeDeletingEverything` |
 | A32 | done | `TestE2EAppAdminsManageTheirOwnApps` |
-| A33 | done | `TestAccessDecidersAreTheOwnersOfTheAppsGroups`, `TestE2EAccessRequestsDoNotSkipARecentSignIn`, `TestE2EAskingForAccessToAnApp`, `TestE2EOwnersAreNotAskedToJoinTheirOwnGroup`, `TestE2EUserTextInEmailsIsPlain` |
+| A33 | done | `TestAccessDecidersAreTheOwnersOfTheAppsGroups`, `TestE2EAccessRequestsDoNotSkipARecentSignIn`, `TestE2EAskingForAccessToAnApp`, `TestE2EOwnersAreNotAskedToJoinTheirOwnGroup`, `TestE2EUserTextInEmailsIsPlain`, `TestRequestsLeftWaitingAreBroughtToAdministratorsOnce` |
 | A34 | done | `TestE2EDefaultGroups`, `TestE2EGroupsEveryoneJoinsCannotHoldRights` |
 | A23 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone`, `TestE2ETheLastAdministratorIsProtected` |
 | A28 | done | `TestE2EAdminOverviewCountsWithoutNamingAnyone` |

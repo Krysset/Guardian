@@ -404,6 +404,10 @@ func resetWithPasskey(w http.ResponseWriter, r *http.Request, token string, link
 			page.Error = fault.TooManyCodes.Message
 			again(http.StatusTooManyRequests)
 			return
+		case errors.Is(err, account.ErrTooManyToday):
+			page.Error = fault.TooManyCodesToday.Message
+			again(http.StatusTooManyRequests)
+			return
 		case err != nil:
 			serverError(w, r, err)
 			return

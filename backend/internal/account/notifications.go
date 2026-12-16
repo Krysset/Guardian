@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -29,6 +30,7 @@ const (
 	KindNewSignIn          = "new_sign_in"
 	kindAccessRequest      = "access_request"
 	kindAccessRequestAdmin = "access_request_admin"
+	kindAccessRequestWait  = db.KindAccessRequestWaiting
 )
 
 // notificationKinds are every kind, in the order the account area shows them.
@@ -36,6 +38,7 @@ var notificationKinds = []NotificationKind{
 	{KindNewSignIn, "security", "Sign-ins from a new browser or device", "An email when your account is signed in to from a browser it has not used before."},
 	{kindAccessRequest, "owner", "Requests for access to apps your groups give", "When someone asks for access to an app that a group you own is linked to."},
 	{kindAccessRequestAdmin, "admin", "Requests for access that administrators decide", "For apps whose linked groups have no owners, or that nobody else decides."},
+	{kindAccessRequestWait, "admin", "Requests left waiting", "When a request for access has had no decision for the days you choose, also one that group owners decide."},
 }
 
 // NotificationKindsFor returns the kinds the account can receive: everyone the security kinds, group owners
@@ -129,10 +132,34 @@ func StartSummaries(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				db.RunAlone(ctx, db.SummariesLock, func() { SendDueSummaries(time.Now()) })
+				db.RunAlone(ctx, db.SummariesLock, func() {
+					AlertWaitingRequests()
+					SendDueSummaries(time.Now())
+				})
 			}
 		}
 	}()
+}
+
+// AlertWaitingRequests tells each Guardian administrator, as it chose, about the requests for access that
+// waited longer than its waiting period without a decision; each request once (db.ClaimWaitingRequests).
+// Runs with the daily summaries, before them, so one going in a summary that is due goes now.
+func AlertWaitingRequests() {
+	ctx := trace.With(context.Background(), trace.New())
+	alerts, err := db.ClaimWaitingRequests(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to find requests for access left waiting", "error", err)
+	}
+	link := requestsURL()
+	for _, a := range alerts {
+		title := "1 request for access is still waiting"
+		if a.Requests != 1 {
+			title = strconv.Itoa(a.Requests) + " requests for access are still waiting"
+		}
+		Notify(ctx, a.Account, "", kindAccessRequestWait, title, link, func() mail.Message {
+			return mail.AccessRequestsWaiting(a.Email, a.Requests, a.Days, link, NotificationsURL())
+		})
+	}
 }
 
 // summarySlot is the latest time at or before now when the account's summary was due: today at its hour

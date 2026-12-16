@@ -116,6 +116,26 @@ func UpdatePasswordHash(ctx context.Context, id, hash string) error {
 	return err
 }
 
+// ChangePasswordEndingOtherSessions sets the account's new password hash and ends its other sessions (all
+// but keepSessionID) in one transaction, so a changed password is never left with someone else still signed
+// in with the old one. It returns the back-channel logouts to send.
+func ChangePasswordEndingOtherSessions(ctx context.Context, id, hash, keepSessionID string) ([]LogoutNotice, error) {
+	tx, err := pool(ctx).Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`WITH void AS (`+voidResetLinks+`)
+		 UPDATE account SET password_hash = $2, must_change_password = FALSE, updated_at = now() WHERE id = $1`, id, hash); err != nil {
+		return nil, err
+	}
+	notices, err := revokeAccountSessions(tx, id, keepSessionID)
+	if err != nil {
+		return nil, err
+	}
+	return notices, tx.Commit()
+}
+
 func TouchLogin(ctx context.Context, id string) {
 	pool(ctx).Exec(`UPDATE account SET last_login_at = now() WHERE id = $1`, id)
 }

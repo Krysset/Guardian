@@ -90,9 +90,6 @@ func cleanup(ctx context.Context) {
 		removed = append(removed, "audit_entries", pruned)
 	}
 	groups, err := RemoveOrphanedSingleAppGroups(ctx)
-	for _, g := range groups {
-		Audit(ctx, "group.deleted", "", "", "", map[string]any{"group": g.ID, "key": g.Key, "by": "schedule"})
-	}
 	if err != nil {
 		slog.ErrorContext(ctx, "clean-up failed", "step", "single_app_groups", "error", err)
 	}
@@ -156,22 +153,40 @@ type RemovedGroup struct{ ID, Key string }
 // RemoveOrphanedSingleAppGroups deletes single-app groups whose app was deleted longer ago than
 // AUDIT_RETENTION (A27): by then no audit entry refers to the group's history any more.
 func RemoveOrphanedSingleAppGroups(ctx context.Context) ([]RemovedGroup, error) {
-	rows, err := pool(ctx).Query(
+	tx, err := pool(ctx).Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(
 		`DELETE FROM user_group WHERE bound_app_deleted_at < now() - make_interval(secs => $1) AND NOT is_system
 		 RETURNING id, key`, settings.Get().AuditRetention.Seconds())
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []RemovedGroup
 	for rows.Next() {
 		var g RemovedGroup
 		if err := rows.Scan(&g.ID, &g.Key); err != nil {
-			return out, err
+			rows.Close()
+			return nil, err
 		}
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Recorded in the same transaction (A35): the groups are gone only if the audit log says so.
+	for _, g := range out {
+		if err := writeEvents(tx, []AuditEvent{Event("group.deleted", "", "", "", map[string]any{"group": g.ID, "key": g.Key, "by": "schedule"})}); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // purgePendingSignups removes sign-ups whose email was never confirmed (their usernames become free again),

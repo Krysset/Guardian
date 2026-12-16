@@ -296,9 +296,10 @@ backend:
     # Idle, the backend uses about 40 MiB; sign-in bursts take it up to about 300 MiB (each password check
     # needs 64 MiB).
     requests: { cpu: 100m, memory: 256Mi }
-    # Each password check needs 64 MiB and at most 4 run at once. Guardian tells Go to stay under 75 % of
-    # this limit (unless GOMEMLIMIT is set), so the garbage those checks leave is collected before the pod
-    # would be OOM-killed. Below 384Mi there is too little room for 4 checks.
+    # Each password check needs 64 MiB and at most 4 run at once, and an uploaded picture up to 128 MiB
+    # while it is prepared, one at a time. Guardian tells Go to stay under 75 % of this limit (unless
+    # GOMEMLIMIT is set), so the garbage they leave is collected before the pod would be OOM-killed. Below
+    # 512Mi there is too little room for both at once.
     limits: { memory: 512Mi }
   # The init container that applies pending migrations, as database.migrationUser, before the backend starts
   # in each pod (replicas take turns under a lock; with nothing to apply it takes a moment).

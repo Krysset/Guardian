@@ -5,7 +5,8 @@
      user's own requests, and the apps they may ask for. -->
 <script lang="ts">
 	import { site } from '#lib/site.svelte.ts';
-	import { api } from '#lib/api/client.ts';
+	import { refreshAll } from '$app/navigation';
+	import { api, ApiError } from '#lib/api/client.ts';
 	import { actions } from '#lib/actions.svelte.ts';
 	import { askConfirm } from '#lib/confirm.svelte.ts';
 	import AppLogo from '#lib/components/AppLogo.svelte';
@@ -43,11 +44,24 @@
 		await act.run(
 			'decide',
 			() =>
-				api.post('/access-requests/{request}', {
-					path: { request: q.id },
-					body: approve ? { approve, group_id: groupId, ...(date ? { expires_at: endOfDay(date) } : {}) } : { approve }
-				}),
-			{ ok: approve && group ? `${who} was added to ${group.display_name} and can use ${q.app_name}.` : `${who}'s request was denied.` }
+				api
+					.post('/access-requests/{request}', {
+						path: { request: q.id },
+						body: approve ? { approve, group_id: groupId, ...(date ? { expires_at: endOfDay(date) } : {}) } : { approve }
+					})
+					.catch(async (e) => {
+						// Someone else decided it first, or it was withdrawn: the list is out of date, so it is read
+						// again and the request leaves it.
+						if (e instanceof ApiError && (e.code === 'request_not_open' || e.code === 'not_found')) await refreshAll();
+						throw e;
+					}),
+			{
+				ok: approve && group ? `${who} was added to ${group.display_name} and can use ${q.app_name}.` : `${who}'s request was denied.`,
+				errors: {
+					request_not_open: `${who}'s request was already decided by someone else.`,
+					not_found: `${who}'s request is gone: it was withdrawn or decided.`
+				}
+			}
 		);
 	}
 

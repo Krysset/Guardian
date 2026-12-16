@@ -46,6 +46,16 @@ The first release: an OpenID Connect sign-in service with groups, for apps you r
 - People ask for access to an app (when the app allows it), never for a group: the owners of its linked
   groups decide (and Guardian admins), and whoever approves picks the group, seeing what else it gives.
   Emails both ways; a Requests page in the account area, and a count on Home.
+- Two-factor codes: at most 20 are checked per account a day, and the owner is emailed (at most once a
+  day) when a sign-in gets the password right and the code wrong. Changing your password ends your other
+  sessions in the same transaction. The chart's install notes warn when any pod could choose the client
+  address Guardian sees.
+- Picture and logo uploads are limited by the memory their pixels take once opened (128 MiB, about 16
+  megapixels) rather than by pixel count, are prepared one at a time, and are limited to 20 an hour per
+  account: a small file could open into an image large enough to get the pod killed for lack of memory. The
+  management UI scales a larger image down to the 512 pixels Guardian keeps before sending it, so Guardian
+  only checks and re-saves a small one. Guardian admins are reminded
+  of requests left waiting (after 3 days unless they choose otherwise, or never).
 - Notifications that are not about security (requests for access, for the people who decide them) come
   right away, in a daily summary at the hour each person chooses, or not at all.
 - App admins: an app's owner group manages the app, links only groups it owns, and reads the app's audit

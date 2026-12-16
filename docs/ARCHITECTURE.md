@@ -51,6 +51,7 @@ How Guardian is built and why. `docs/ROADMAP.md` (section 2) lists every design 
 | **No session until the second factor** | After the password, a sealed (AES-GCM, key encryption key) 10-minute cookie names the account and where sign-in continues. A setup is carried in a sealed token in the form. Nothing half-done is stored, and nothing needs cleaning up. |
 | **Passkeys: the challenge travels sealed and is answered once** | A WebAuthn ceremony's state is sealed with the key encryption key into a token (a cookie on the sign-in pages, a field in the API), naming its kind and account; `used_challenge` makes each answer count once. No state waits in the database between the two steps. |
 | **Key dialogs on the sign-in pages are form posts** | The page carries the options in a data attribute and `guardian.js` puts the browser's answer in a form field, so the pages need no `fetch` and their CSP stays as strict as before. |
+| **Guessing codes is capped, and the owner is told** | 5 wrong authenticator codes per 15 minutes would still be 480 a day, without end, for whoever has the password. So at most 20 are checked a day (recovery codes and keys still work), and a wrong code after the right password emails the owner once a day (E16): a password someone else knows gets changed before a guess lands. |
 | **A passkey is two factors** | Passkey sign-in requires user verification, so the session's amr is `hwk`, `user` and it counts as two-factor for administrators and apps that require it. A key after the password adds `hwk`. |
 | **Administrators' rights need a two-factor session** | `AdminOnly` and group ownership answer `403 mfa_required` to a session whose `amr` lacks `otp`, so becoming an admin, or an admin session from before two-factor, cannot skip it. |
 | **TOTP is Guardian's own code** | RFC 6238 with the fixed parameters every app supports is about 30 lines (tested against the RFC's vectors); a dependency would add more than it saves. The last used time step is stored, so a code works once. |
@@ -85,7 +86,7 @@ The backend is one binary (`backend/cmd/guardian`); everything else is under `ba
 | `store` | Every database read and write, the schema and its migrations, the background clean-up. |
 | `httpx` | What every handler shares: middleware, sessions, CSRF, client address, errors and how they are answered and logged. |
 | `fault` | The catalogue of errors (see Decisions). |
-| `config`, `settings` | `config` reads the environment at start; `settings` holds the settings in force, which admins can change while running (`settings.Get()`). |
+| `config`, `settings` | `config` reads the environment at start; `settings` holds them as one read-only snapshot, set once at start, that every package reads (`settings.Get()`). |
 | `logout`, `mail`, `media`, `s3`, `backup`, `theme`, `tlspolicy`, `trace` | Back-channel logout delivery, email, pictures and their storage, backups, the theme, TLS settings, trace ids. |
 | `testutil` | Helpers for tests only. |
 

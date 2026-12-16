@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -32,10 +33,19 @@ const (
 	// codes. A recovery code has 40 bits, so this many guesses are still hopeless.
 	recoveryAttempts = 20
 	mfaWindow        = 15 * time.Minute
+	// mfaDailyAttempts bounds the authenticator codes checked per account in a day, whatever the window
+	// allows: 5 per 15 minutes alone would be 480 guesses a day, without end, for whoever has the password
+	// (3 codes in a million are right at any moment). Passkeys and recovery codes still work after it.
+	mfaDailyAttempts = 20
+	mfaDay           = 24 * time.Hour
 )
 
 // ErrTooManyAttempts means too many wrong codes; the account must wait.
 var ErrTooManyAttempts = errors.New("too many wrong codes")
+
+// ErrTooManyToday means too many authenticator codes were checked for the account today
+// (mfaDailyAttempts); a passkey or a recovery code still works.
+var ErrTooManyToday = errors.New("too many wrong codes today")
 
 // VerifySecondFactor checks an authenticator code, or a recovery code, for the account. method is "totp"
 // or "recovery_code"; left is how many recovery codes remain after one was used.
@@ -54,6 +64,17 @@ func VerifySecondFactor(ctx context.Context, accountID, code string, recovery bo
 		httpx.CountRefused(ctx, "mfa")
 		return false, "", 0, ErrTooManyAttempts
 	}
+	dayKey := "mfa-day:account:" + accountID
+	if !recovery {
+		day, err := db.RateLimitHit(ctx, dayKey, mfaDay)
+		if err != nil {
+			return false, "", 0, err
+		}
+		if day > mfaDailyAttempts {
+			httpx.CountRefused(ctx, "mfa")
+			return false, "", 0, ErrTooManyToday
+		}
+	}
 	if recovery {
 		method = "recovery_code"
 		ok, left, err = db.UseRecoveryCode(ctx, accountID, auth.HashRecoveryCode(accountID, code))
@@ -68,7 +89,30 @@ func VerifySecondFactor(ctx context.Context, accountID, code string, recovery bo
 		return false, method, 0, nil
 	}
 	db.RateLimitReset(ctx, key, mfaWindow)
+	if !recovery {
+		db.RateLimitReset(ctx, dayKey, mfaDay)
+	}
 	return true, method, left, nil
+}
+
+// WrongSecondFactorAfterPassword tells the account's owner, by email and at most once a day, that a sign-in
+// got its password right and then failed the second factor: someone may know the password, and should be
+// stopped by changing it before they guess a code. browser and ip describe the sign-in.
+func WrongSecondFactorAfterPassword(ctx context.Context, accountID, browser, ip string) {
+	ctx = context.WithoutCancel(ctx)
+	n, err := db.RateLimitHit(ctx, "mfa-alert:account:"+accountID, mfaDay)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to count a two-factor alert", "error", err)
+		return
+	}
+	if n != 1 {
+		return
+	}
+	acct, err := db.GetAccount(ctx, accountID)
+	if err != nil || acct.Email == "" {
+		return
+	}
+	mail.Enqueue(ctx, mail.PasswordRightCodeWrong(acct.Email, browser, ip, httpx.Issuer()+"/account/security", time.Now(), acct.Zoneinfo))
 }
 
 // VerifyKey checks a security key's answer (see passkey.BeginLogin) for the account and returns the key's

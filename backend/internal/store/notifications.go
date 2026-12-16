@@ -19,6 +19,21 @@ const (
 // defaultSummaryHour is when the daily summary comes for an account that has not chosen.
 const defaultSummaryHour = 8
 
+// defaultWaitingDays is after how many days without a decision a request for access is brought to a
+// Guardian administrator who has not chosen (KindAccessRequestWaiting).
+const defaultWaitingDays = 3
+
+// KindAccessRequestWaiting is the notification kind for requests left waiting (see package account): the
+// store reads its setting to tell who to remind and what Home counts.
+const KindAccessRequestWaiting = "access_request_waiting"
+
+// NotificationSchedule is an account's timing choices: the hour of its daily summary, and after how many
+// days a request left waiting is brought to it (Guardian administrators).
+type NotificationSchedule struct {
+	SummaryHour int
+	WaitingDays int
+}
+
 // NotificationDelivery returns how the account gets the kind; DeliveryNow when it has not chosen.
 func NotificationDelivery(ctx context.Context, accountID, kind string) (Delivery, error) {
 	var d Delivery
@@ -30,11 +45,12 @@ func NotificationDelivery(ctx context.Context, accountID, kind string) (Delivery
 	return d, err
 }
 
-// NotificationSettings returns the account's choices, by kind, and its summary hour.
-func NotificationSettings(ctx context.Context, accountID string) (map[string]Delivery, int, error) {
+// NotificationSettings returns the account's choices, by kind, and its timing.
+func NotificationSettings(ctx context.Context, accountID string) (map[string]Delivery, NotificationSchedule, error) {
+	sched := NotificationSchedule{SummaryHour: defaultSummaryHour, WaitingDays: defaultWaitingDays}
 	rows, err := pool(ctx).Query(`SELECT kind, delivery FROM notification_setting WHERE account_id = $1`, accountID)
 	if err != nil {
-		return nil, 0, err
+		return nil, sched, err
 	}
 	defer rows.Close()
 	out := map[string]Delivery{}
@@ -42,24 +58,24 @@ func NotificationSettings(ctx context.Context, accountID string) (map[string]Del
 		var k string
 		var d Delivery
 		if err := rows.Scan(&k, &d); err != nil {
-			return nil, 0, err
+			return nil, sched, err
 		}
 		out[k] = d
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, sched, err
 	}
-	hour := defaultSummaryHour
-	err = pool(ctx).QueryRow(`SELECT summary_hour FROM notification_schedule WHERE account_id = $1`, accountID).Scan(&hour)
+	err = pool(ctx).QueryRow(`SELECT summary_hour, waiting_days FROM notification_schedule WHERE account_id = $1`,
+		accountID).Scan(&sched.SummaryHour, &sched.WaitingDays)
 	if err != nil && err != sql.ErrNoRows {
-		return nil, 0, err
+		return nil, sched, err
 	}
-	return out, hour, nil
+	return out, sched, nil
 }
 
-// SetNotificationSettings saves the given choices (others stay as they are) and, when hour is not nil, the
-// summary hour, in one transaction.
-func SetNotificationSettings(ctx context.Context, accountID string, settings map[string]Delivery, hour *int) error {
+// SetNotificationSettings saves the given choices (others stay as they are) and, when not nil, the summary
+// hour and the days before a waiting request is brought up, in one transaction.
+func SetNotificationSettings(ctx context.Context, accountID string, settings map[string]Delivery, hour, waitingDays *int) error {
 	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return err
@@ -78,9 +94,12 @@ func SetNotificationSettings(ctx context.Context, accountID string, settings map
 			}
 		}
 	}
-	if hour != nil {
-		if _, err := tx.Exec(`INSERT INTO notification_schedule (account_id, summary_hour) VALUES ($1, $2)
-			ON CONFLICT (account_id) DO UPDATE SET summary_hour = EXCLUDED.summary_hour`, accountID, *hour); err != nil {
+	if hour != nil || waitingDays != nil {
+		if _, err := tx.Exec(`INSERT INTO notification_schedule (account_id, summary_hour, waiting_days)
+			VALUES ($1, COALESCE($2::smallint, $4::smallint), COALESCE($3::smallint, $5::smallint))
+			ON CONFLICT (account_id) DO UPDATE SET summary_hour = COALESCE($2::smallint, notification_schedule.summary_hour),
+			    waiting_days = COALESCE($3::smallint, notification_schedule.waiting_days)`,
+			accountID, hour, waitingDays, defaultSummaryHour, defaultWaitingDays); err != nil {
 			return err
 		}
 	}

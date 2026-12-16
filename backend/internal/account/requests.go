@@ -61,11 +61,11 @@ func AskForAccess(r *http.Request, accountID, appID, message string) (db.AccessR
 	if err != nil {
 		return db.AccessRequest{}, fmt.Errorf("finding who decides: %w", err)
 	}
-	q, err := db.RequestAccess(r.Context(), accountID, appID, message)
+	q, err := db.RequestAccess(r.Context(), accountID, appID, message,
+		db.Event("access.request_made", accountID, appID, httpx.ClientIP(r), nil))
 	if err != nil {
 		return db.AccessRequest{}, err
 	}
-	db.Audit(r.Context(), "access.request_made", accountID, appID, httpx.ClientIP(r), map[string]any{"request": q.ID})
 	link := requestsURL()
 	for _, d := range deciders {
 		kind := kindAccessRequest
@@ -146,7 +146,7 @@ func DecideRequest(r *http.Request, q db.AccessRequest, d Decider, approve bool,
 		return db.AccessRequest{}, err
 	}
 	if acct, err := db.GetAccount(r.Context(), decided.AccountID); err == nil && acct.Email != "" {
-		mail.Enqueue(r.Context(), mail.AccessRequestDecided(acct.Email, decided.AppName, approve, httpx.Issuer()+"/account/apps", time.Now(), acct.Zoneinfo))
+		mail.Enqueue(r.Context(), mail.AccessRequestDecided(acct.Email, decided.AppName, approve, requestsURL(), time.Now(), acct.Zoneinfo))
 	}
 	return decided, nil
 }

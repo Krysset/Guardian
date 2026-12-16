@@ -233,6 +233,11 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	recovery := mode == "recovery"
 	ok, method, left, err := account.VerifySecondFactor(r.Context(), f.Account, r.PostFormValue("code"), recovery)
+	// A wrong code right after the right password: the owner hears of it (at most once a day), so a password
+	// someone else knows is changed before they guess a code.
+	if f.Purpose == "signin" && (errors.Is(err, account.ErrTooManyAttempts) || errors.Is(err, account.ErrTooManyToday) || (err == nil && !ok)) {
+		account.WrongSecondFactorAfterPassword(r.Context(), f.Account, httpx.DescribeUserAgent(r.UserAgent()), ip)
+	}
 	switch {
 	case errors.Is(err, account.ErrTooManyAttempts):
 		msg := fault.TooManyCodesSignIn.Message
@@ -240,6 +245,9 @@ func mfaSubmit(w http.ResponseWriter, r *http.Request) {
 			msg = fault.TooManyRecoveryCodes.Message
 		}
 		fail(http.StatusTooManyRequests, Page{Error: msg})
+		return
+	case errors.Is(err, account.ErrTooManyToday):
+		fail(http.StatusTooManyRequests, Page{Error: fault.TooManyCodesToday.Message})
 		return
 	case err != nil:
 		Fail(w, r, fault.Internal.From(err).With("failed to check a second factor"))

@@ -1,7 +1,8 @@
 <!-- AC9 Notifications: where Guardian's emails go and when the daily summary comes (at the top, so it is
      not buried under the panels, and always there so choosing Daily summary does not move the page), the security emails that always come, the
      new-sign-in email (right away or off, U23), and how each other kind comes: right away, in the daily summary, or not at all. A panel shows only when the account
-     can receive its kinds (group owners; Guardian administrators). Changes save at once, and say so where
+     can receive its kinds (group owners; Guardian administrators, who also choose after how many days a request
+     left waiting is brought to them). Changes save at once, and say so where
      they were made: the chosen button flashes with "Saved" beside it, or "Saved" beside the hour; a failure
      shows under that row. -->
 <script lang="ts">
@@ -47,10 +48,12 @@
 	const securitySettings = $derived(view.settings.filter((s) => s.panel === 'security'));
 	const summarised = $derived(view.settings.some((s) => s.panel !== 'security'));
 	const hours = Array.from({ length: 24 }, (_, h) => h);
+	// After how many days a request left waiting is brought to an administrator (access_request_waiting).
+	const waitingChoices = [1, 2, 3, 4, 5, 7, 10, 14, 21, 30];
 	const anyDaily = $derived(view.settings.some((s) => s.delivery === 'daily'));
 	const zone = $derived(data.me.zoneinfo || 'UTC');
 
-	async function save(at: string, body: { settings?: Record<string, Delivery>; summary_hour?: number }) {
+	async function save(at: string, body: { settings?: Record<string, Delivery>; summary_hour?: number; waiting_days?: number }) {
 		clearTimeout(timer);
 		savedAt = failedAt = error = '';
 		const mine = ++seq;
@@ -113,7 +116,18 @@
 
 {#snippet setting(s: (typeof view.settings)[number], options: [Delivery, string][])}
 	<li class="row">
-		<span><strong>{s.label}</strong><span class="hint block">{s.hint}</span></span>
+		<span
+			><strong>{s.label}</strong><span class="hint block">{s.hint}</span>
+			{#if s.kind === 'access_request_waiting' && s.delivery !== 'off'}
+				<span class="after">
+					<label class="lbl" for="waiting">After</label>
+					<select class="in days" id="waiting" value={view.waiting_days} onchange={(e) => save('waiting', { waiting_days: Number(e.currentTarget.value) })}>
+						{#each waitingChoices as d (d)}<option value={d}>{d === 1 ? '1 day' : `${d} days`}</option>{/each}
+					</select>
+					{@render feedback('waiting')}
+				</span>
+			{/if}
+		</span>
 		<div class="ctl">
 			<div class="seg" role="radiogroup" aria-label={s.label}>
 				{#each options as [value, label] (value + s.delivery)}
@@ -282,5 +296,18 @@
 			top: 12px;
 			transform: none;
 		}
+	}
+	.after {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin-top: 8px;
+	}
+	.after .lbl {
+		margin: 0;
+	}
+	.days {
+		width: auto;
 	}
 </style>

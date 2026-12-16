@@ -166,3 +166,33 @@ func TestE2EAppLogosAreHostedByGuardian(t *testing.T) {
 		t.Error("a deleted app's logo was kept")
 	}
 }
+
+// Uploads are limited per account: 20 an hour, whoever's picture or logo they are, so nobody can keep
+// Guardian busy decoding images. A file that would open into a huge image is refused before it is decoded.
+//
+// Covers: U7, A17
+func TestE2EUploadsAreLimited(t *testing.T) {
+	testutil.Reset(t)
+	testutil.CreateAccount(t, "alice")
+	b := newBrowser(t)
+	b.mustLogin("alice")
+
+	deep := image.NewNRGBA64(image.Rect(0, 0, 6300, 6300)) // 40 MP, 16-bit: a few hundred KB as a file
+	var bomb bytes.Buffer
+	png.Encode(&bomb, deep)
+	resp := b.upload("/api/v1/me/picture", bomb.Bytes(), "image/png")
+	wantStatus(t, resp, http.StatusRequestEntityTooLarge)
+	drain(resp)
+
+	small := pngImage(t, 16, 16, false)
+	for i := 2; i <= 20; i++ { // the refused one counted too
+		resp := b.upload("/api/v1/me/picture", small, "image/png")
+		wantStatus(t, resp, http.StatusOK)
+		drain(resp)
+	}
+	resp = b.upload("/api/v1/me/picture", small, "image/png")
+	wantStatus(t, resp, http.StatusTooManyRequests)
+	if body := decodeMap(t, resp); body["error"] != "rate_limited" {
+		t.Errorf("the 21st upload: %v", body)
+	}
+}

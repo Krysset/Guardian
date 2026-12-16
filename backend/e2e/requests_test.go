@@ -186,8 +186,8 @@ func TestE2EAskingForAccessToAnApp(t *testing.T) {
 	if n := testutil.Count(t, `SELECT count(*) FROM group_member WHERE group_id = $1 AND account_id = $2 AND expires_at IS NOT NULL`, writers, alice.ID); n != 1 {
 		t.Error("the approval did not add the membership with its end date")
 	}
-	if _, ok := mailbox.WaitFor("alice@hyrule.example", "You can now use App wiki"); !ok {
-		t.Error("the requester was not told")
+	if m, ok := mailbox.WaitFor("alice@hyrule.example", "You can now use App wiki"); !ok || !strings.Contains(m.Text, "/account/requests") {
+		t.Errorf("the requester's email: %v %s", ok, m.Text)
 	}
 	listing = br.call("GET", "/api/v1/me/access-requests", nil, 200)
 	if len(listing["requestable"].([]any)) != 0 || listing["requests"].([]any)[0].(map[string]any)["group_name"] != "Group wiki-writers" {

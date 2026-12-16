@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -264,6 +263,9 @@ func reauth(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(account.ReauthAttemptWindow.Seconds())))
 			httpx.Fail(w, r, fault.TooManyCodes)
 			return
+		} else if errors.Is(err, account.ErrTooManyToday) {
+			httpx.Fail(w, r, fault.TooManyCodesToday)
+			return
 		} else if err != nil {
 			accountFail(w, r, err)
 			return
@@ -324,13 +326,10 @@ func changeMyPassword(w http.ResponseWriter, r *http.Request) {
 	if passwordRefused(w, r, req.NewPassword, me.Username) || hashingBusy(w, r) {
 		return
 	}
-	if err := account.SetOwnPassword(r.Context(), me, req.NewPassword, httpx.ClientIP(r), map[string]any{"other_sessions_ended": true}); err != nil {
+	notices, err := account.ChangeOwnPassword(r.Context(), me, req.NewPassword, httpx.ClientIP(r), httpx.SessionID(r))
+	if err != nil {
 		accountFail(w, r, err)
 		return
-	}
-	notices, err := db.RevokeOtherSessions(r.Context(), id, httpx.SessionID(r))
-	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to end other sessions after a password change", "error", err)
 	}
 	logout.Send(r.Context(), notices)
 	httpx.NoContent(w)

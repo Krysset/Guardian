@@ -532,7 +532,7 @@ Built in parts: (1) audit retention and the clean-up of single-app groups, (2) s
 - **Hosted logos and profile pictures (done):** uploaded to Guardian, never loaded from another host, so
   showing one tells nobody else who looked. Decided: uploads only (the address fields are gone, and the
   sign-in pages and management UI load images from Guardian alone); the `picture` claim is the picture's
-  address on Guardian, public but random. Uploads (PNG, JPEG or GIF, up to 5 MB and 40 megapixels) are
+  address on Guardian, public but random. Uploads (PNG, JPEG or GIF, up to 5 MB and, from 2026-12-17, 128 MiB of pixels once opened, one at a time, 20 an hour per account) are
   re-encoded to at most 512 pixels a side, as PNG with transparency or JPEG, without metadata, and served at
   `/media/<id>`, cached for a year (a new upload gets a new id). Images live in the `media` table, are backed
   up, and go when replaced, removed, or when their account is erased or their app deleted.

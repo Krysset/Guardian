@@ -64,7 +64,7 @@ Every admin page carries the one-administrator warning (A23) while it applies. T
 | AD2 Account | Profile and email, status, groups and their expiry, temporary password, sign out everywhere, two-factor reset (0.3), delete or erase, restore during grace (0.3). | A2, A4, A5, A6, A7, A8, A9, A10, A13 | Guardian admin | 0.4 |
 | AD3 New account | Username, password, email. | A3 | Guardian admin | 0.4 |
 | AD4 Groups | All groups: key, name, members, owner group, built-in, bound app (single-app), hidden (1.x), linked apps. | A11, A26, A27 | Guardian admin | 0.4 |
-| AD5 Group | Name, description, owner group, the app it is bound to (single-app), hidden, requestable, new accounts join, requests to join, copy, members and expiry, linked apps; delete. | A12, A13, A14, A26, A27, A29, O5 | Guardian admin | 0.4 |
+| AD5 Group | Name, description, owner group, the app it is bound to (single-app), hidden, new accounts join, copy, members and expiry, linked apps; delete. | A12, A13, A14, A26, A27, A29, O5 | Guardian admin | 0.4 |
 | AD6 New group | Name, key (suggested from the name; never changes), description, owner group, "Is this group for one app only?" (no preselected answer; yes asks for the app), hidden (1.x). As a copy of a group: every field starts from the original, and the question about one app is left out. | A12, A26, A27, A29 | Guardian admin | 0.4 |
 | AD7 Apps | All apps; app admins see their own, as "Your apps", with no New app. | A15 | App admin | 0.4 |
 | AD8 App | Settings, access (rule, linked groups, machine API for Guardian admins), credentials and secret rotation, setup details to copy, disable, delete (Guardian admins), the app's audit entries. | A17, A18, A19, A20, A21, A22, A25, A30, A32 | App admin | 0.4 |
@@ -93,6 +93,8 @@ Sent only to accounts with a confirmed address (except E1, which confirms it).
 | E12 Your password was removed (the account now signs in with passkeys only) | U22 | 1.0 |
 | E13 A passkey was added with a reset link | U22, V5 | 1.0 |
 | E14 New sign-in to your account (a browser or device it has not used before) | U23 | 1.0 |
+| E15 Requests for access are still waiting (to Guardian admins) | A33, U21 | 1.0 |
+| E16 Someone entered your password (the right password, then a wrong second factor) | V7 | 1.0 |
 
 ## What each page contains
 
@@ -278,7 +280,9 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
 - States: wrong code; too many attempts.
 - Built in 0.3: the page comes between the password and the session (a sealed, 10-minute cookie holds the
   waiting sign-in), and also when an app requires two-factor of a session that signed in without it. Five
-  wrong codes in 15 minutes make the account wait. "Sign out" drops the waiting sign-in (and ends a session
+  wrong codes in 15 minutes make the account wait, and at most 20 authenticator codes a day are checked
+  ("Too many wrong codes today": a recovery code or a security key still works). A wrong code after the
+  right password emails the owner (E16), at most once a day. "Sign out" drops the waiting sign-in (and ends a session
   that was stepping up).
 - Frontend polish (2026-12): when an app or the admin area asks a signed-in person for two-factor (a step-up),
   the link is "Not now": it goes to Home and keeps the session. During a sign-in it is "Cancel sign-in".
@@ -340,8 +344,9 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
 ### Account area
 
 **AC1 Profile**
-- Fields: picture (uploaded at once with Upload or Change, and Remove; PNG, JPEG or GIF up to 5 MB, which
-  Guardian re-encodes and serves itself); display name; given name; family name; username; locale; time zone.
+- Fields: picture (uploaded at once with Upload or Change, and Remove; PNG, JPEG or GIF; a larger image is
+  scaled down in the browser to the 512 pixels a side Guardian keeps, so Guardian only checks and re-encodes a
+  small one, and serves it itself; 20 uploads an hour); display name; given name; family name; username; locale; time zone.
 - Shows the email (0.3), masked until shown, in one of these states: none (add one); confirmed (change,
   remove); a new address waiting for confirmation (resend the link, cancel).
 - Actions: Save. Changing the username or email asks to confirm it's you (AC8, 0.3).
@@ -386,7 +391,9 @@ Wherever these pages say "Guardian" as the site's name, the title is used.
   member's expiry.
 
 **AC10 Requests** (1.0, after Groups in the menu; Home's "Needs your attention" links here while requests
-wait)
+wait for this person: for apps whose linked groups they own; for Guardian admins, also the ones nobody else
+decides and those left waiting longer than their AC9 choice, unless they turned that off. This page still
+lists every open request for admins)
 - **Waiting for your decision** (A33), for the owners of an app's linked groups (only requests they can
   approve) and Guardian admins (every request): who, which app, when, their message. To approve, choose the
   group to add them to, from the app's linked groups they may add people to (preselected when there is one),
@@ -413,7 +420,8 @@ wait)
   emails, each marked "Always sent", and "Sign-ins from a new browser or device" with Right away or Off (a
   day late it would not help); "Groups you own" (group owners) and "As an administrator"
   (administrators)
-  with one row per kind and the choice Right away, Daily summary or Off.
+  with one row per kind and the choice Right away, Daily summary or Off. Administrators' "Requests left
+  waiting" also has "After N days" (1 to 30, 3 unless chosen) while it is not Off.
 - Changes save at once, and say so where they were made: the chosen button flashes green with "Saved"
   beside it (on its title line on a phone), or "Saved" beside the hour; it fades after a moment, and nothing
   moves when it shows. A failure shows under that row. A kind that stops being daily drops what was waiting for the summary.
@@ -577,6 +585,12 @@ user. It holds no other personal data.
 - **E14 New sign-in to your account:** when, the browser and system, the address partly masked
   (`203.0.113.•••`), and a link to AC3; what to do if it wasn't them. The footer links to AC9, where it can be
   turned off (U23).
+- **E16 Someone entered your password:** a sign-in got the password right and then failed the second factor:
+  when, the browser and the address (partly masked), and a button to change the password (AC3). Always sent,
+  at most once a day per account: someone may know the password, and changing it stops their guessing.
+- **E15 Requests for access are still waiting:** to a Guardian admin, as chosen on AC9, when requests have
+  had no decision for longer than the days they chose (3 unless chosen), also ones group owners decide: how
+  many (newly past that; each request is brought up once), and a link to AC10.
 
 ### What the API still lacks for these pages
 

@@ -188,6 +188,19 @@ func maskIP(ip string) string {
 	}
 }
 
+// PasswordRightCodeWrong is E16, sent when a sign-in got the account's password right and then failed its
+// second factor, at most once a day: someone may know the password. Always sent, like the other security
+// emails: by the time a daily summary came, a guess might have worked.
+func PasswordRightCodeWrong(to, browser, ip, security string, when time.Time, zone string) Message {
+	return email{
+		Subject: "Someone entered your password",
+		Lines: []string{"Someone signed in to your " + SiteName() + " account with the right password, then failed the two-factor step. " +
+			"If that was you, all is well. If not, someone knows your password: change it now, so they cannot keep trying."},
+		Button: &button{"Change your password", security},
+		Facts:  []fact{{"When", When(when, zone)}, {"Browser", browser}, {"Address", maskIP(ip)}},
+	}.message(to)
+}
+
 // PasswordRemoved is E12, sent when the account removes its password to sign in with passkeys only.
 func PasswordRemoved(to string, when time.Time, zone string) Message {
 	return email{
@@ -324,6 +337,26 @@ func AccessRequested(to, username, displayName, app, message, link, settings str
 		Button: &button{"Open the request", link},
 		Facts:  facts,
 		Footer: "You get this because you own a group linked to " + app + ", or decide its requests as an administrator. Choose how you get these under Notifications in your account: " + settings,
+	}.message(to)
+}
+
+// AccessRequestsWaiting is E15, sent to a Guardian administrator when requests for access have had no
+// decision for longer than it chose: how many (newly past that), and a link to decide them.
+func AccessRequestsWaiting(to string, n, days int, link, settings string) Message {
+	what, verb := "1 request for access", "has"
+	if n != 1 {
+		what, verb = strconv.Itoa(n)+" requests for access", "have"
+	}
+	period := "1 day"
+	if days != 1 {
+		period = strconv.Itoa(days) + " days"
+	}
+	return email{
+		Subject: what + " still waiting in " + SiteName(),
+		Lines: []string{what + " " + verb + " had no decision for more than " + period + ". Group owners may be away, " +
+			"or there may be nobody left to decide; as an administrator you can decide them."},
+		Button: &button{"Open the requests", link},
+		Footer: "You get this because you are a Guardian administrator. Choose after how many days, or turn it off, under Notifications in your account: " + settings,
 	}.message(to)
 }
 

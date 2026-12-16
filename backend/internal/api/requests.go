@@ -63,7 +63,9 @@ func askForAccess(w http.ResponseWriter, r *http.Request) {
 
 // withdrawMyAccessRequest withdraws one of the account's open requests.
 func withdrawMyAccessRequest(w http.ResponseWriter, r *http.Request) {
-	q, err := db.WithdrawAccessRequest(r.Context(), httpx.AccountID(r), chi.URLParam(r, "request"))
+	id, request := httpx.AccountID(r), chi.URLParam(r, "request")
+	_, err := db.WithdrawAccessRequest(r.Context(), id, request,
+		db.Event("access.request_withdrawn", id, "", httpx.ClientIP(r), map[string]any{"request": request}))
 	if errors.Is(err, db.ErrRequestNotOpen) {
 		httpx.Fail(w, r, fault.NoOpenRequest)
 		return
@@ -72,7 +74,6 @@ func withdrawMyAccessRequest(w http.ResponseWriter, r *http.Request) {
 		accountFail(w, r, err)
 		return
 	}
-	db.Audit(r.Context(), "access.request_withdrawn", q.AccountID, q.AppID, httpx.ClientIP(r), map[string]any{"request": q.ID})
 	httpx.NoContent(w)
 }
 

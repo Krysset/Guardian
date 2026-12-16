@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -127,13 +128,19 @@ func RequestableApps(ctx context.Context, accountID, appID string) ([]Requestabl
 	return out, rows.Err()
 }
 
-// RequestAccess records the account's request for access to the app.
-func RequestAccess(ctx context.Context, accountID, appID, message string) (AccessRequest, error) {
+// RequestAccess records the account's request for access to the app, with its audit entries (given the
+// request's id) in the same transaction.
+func RequestAccess(ctx context.Context, accountID, appID, message string, events ...AuditEvent) (AccessRequest, error) {
 	if !IsUUID(appID) {
 		return AccessRequest{}, ErrNotRequestable
 	}
+	tx, err := pool(ctx).Begin()
+	if err != nil {
+		return AccessRequest{}, err
+	}
+	defer tx.Rollback()
 	var id string
-	err := pool(ctx).QueryRow(
+	err = tx.QueryRow(
 		`INSERT INTO access_request (app_id, account_id, message)
 		 SELECT p.id, $1, $3 FROM app p WHERE p.id = $2 AND `+requestableApp+`
 		 RETURNING id`, accountID, appID, message).Scan(&id)
@@ -143,6 +150,12 @@ func RequestAccess(ctx context.Context, accountID, appID, message string) (Acces
 	case IsUniqueViolation(err):
 		return AccessRequest{}, ErrAlreadyRequested
 	case err != nil:
+		return AccessRequest{}, err
+	}
+	if err := writeEvents(tx, events, "request", id); err != nil {
+		return AccessRequest{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return AccessRequest{}, err
 	}
 	return GetAccessRequest(ctx, id)
@@ -216,27 +229,127 @@ func OfferedGroups(ctx context.Context, accountID, appID string, all bool) ([]Of
 	return out, rows.Err()
 }
 
-// CountAccessRequestsToDecide is how many open requests the account decides (see OpenAccessRequests).
-func CountAccessRequestsToDecide(ctx context.Context, accountID string, all bool) (int, error) {
+// adminsTold is the condition for Guardian administrators to be told about requests for app p (see
+// AccessDeciders): a linked group without owners, or owned by the administrators' group ($3 is its key), or
+// no owner of a linked group who could be told.
+const adminsTold = `(EXISTS (SELECT 1 FROM app_group ag JOIN user_group lg ON lg.id = ag.group_id
+	        WHERE ag.app_id = p.id AND (lg.owner_group_id IS NULL OR lg.owner_group_id = (SELECT id FROM user_group WHERE key = $3)))
+	OR NOT EXISTS (SELECT 1 FROM app_group ag JOIN user_group lg ON lg.id = ag.group_id
+	        JOIN group_member m ON m.group_id = lg.owner_group_id JOIN account o ON o.id = m.account_id
+	        WHERE ag.app_id = p.id AND ` + activeMember + ` AND o.status = 'active' AND o.deleted_at IS NULL AND o.email IS NOT NULL))`
+
+// waitingFor is the condition for request q to have waited longer than account $1 wants to be told about
+// (KindAccessRequestWaiting, not off), for a Guardian administrator.
+var waitingFor = `(COALESCE((SELECT delivery FROM notification_setting WHERE account_id = $1 AND kind = '` + KindAccessRequestWaiting + `'), 'now') <> 'off'
+	AND q.created_at < now() - make_interval(days => COALESCE((SELECT waiting_days FROM notification_schedule WHERE account_id = $1), ` + strconv.Itoa(defaultWaitingDays) + `)))`
+
+// CountAccessRequestsToDecide is how many open requests are for the account to decide now (Home's "Needs
+// your attention"): those for apps whose linked groups it owns; and for a Guardian administrator (admin),
+// also those nobody else decides and those left waiting longer than it chose (none when it turned that
+// notification off). The Requests page still lists every open request for an administrator.
+func CountAccessRequestsToDecide(ctx context.Context, accountID string, admin bool) (int, error) {
 	var n int
 	err := pool(ctx).QueryRow(`SELECT count(*) FROM access_request q JOIN app p ON p.id = q.app_id
 		JOIN account a ON a.id = q.account_id
-		WHERE q.decision IS NULL AND a.deleted_at IS NULL AND ($2 OR `+decidesFor+`)`, accountID, all).Scan(&n)
+		WHERE q.decision IS NULL AND a.deleted_at IS NULL
+		  AND (`+decidesFor+` OR ($2 AND (`+adminsTold+` OR `+waitingFor+`)))`, accountID, admin, AdminGroupKey).Scan(&n)
 	return n, err
 }
 
-// WithdrawAccessRequest withdraws the account's own open request.
-func WithdrawAccessRequest(ctx context.Context, accountID, requestID string) (AccessRequest, error) {
+// WaitingAlert is one Guardian administrator to tell that requests have waited longer than it chose.
+type WaitingAlert struct {
+	Account
+	Requests int // how many, newly past its waiting period
+	Days     int // its waiting period
+}
+
+// ClaimWaitingRequests finds, for each Guardian administrator with a confirmed address and the
+// KindAccessRequestWaiting notification on, the open requests (not its own) that waited longer than it
+// chose and that it was not told about yet, and marks them told, so each request is brought to each
+// administrator once.
+func ClaimWaitingRequests(ctx context.Context) ([]WaitingAlert, error) {
+	tx, err := pool(ctx).Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`WITH admins AS (
+			SELECT a.id, COALESCE(s.waiting_days, $2) AS days FROM account a
+			JOIN group_member m ON m.account_id = a.id JOIN user_group g ON g.id = m.group_id AND g.key = $1
+			LEFT JOIN notification_schedule s ON s.account_id = a.id
+			WHERE `+activeMember+` AND a.status = 'active' AND a.deleted_at IS NULL AND a.email IS NOT NULL
+			  AND COALESCE((SELECT delivery FROM notification_setting n WHERE n.account_id = a.id AND n.kind = $3), 'now') <> 'off'),
+		claimed AS (
+			INSERT INTO access_request_alert (request_id, account_id)
+			SELECT q.id, ad.id FROM access_request q JOIN account r ON r.id = q.account_id CROSS JOIN admins ad
+			WHERE q.decision IS NULL AND r.deleted_at IS NULL AND q.account_id <> ad.id
+			  AND q.created_at < now() - make_interval(days => ad.days)
+			ON CONFLICT DO NOTHING
+			RETURNING account_id)
+		SELECT c.account_id, count(*), ad.days FROM claimed c JOIN admins ad ON ad.id = c.account_id
+		GROUP BY c.account_id, ad.days`, AdminGroupKey, defaultWaitingDays, KindAccessRequestWaiting)
+	if err != nil {
+		return nil, err
+	}
+	type claim struct {
+		id      string
+		n, days int
+	}
+	var claims []claim
+	for rows.Next() {
+		var c claim
+		if err := rows.Scan(&c.id, &c.n, &c.days); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		claims = append(claims, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	out := make([]WaitingAlert, 0, len(claims))
+	for _, c := range claims {
+		acct, err := GetAccount(ctx, c.id)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, WaitingAlert{Account: acct, Requests: c.n, Days: c.days})
+	}
+	return out, nil
+}
+
+// WithdrawAccessRequest withdraws the account's own open request, with its audit entries (given the app's
+// id) in the same transaction.
+func WithdrawAccessRequest(ctx context.Context, accountID, requestID string, events ...AuditEvent) (AccessRequest, error) {
 	if !IsUUID(requestID) {
 		return AccessRequest{}, ErrRequestNotOpen
 	}
-	res, err := pool(ctx).Exec(`UPDATE access_request SET decision = 'withdrawn', decided_at = now()
-		WHERE id = $1 AND account_id = $2 AND decision IS NULL`, requestID, accountID)
+	tx, err := pool(ctx).Begin()
 	if err != nil {
 		return AccessRequest{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	var appID string
+	err = tx.QueryRow(`UPDATE access_request SET decision = 'withdrawn', decided_at = now()
+		WHERE id = $1 AND account_id = $2 AND decision IS NULL RETURNING app_id`, requestID, accountID).Scan(&appID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return AccessRequest{}, ErrRequestNotOpen
+	}
+	if err != nil {
+		return AccessRequest{}, err
+	}
+	for i := range events {
+		events[i].App = appID
+	}
+	if err := writeEvents(tx, events); err != nil {
+		return AccessRequest{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return AccessRequest{}, err
 	}
 	return GetAccessRequest(ctx, requestID)
 }

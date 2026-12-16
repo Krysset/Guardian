@@ -323,7 +323,7 @@ export interface paths {
         get?: never;
         /**
          * Upload the signed-in account's profile picture
-         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB, and pixels that fit in 128 MiB once opened: about 16 megapixels, fewer for 16-bit images; 413 image_too_large). Each account may upload 20 images an hour (429 rate_limited), and one image is prepared at a time (503 busy after 5 seconds). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
          */
         put: operations["putMyPicture"];
         post?: never;
@@ -407,12 +407,12 @@ export interface paths {
         };
         /**
          * How my notifications come
-         * @description The notifications this account can choose for: sign-ins from a new browser (new_sign_in, panel security, for everyone: now or off), requests to join the groups it owns, and for Guardian administrators requests to join groups without owners; the last two are sent right away (now), in the daily summary (daily) or not at all (off). The other security emails always come and are not listed. email is the confirmed address they go to, or "" when there is none.
+         * @description The notifications this account can choose for: sign-ins from a new browser (new_sign_in, panel security, for everyone: now or off), requests for access to apps its groups are linked to, and for Guardian administrators the requests nobody else decides and those left waiting; these are sent right away (now), in the daily summary (daily) or not at all (off). The other security emails always come and are not listed. email is the confirmed address they go to, or "" when there is none.
          */
         get: operations["getMyNotifications"];
         /**
          * Change how my notifications come
-         * @description Only the kinds sent change, and only kinds the account can receive may be sent; a security kind is now or off (daily is a 400). summary_hour is when the daily summary comes, in the account's time zone (UTC without one). Notifications waiting for a summary are dropped when their kind stops being daily.
+         * @description Only the kinds sent change, and only kinds the account can receive may be sent; a security kind is now or off (daily is a 400). summary_hour is when the daily summary comes, in the account's time zone (UTC without one). waiting_days (1 to 30, Guardian admins only, 400 otherwise) is after how many days without a decision a request for access is brought to them (access_request_waiting). Notifications waiting for a summary are dropped when their kind stops being daily.
          */
         put: operations["updateMyNotifications"];
         post?: never;
@@ -560,7 +560,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description A request to join a group. */
+                /** @description A request for access to an app. */
                 request: components["parameters"]["RequestID"];
             };
             cookie?: never;
@@ -600,7 +600,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description A request to join a group. */
+                /** @description A request for access to an app. */
                 request: components["parameters"]["RequestID"];
             };
             cookie?: never;
@@ -809,7 +809,7 @@ export interface paths {
         get?: never;
         /**
          * Upload someone's profile picture
-         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB, and pixels that fit in 128 MiB once opened: about 16 megapixels, fewer for 16-bit images; 413 image_too_large). Each account may upload 20 images an hour (429 rate_limited), and one image is prepared at a time (503 busy after 5 seconds). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
          */
         put: operations["putAccountPicture"];
         post?: never;
@@ -1116,7 +1116,7 @@ export interface paths {
         get?: never;
         /**
          * Upload an app's logo (administrators and the app's admins)
-         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB and 40 megapixels). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
+         * @description The request body is the image file itself (PNG, JPEG or GIF, up to 5 MB, and pixels that fit in 128 MiB once opened: about 16 megapixels, fewer for 16-bit images; 413 image_too_large). Each account may upload 20 images an hour (429 rate_limited), and one image is prepared at a time (503 busy after 5 seconds). Guardian re-encodes it (at most 512 pixels a side, PNG with transparency or JPEG, no metadata) and serves it at a new random address under /media/, replacing the one before. Addresses on other hosts are not accepted.
          */
         put: operations["putAppLogo"];
         post?: never;
@@ -1256,6 +1256,8 @@ export interface components {
         Notifications: {
             email: string;
             summary_hour: number;
+            /** @description After how many days without a decision a request for access is brought to a Guardian admin (access_request_waiting; 3 unless chosen). */
+            waiting_days: number;
             settings: {
                 kind: string;
                 /** @enum {string} */
@@ -1715,7 +1717,7 @@ export interface components {
                 };
             };
         };
-        /** @description More than 5 MB or 40 megapixels (error image_too_large). */
+        /** @description More than 5 MB, or pixels that would take more than 128 MiB to open (about 16 megapixels; error image_too_large). */
         ImageTooLarge: {
             headers: {
                 [name: string]: unknown;
@@ -1819,7 +1821,7 @@ export interface components {
     parameters: {
         AccountID: string;
         GroupID: string;
-        /** @description A request to join a group. */
+        /** @description A request for access to an app. */
         RequestID: string;
         /** @description The app's id (not its client id). */
         AppID: string;
@@ -2679,7 +2681,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         site_name: string;
-                        /** @description Open requests for access this user decides (GET /access-requests). */
+                        /** @description Open requests for access waiting for this user: for apps whose linked groups they own; for Guardian admins also those nobody else decides and those left waiting longer than their waiting_days (unless access_request_waiting is off). GET /access-requests lists every one an admin may decide. */
                         requests_to_decide: number;
                         connected: components["schemas"]["HomeApp"][];
                         available: components["schemas"]["HomeApp"][];
@@ -2723,6 +2725,7 @@ export interface operations {
             content: {
                 "application/json": {
                     summary_hour?: number;
+                    waiting_days?: number;
                     settings?: {
                         [key: string]: components["schemas"]["Delivery"];
                     };
@@ -2974,7 +2977,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A request to join a group. */
+                /** @description A request for access to an app. */
                 request: components["parameters"]["RequestID"];
             };
             cookie?: never;
@@ -3024,7 +3027,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A request to join a group. */
+                /** @description A request for access to an app. */
                 request: components["parameters"]["RequestID"];
             };
             cookie?: never;

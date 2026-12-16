@@ -59,7 +59,7 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"summary_hour": 24}, 400)
 	root := newBrowser(t)
 	root.mustLogin("root")
-	if got := strings.Join(kinds(root.call("GET", "/api/v1/me/notifications", nil, 200)), ","); got != "new_sign_in=now,access_request_admin=now" {
+	if got := strings.Join(kinds(root.call("GET", "/api/v1/me/notifications", nil, 200)), ","); got != "new_sign_in=now,access_request_admin=now,access_request_waiting=now" {
 		t.Errorf("an administrator's notifications: %s", got)
 	}
 
@@ -114,5 +114,34 @@ func TestE2ENotificationsComeAsEachAccountChose(t *testing.T) {
 	}
 	if n := testutil.Count(t, `SELECT count(*) FROM notification_pending`); n != 0 {
 		t.Error("a notification turned off was kept for a summary")
+	}
+
+	// Requests left waiting: only an administrator chooses after how many days (3 unless chosen), and is
+	// told once, about every request, also the ones group owners decide.
+	ob.call("PUT", "/api/v1/me/notifications", map[string]any{"waiting_days": 2}, 400)
+	root.call("PUT", "/api/v1/me/notifications", map[string]any{"waiting_days": 0}, 400)
+	if v := root.call("GET", "/api/v1/me/notifications", nil, 200); v["waiting_days"] != float64(3) {
+		t.Errorf("the default waiting period: %v", v["waiting_days"])
+	}
+	if v := root.call("PUT", "/api/v1/me/notifications", map[string]any{"waiting_days": 2}, 200); v["waiting_days"] != float64(2) || v["summary_hour"] != float64(8) {
+		t.Errorf("after choosing 2 days: %v", v)
+	}
+	account.AlertWaitingRequests()
+	if _, ok := mailbox.WaitFor("root@hyrule.example", "still waiting"); ok {
+		t.Error("told about requests that have not waited yet")
+	}
+	testutil.Exec(t, `UPDATE access_request SET created_at = now() - interval '3 days' WHERE decision IS NULL`)
+	if home := root.call("GET", "/api/v1/me/home", nil, 200); home["requests_to_decide"] != float64(3) {
+		t.Errorf("the administrator's Home: %v", home["requests_to_decide"])
+	}
+	account.AlertWaitingRequests()
+	m, ok = mailbox.WaitFor("root@hyrule.example", "3 requests for access still waiting")
+	if !ok || !strings.Contains(m.Text, "/account/requests") || !strings.Contains(m.Text, "more than 2 days") {
+		t.Errorf("the reminder: %v %s", ok, m.Text)
+	}
+	before = len(mailbox.Messages())
+	account.AlertWaitingRequests()
+	if len(mailbox.Messages()) != before {
+		t.Error("reminded twice about the same requests")
 	}
 }

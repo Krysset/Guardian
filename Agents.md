@@ -123,6 +123,18 @@ current: they are the hand-off between sessions.
   can meet a request with no groups to offer (app without linked groups): deny only. `GroupSummary.Managed` (owners other than the admins'
   group) drives AD8's heads-up when the switch is on and no linked group is managed (owner: that case is fine,
   just warn; requestable is off by default).
+- **Red-team fixes (2026-12-17):** `account.VerifySecondFactor` also counts `mfa-day:account:` (20/24h,
+  authenticator codes only) → `ErrTooManyToday` (handled in web/mfa.go, web/email.go, api/account.go reauth);
+  `account.WrongSecondFactorAfterPassword` (signin flow only, `mfa-alert:account:` once/24h) sends E16
+  `mail.PasswordRightCodeWrong` (always sent). `account.ChangeOwnPassword` → `db.ChangePasswordEndingOtherSessions`
+  (one tx). NOTES.txt warns when hops > 0, proxies.trusted empty and publicFrom empty. minihelm `-notes`
+  renders NOTES.txt (its `--set a[0]=` does not index: use `-f`).
+- **Waiting reminders (2026-12-16, owner):** kind `access_request_waiting` (admin panel, E15); days in
+  `notification_schedule.waiting_days` (1-30, default 3, `defaultWaitingDays`); `access_request_alert`
+  (request, admin) so each request reminds each admin once; `db.ClaimWaitingRequests` claims in one
+  statement, `account.AlertWaitingRequests` runs before `SendDueSummaries` in the summaries round. Home's
+  `requests_to_decide` for admins = `decidesFor` OR `adminsTold` OR `waitingFor` (none of the latter when the
+  kind is off). Requests (AC10) still lists everything for admins.
 - **ES256 per app** (2026-11-21): `app.signing_alg` (RS256 default); store functions for signing keys work per
   algorithm; `LogoutTarget` carries the alg. `keys rotate --alg`. Changing `00001_init.sql` changes the schema
   revision: the test database (and the owner's Compose volume) must be recreated.
@@ -262,8 +274,11 @@ current: they are the hand-off between sessions.
   complete. Next: O4 (rotating refresh storage).
 - **Hosted images (2026-12-03, owner: uploads only, picture claim = Guardian URL):** `media` table (id = 32
   random chars, content_type png/jpeg, bytea ≤ 1 MB); `account.picture_id`, `app.logo_id` (FK ON DELETE SET
-  NULL); SQL gives `'/media/' || id` as picture_url/logo_url. `internal/media` (Prepare: png/jpeg/gif, ≤ 5 MB,
-  ≤ 40 MP, box-filter to ≤ 512 px, PNG if any alpha else JPEG 85). `store.SetImage/RemoveImage(owner
+  NULL); SQL gives `'/media/' || id` as picture_url/logo_url. `internal/media` (Prepare(ctx, …): png/jpeg/gif,
+  ≤ 5 MB, `decodedSize` (pixels × (own bytes + 4 for the RGBA copy)) ≤ 128 MiB, one at a time (`opening`, wait
+  5 s → ErrBusy), box-filter to ≤ 512 px, PNG if any alpha else JPEG 85). Uploads: 20/hour per uploader
+  (`image-upload:account:`); the UI shrinks PNG/JPEG to 512 px first (`ImageUpload.svelte`; owner: spare the server the scaling), the server still decodes and re-encodes every upload (untrusted, strips metadata). Found
+  2026-12-17: a 0.3 MB 16-bit PNG used to allocate 479 MB. `store.SetImage/RemoveImage(owner
   "account"|"app", id, ...)`, `GetImage`, `pruneMedia` (orphans > 1 h). API `PUT/DELETE /me/picture`,
   `/accounts/{account}/picture` (admin), `/apps/{app}/logo` (appAccess); raw body. `web.serveMedia`
   (`/media/{id}`, nosniff, CSP sandbox, immutable, CORP cross-origin). CSP img-src `'self' data:` (sign-in
@@ -670,7 +685,7 @@ current: they are the hand-off between sessions.
     password (5 failures per 15 minutes per account) and moves `auth_time` (`db.Reauthenticate`). Protected
     today: username (`PATCH /me` only when `username` is in the body), email, password. **Every new protected
     change (two-factor, recovery codes, sessions, connected apps, deletion) must call `RequireReauth`.**
-- Tests: 396 (2026-12-14), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
+- Tests: 400 (2026-12-17), all passing with `-race -shuffle=on` (`docs/TESTING.md`).
 
 ## Repository map
 - `backend/` — Go module `guardian` (Go 1.27): chi, pgx, goose, golang-jwt, prometheus.
